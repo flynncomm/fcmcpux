@@ -91,6 +91,7 @@ def main():
                 compare(b/"terminal", dest)
             variants.setdefault(key, []).append(i)
         print("variants", label, variants)
+        assert len(variants) == 1 and digest(b/"terminal") in variants
     assert digest(a/"terminal") == digest(b/"terminal")
 
 

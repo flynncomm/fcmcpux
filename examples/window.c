@@ -2,7 +2,6 @@
 #include <stdio.h>
 #ifdef __APPLE__
 #include <CoreGraphics/CGDirectDisplay.h>
-#include <objc/message.h>
 #include <objc/runtime.h>
 #define GLFW_NATIVE_INCLUDE_NONE
 #define GLFW_EXPOSE_NATIVE_COCOA
@@ -20,12 +19,18 @@ bool shell_ready(GLFWwindow *w)
 {
     if (!w || !visible(w) || !glfwGetWindowAttrib(w, GLFW_FOCUSED)) return false;
 #ifdef __APPLE__
-    /* GLFW_VISIBLE can precede the first exposed frame on macOS. Query
-     * this NSWindow's NSUInteger occlusionState using the C runtime API.
+    /* GLFW_VISIBLE can precede the first exposed frame. Resolve this
+     * NSWindow's getter via the C runtime. Mixing a direct objc_msgSend
+     * import with GLFW's selector stubs makes ld-1167.5 vary between links.
      * NSWindow.h declares NSWindowOcclusionStateVisible as 1UL << 1. */
     id window = glfwGetCocoaWindow(w);
-    unsigned long (*state)(id, SEL) = (unsigned long (*)(id, SEL))objc_msgSend;
-    return window && (state(window, sel_registerName("occlusionState")) & (1UL << 1)) != 0;
+    if (!window) return false;
+    SEL selector = sel_registerName("occlusionState");
+    Method getter = class_getInstanceMethod(object_getClass(window), selector);
+    if (!getter) return false;
+    typedef unsigned long (*OcclusionState)(id, SEL);
+    OcclusionState state = (OcclusionState)method_getImplementation(getter);
+    return state && (state(window, selector) & (1UL << 1)) != 0;
 #else
     return true;
 #endif

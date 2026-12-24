@@ -1,5 +1,6 @@
 /* Captured eDEX-UI xterm.js 6.0.0 profile, EN-US/Tron. All actions
- * go to an in-memory sink. No clipboard, PTY or user input. */
+ * go to an in-memory sink. No PTY or user input. Only the hosted macOS
+ * runner can opt into an additional system pasteboard check. */
 #include "input.h"
 #include <assert.h>
 #include <stdio.h>
@@ -108,8 +109,41 @@ static void panels(FcmUi *ui)
             (grid.width-16)*SCALE/CELL_W,(grid.height-66)*SCALE/CELL_H);
     }
 }
-int main(void)
+static void hosted_clipboard(Console *c, GLFWwindow *w)
 {
+    /* This is a disposable GitHub-hosted Mac. Only read back our own text.
+     * The ordinary desktop tests continue to use the private clipboard. */
+    assert(!length && c->session.master==-1 && c->session.pid==getpid());
+    c->copy=SetClipboardText;
+    c->clipboard=GetClipboardText;
+    c->anchor=0;
+    c->end=2;
+    c->selected=true;
+    input_blur(c);
+    on_key(w,GLFW_KEY_C,0,GLFW_PRESS,GLFW_MOD_CONTROL|GLFW_MOD_SHIFT);
+    on_key(w,GLFW_KEY_C,0,GLFW_RELEASE,0);
+    assert(!c->warning && !strcmp(c->notice,"COPIED"));
+    const char *text=GetClipboardText();
+    assert(text && !strcmp(text,"中e\u0301"));
+    on_key(w,GLFW_KEY_V,0,GLFW_PRESS,GLFW_MOD_CONTROL|GLFW_MOD_SHIFT);
+    on_key(w,GLFW_KEY_V,0,GLFW_RELEASE,0);
+    assert(!c->warning && !strcmp(c->notice,"PASTED"));
+    assert(length==18 && !memcmp(data,"\033[200~中e\u0301\033[201~",18));
+    length=0;
+    SetClipboardText("reject\nmultiline");
+    console_action(c,"PASTE");
+    assert(!length && c->warning && !strcmp(c->notice,"PASTE REJECTED"));
+    c->copy=copy;
+    c->clipboard=clipboard;
+    puts("PASS: hosted system clipboard, UTF-8 copy, bracketed paste and multiline rejection");
+}
+int main(int argc, char **argv)
+{
+    if (argc>2 || (argc==2 && strcmp(argv[1],"--hosted-clipboard"))) return 2;
+    if (argc==2) {
+        const char *host=getenv("RUNNER_ENVIRONMENT"), *ci=getenv("GITHUB_ACTIONS");
+        if (!host || strcmp(host,"github-hosted") || !ci || strcmp(ci,"true")) return 2;
+    }
     SetTraceLogLevel(LOG_WARNING);
     SetConfigFlags(FLAG_WINDOW_HIGHDPI);
     InitWindow(1080,720,"FCMCPUx / keyboard review (capture only)");
@@ -195,6 +229,7 @@ int main(void)
     length=0;
     c.session.pending=0;
     c.copy=copy; c.clipboard=clipboard; c.action=console_action;
+    if (argc==2) hosted_clipboard(&c,w);
     const FcmTermView *view=fcm_terminal_view(c.term,true);
     assert(!selection(&c,view,rect,false).end);
     c.selected=true; c.anchor=0; c.end=0;

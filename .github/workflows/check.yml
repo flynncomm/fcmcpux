@@ -19,7 +19,10 @@ jobs:
         with:
           persist-credentials: false
       - run: make -j4 check strict desktop-tests
+      - name: Exercise the hosted Mac pasteboard without a shell
+        run: build/test-input --hosted-clipboard
       - run: python3 -B tests/build.py "$RUNNER_TEMP/FCMCPUx build"
+        if: ${{ !cancelled() }}
       - name: Compare sanitizer inputs and repeated links
         if: ${{ !cancelled() }}
         run: python3 -B tests/relink.py "$RUNNER_TEMP/FCMCPUx build"
