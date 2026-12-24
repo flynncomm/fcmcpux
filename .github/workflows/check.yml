@@ -26,8 +26,8 @@ jobs:
       - name: Compare sanitizer inputs and repeated links
         if: ${{ !cancelled() }}
         run: python3 -B tests/relink.py "$RUNNER_TEMP/FCMCPUx build"
-      - name: Preserve link investigation
-        if: ${{ !cancelled() }}
+      - name: Preserve link inputs on failure
+        if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sanitizer-links-${{ github.run_attempt }}

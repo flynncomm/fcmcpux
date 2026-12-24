@@ -59,7 +59,7 @@ def compare(a, b):
 def main():
     assert __debug__ and len(sys.argv) == 2
     os.chdir(sys.argv[1])
-    for command in (["cc", "--version"], ["xcrun", "ld", "-v"], ["xcodebuild", "-version"]):
+    for command in (["cc", "--version"], ["xcrun", "ld", "-v"], ["xcrun", "--show-sdk-version"]):
         sp.run(command, check=True)
     a, b = Path("sanitized"), Path("fresh-sanitized")
     out = Path("relinks")
@@ -67,31 +67,34 @@ def main():
     inputs = (a/"terminal.inputs").read_text().splitlines()
     assert inputs == (b/"terminal.inputs").read_text().splitlines()
     files = [Path(p).name for p in inputs if p.endswith((".a", ".o"))]
-    assert len(files) == 12
+    assert files and len(files) == len(set(files))
     for name in files:
         print("input", name, digest(a/name), digest(b/name), digest(Path("build")/name))
     print("originals", digest(a/"terminal"), digest(b/"terminal"))
     compare(a/"terminal", b/"terminal")
     assert all(digest(a/f) == digest(b/f) == digest(Path("build")/f) for f in files)
-    flags = ["cc", "-O1", "-fno-omit-frame-pointer", "-fsanitize=address,undefined",
-             "-fno-sanitize-recover=all"]
-    frameworks = "OpenGL Cocoa IOKit CoreAudio CoreVideo QuartzCore CoreText CoreGraphics CoreFoundation"
-    libs = [x for framework in frameworks.split() for x in ("-framework", framework)]
-    for label, extra in (("default", []), ("stable", ["-Wl,-reproducible"])):
-        variants = {}
-        for i in range(12):
-            dest = out/f"{label}-{i}"/"terminal"
-            dest.parent.mkdir()
-            command = flags + extra + ["build/"+f for f in files] + libs + ["-o", str(dest)]
-            print("link", *command, flush=True)
-            sp.run(command, check=True)
-            sp.run(["codesign", "--verify", dest], check=True)
-            key = digest(dest)
-            if key not in variants:
-                compare(b/"terminal", dest)
-            variants.setdefault(key, []).append(i)
-        print("variants", label, variants)
-        assert len(variants) == 1 and digest(b/"terminal") in variants
+    # Ask Make for the production link line, including the current library
+    # order and frameworks. Only change the output directory. The basename
+    # participates in the Mach-O signature.
+    flags = "-O1 -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all"
+    dry = sp.check_output(["make", "-n", "-W", "build/window.o", "CFLAGS="+flags,
+                           "build/terminal"], text=True)
+    link, = [line.split() for line in dry.splitlines() if line.endswith(" -o build/terminal")]
+    assert [p for p in link if p.endswith((".a", ".o"))] == ["build/"+f for f in files]
+    variants = {}
+    for i in range(12):
+        dest = out/f"default-{i}"/"terminal"
+        dest.parent.mkdir()
+        command = link[:-1] + [str(dest)]
+        print("link", *command, flush=True)
+        sp.run(command, check=True)
+        sp.run(["codesign", "--verify", dest], check=True)
+        key = digest(dest)
+        if key not in variants:
+            compare(b/"terminal", dest)
+        variants.setdefault(key, []).append(i)
+    print("variants", variants)
+    assert len(variants) == 1 and digest(b/"terminal") in variants
     assert digest(a/"terminal") == digest(b/"terminal")
 
 

@@ -113,11 +113,13 @@ the window to end it.
   echo, clipboard contents or saved output. **F11** toggles the window
   size. Unimplemented app shortcuts show **UNAVAILABLE**.
 
-This version targets a 2× display and an EN-US keyboard. Automated tests
+This version targets a 2× display and an EN-US keyboard. Local tests
 exercise GLFW callbacks and on-screen presses with a private clipboard
-fixture. Physical keyboards, IMEs, the system clipboard, other display
-scales and theme-by-theme rendering still need validation. Terminal mouse
-reporting, ligatures, full Unicode shaping and theme switching remain open.
+fixture. On a GitHub-hosted Mac, a separate test uses the system pasteboard
+to copy `中` and a decomposed `é`, check bracketed paste byte for byte and
+reject a multiline string. Physical keyboards, IMEs, other display scales
+and theme-by-theme rendering still need validation. Terminal mouse reporting,
+ligatures, full Unicode shaping and theme switching remain open.
 
 ## Reading the GRID city
 
@@ -194,8 +196,19 @@ make -j4 BUILD=build/san CFLAGS="-O1 -g -fno-omit-frame-pointer -fsanitize=addre
 After fetching the three dependencies, `python3 -B tests/build.py
 "build/Configuration checks"` runs the file-only fetch and build matrix
 in a new directory. It keeps all controls; use a fresh name on each run.
-The [CI workflow](.github/workflows/check.yml) reserves window tests for
-a manually selected, dedicated Mac.
+`python3 -B tests/relink.py "build/Configuration checks"` then repeats
+the sanitizer link 12 times, verifying the signatures and comparing the
+entire executables. The [CI workflow](.github/workflows/check.yml) reserves
+the interactive window suite for a manually selected, dedicated Mac.
+
+On the hosted arm64 Mac, Apple's `ld-1167.5` produced two binaries from
+the same 12 inputs. The direct call stub and 178 Objective-C selector
+stubs switched between two pointers to `objc_msgSend`. The UUID and
+signature also changed. Both hashes recurred with `-Wl,-reproducible`.
+Resolving the `NSWindow` visibility getter through the Objective-C runtime
+removed the duplicate import. Two hosted builds then produced one hash
+across four original binaries and 48 relinks, half with the flag and half
+without. The production link uses the default options.
 
 ### Preserving local research
 
@@ -388,6 +401,16 @@ directly. **Scrolling regressed:** the median within-pair change through
 `glFinish` was +6.646 µs. Both panoramas were cached. The test includes
 terminal updates and composition, and excludes directory scans, parsing,
 PTY traffic, instruments, frame pacing and display presentation.
+
+We repeated the comparison in 12 alternating ABBA/BAAB blocks (48 runs,
+14,400 frames). A is the first city and B the revised version. Each
+block supplies two adjacent A/B comparisons and one identical-binary
+comparison in the middle. All repaint counts matched. Scrolling completion
+was faster with B in 8 of 24 pairs. The median signed difference was
++5.864 µs, with a median absolute difference of 59.105 µs between versions
+and 46.584 µs between identical runs. Submission rose by a paired median
+of 1.875 µs. The repeat confirms the direction of the median change;
+run-to-run variation makes the size of the rendering cost uncertain.
 
 ### Earlier directory comparison
 
