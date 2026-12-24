@@ -18,18 +18,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: make -j4 check strict desktop-tests
+      - run: make doctor
+      - run: make -j4 check strict desktop-tests check-sdk
       - name: Exercise the hosted Mac pasteboard without a shell
         run: build/test-input --hosted-clipboard
       - name: Verify Cocoa text composition without a shell or OpenGL context
         run: build/test-marked
-      - name: Run serial graphics and input checks without a shell or PTY
-        run: |
-          build/test-marked --1x
-          build/test-input
-          build/render-test
-          build/test-grid --1x
-          build/test-failures
+      # The virtual Mac has no accelerated NSGL pixel format. The dedicated
+      # desktop job below runs all OpenGL checks, including the 1x cases.
       - name: Check headless suites with ThreadSanitizer
         run: make -j4 BUILD=build/tsan CFLAGS="-O1 -g -fno-omit-frame-pointer -fsanitize=thread" check
       - run: python3 -B tests/build.py "$RUNNER_TEMP/FCMCPUx build"
@@ -37,6 +33,15 @@ jobs:
       - name: Compare sanitizer inputs and repeated links
         if: ${{ !cancelled() }}
         run: python3 -B tests/relink.py "$RUNNER_TEMP/FCMCPUx build"
+      - name: Save the tested macOS starter and checksum
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fcmcpux-sdk-macos-${{ runner.arch }}
+          if-no-files-found: error
+          path: |
+            build/fcmcpux-sdk.tar.gz
+            build/fcmcpux-sdk.tar.gz.sha256
       - name: Preserve link inputs on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -59,5 +64,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: make -j4 new APP=build/starter
+      - run: make -C build/starter smoke
       - run: make -j4 check-desktop
       - run: make -j4 BUILD=build/san CFLAGS="-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all" check-desktop

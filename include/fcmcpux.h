@@ -4,6 +4,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 typedef struct FcmUi FcmUi;
 
 typedef enum {
@@ -39,5 +43,9 @@ FcmPanel fcm_panel_at(const FcmLayout *layout, int x, int y);
 typedef struct { size_t first, end; } FcmSpan;
 FcmSpan fcm_changed_span(const uint32_t *previous, const uint32_t *current,
                          size_t count);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

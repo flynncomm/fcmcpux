@@ -1,9 +1,14 @@
 # FCMCPUx · component inventory
 
-The FCMCPUx project owner has yet to choose distribution terms. This
-inventory records the sources and terms of the components used here.
-Retain upstream copyright statements, including notices embedded in
-individual source files. The private research archive has separate contents.
+FCMCPUx's original code, starter and documentation are available under the
+[MIT License](LICENSE), © 2026 FLYNNCOMM, LLC. Third-party code, artwork,
+fonts and other materials retain their own terms. Keep the MIT grant and
+upstream notices with copies and substantial portions of the software.
+
+The SDK includes Clay, raylib with the modified GLFW client, and the
+modified libvterm described below. Its `licenses/` directory contains their
+notices. The starter uses raylib's built-in font. The example fonts, logo,
+map, shaders, screenshots and Bash integration are outside the SDK.
 
 ## Both examples
 
@@ -58,6 +63,6 @@ palette and the behavior measured for `tests/input.expected` (EN-US,
 xterm.js 6.0.0). The FLYNNCOMM Globe acknowledges Robert Scanlon’s
 [globe and hexasphere work](https://github.com/anjaustin/edex-ui/blob/3f3586fe1654073bbfd511137d1c9ba958590e8b/src/assets/licenses/globe.txt).
 
-Before redistribution, review the applicable reference, font, bundled
-third-party and platform terms for the specific package. No project
-license or redistribution clearance is granted by this inventory.
+Before redistributing an example, review the applicable reference, font,
+artwork and platform terms. The project license does not grant rights to
+third-party materials or trademarks.

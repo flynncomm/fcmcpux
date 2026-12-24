@@ -1,0 +1,38 @@
+# Maintaining FCMCPUx
+
+Run commands from the repository root. The desktop target is macOS with
+Xcode Command Line Tools, Git, Python 3.9+ and Perl. The project uses GNU
+Make 3.81 and Python's standard library.
+
+## Build and test
+
+- `make help` lists entry points. `make doctor-json` runs offline and prints
+  one JSON object on stdout. Schema 1 has `ok` and `checks[]` with `name`,
+  `ok` and `detail`. Dependency checks also have `revision` and `cached`.
+  A missing checkout is normal. `make -j4 deps` fetches and verifies all pins.
+- `make -j4 BUILD=build/agent check strict desktop-tests check-sdk` runs the
+  headless suite, compiles the window tests, and tests an offline consumer.
+  A nonzero exit means failure. Choose a separate relative `BUILD` without
+  spaces for each concurrent configuration.
+- `make -j4 BUILD=build/agent new APP=build/agent/demo` creates an editable
+  project in a fresh directory. `make -C build/agent/demo check` needs no
+  display. `make -C build/agent/demo bundle` also signs a local `.app`.
+- Keep window tests serial on a focused 2× desktop. `make check-desktop`
+  uses isolated Bash sessions. `make terminal` runs the user's actual login
+  shell. The hosted clipboard test changes the system pasteboard.
+
+## Where changes belong
+
+- `include/` is the public C/C++ contract. `src/` owns layout, row changes,
+  surfaces and the terminal model. `examples/` owns the PTY, OS integrations,
+  dashboard and example rendering. Keep process startup out of the SDK.
+- `tools/starter/` is the project template. `tools/sdk.py` generates the
+  Make and pkg-config files, `manifest.json` and checksums. Edit the sources
+  and rerun `make sdk`. `make update APP=...` only replaces an intact
+  `fcmcpux/` directory. Test changes in `tests/sdk.py`.
+- Pins and `SDK_VERSION` live in `Makefile`. For a pin change, review the
+  corresponding `tools/vterm/` or `tools/glfw/` patches, notice ranges in
+  `tools/notices.py`, and `NOTICE.md`. Keep `.deps/` checkouts pristine.
+  Run the [cold-build and relink checks](README.md#checks) for build changes.
+- Ship only the generated package and checksum. Keep license notices.
+  Exclude example artwork, fonts, local data and `.git/research/`.

@@ -5,6 +5,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* Optional single-threaded VT model. No window, file descriptors or processes.
  * The callback must copy outgoing bytes (including replies) before returning.
  * Do not re-enter the model from the callback. */
@@ -67,5 +71,9 @@ void fcm_terminal_scroll(FcmTerminal *term, int lines);
  * FcmSurface after each view; recreate the surface on a change of dimensions.
  * Returns NULL on error. blink_on controls the phase of a blinking cursor. */
 const FcmTermView *fcm_terminal_view(FcmTerminal *term, bool blink_on);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

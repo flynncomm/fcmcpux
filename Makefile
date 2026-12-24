@@ -1,6 +1,8 @@
 CC ?= cc
 CFLAGS ?= -O2
 BUILD ?= build
+APP ?= $(BUILD)/my-console
+SDK_VERSION := 0.1.0
 .DELETE_ON_ERROR:
 
 # Fetch exact revisions into a project-local checkout. No system installation.
@@ -9,8 +11,10 @@ RAYLIB_REV := 02566453880e06bec97f5b8160fa6fe1e98397ca
 # libvterm 0.3.3 with the two generated encoding tables from the release.
 VTERM_REV := 0a15c6e983b0db7ef8276e0792414a805d01bdaf
 CLAY := .deps/clay-$(CLAY_REV)
-RAYLIB := .deps/raylib-$(RAYLIB_REV)/src
+RAYLIB_ROOT := .deps/raylib-$(RAYLIB_REV)
+RAYLIB := $(RAYLIB_ROOT)/src
 VTERM := .deps/libvterm-$(VTERM_REV)
+CHECKOUTS := $(CLAY) $(RAYLIB_ROOT) $(VTERM)
 VTERM_OBJS := $(addprefix $(BUILD)/vt-,encoding.o keyboard.o mouse.o parser.o \
               pen.o screen.o state.o unicode.o vterm.o)
 TERM_LIB := $(BUILD)/libfcmcpux_terminal.a
@@ -20,6 +24,8 @@ produce = sh tools/produce.sh $@
 compile = $(produce) compile $(CC) $(CPPFLAGS) $(CFLAGS)
 COMPILE = $(compile) -std=c11 -Wall -Wextra -Iinclude -isystem $(CLAY) -I$(RAYLIB)
 LIB := $(BUILD)/libfcmcpux.a
+CORE_OBJS := $(addprefix $(BUILD)/,layout.o clay.o row.o surface.o)
+SDK_LIB := $(BUILD)/libfcmcpux_sdk.a
 RAY := $(BUILD)/libraylib.a
 RAY_OBJS := $(addprefix $(BUILD)/ray-,rcore.o rshapes.o rtextures.o rtext.o rglfw.o rmodels.o raudio.o)
 RAY_FLAGS := -std=c99 -D_GNU_SOURCE -DPLATFORM_DESKTOP_GLFW -DGRAPHICS_API_OPENGL_33 \
@@ -31,10 +37,10 @@ VT_COPIED := keyboard.c mouse.c
 FACES := Share ShareTech ShareTechMono
 FONTS := $(addsuffix -Regular.ttf,$(FACES)) $(addsuffix -OFL.txt,$(FACES)) \
          fira_mono.woff2 fonts.txt OFL.txt
-GRID := $(BUILD)/grid.o $(BUILD)/type.o \
+NOTICES := $(addprefix $(BUILD)/,LICENSE NOTICE.md clay.LICENSE raylib.LICENSE glfw.LICENSE raylib-third-party.txt)
+GRID := $(BUILD)/grid.o $(BUILD)/type.o $(NOTICES) \
          $(addprefix $(BUILD)/grid/,globe.fs horizon.fs land.png flynn-logo.png credits.txt) \
-         $(addprefix $(BUILD)/fonts/,$(FONTS)) \
-         $(addprefix $(BUILD)/,NOTICE.md clay.LICENSE raylib.LICENSE glfw.LICENSE raylib-third-party.txt)
+         $(addprefix $(BUILD)/fonts/,$(FONTS))
 
 ifeq ($(shell uname -s),Darwin)
     PLATFORM_LIBS := -framework OpenGL -framework Cocoa -framework IOKit \
@@ -51,9 +57,11 @@ else
     GLFW_SOURCE := $(RAYLIB)/rglfw.c
 endif
 
+quote = '$(subst ','"'"',$(1))'
+# Help and diagnostics must work even when the compiler or SDK is missing.
+ifneq ($(if $(MAKECMDGOALS),$(filter-out help doctor doctor-json,$(MAKECMDGOALS)),all),)
 # A changed toolchain or flags invalidate *all* objects, including dependencies.
 # Keep a single current marker so A -> B -> A cannot reuse B's outputs.
-quote = '$(subst ','"'"',$(1))'
 IDENTITY := $(shell python3 -B tools/config.py \
     $(call quote,$(CC)) $(call quote,$(AR)) $(call quote,$(CPPFLAGS)) \
     $(call quote,$(CFLAGS)) $(call quote,$(LDFLAGS)) $(call quote,$(SDKROOT)) \
@@ -83,11 +91,12 @@ benchmark: $(BUILD)/benchmark $(BUILD)/benchmark-portable
 	@echo "Portable C"
 	$(BUILD)/benchmark-portable
 
-.PHONY: verify-clay verify-raylib verify-vterm
+.PHONY: deps verify-clay verify-raylib verify-vterm
+deps: verify-clay verify-raylib verify-vterm
 verify-clay:
 	sh tools/fetch.sh nicbarker/clay $(CLAY_REV) $(CLAY)
 verify-raylib:
-	sh tools/fetch.sh raysan5/raylib $(RAYLIB_REV) $(patsubst %/src,%,$(RAYLIB))
+	sh tools/fetch.sh raysan5/raylib $(RAYLIB_REV) $(RAYLIB_ROOT)
 verify-vterm:
 	sh tools/fetch.sh neovim/libvterm $(VTERM_REV) $(VTERM)
 $(CLAY)/clay.h $(CLAY)/LICENSE.md: | verify-clay
@@ -113,7 +122,7 @@ PROGRAMS := $(addprefix $(BUILD)/,test test-portable benchmark benchmark-portabl
  test-session test-input test-files test-live test-clay-host test-failures test-workers \
  vterm-t-harness)
 OBJECTS += $(addsuffix .o,$(TEXT_TEST))
-LINKS := $(LIB) $(RAY) $(VT_LIB) $(TERM_LIB) $(PROGRAMS) $(TEXT_TEST)
+LINKS := $(LIB) $(RAY) $(VT_LIB) $(TERM_LIB) $(SDK_LIB) $(PROGRAMS) $(TEXT_TEST)
 PRODUCTS := $(OBJECTS) $(LINKS)
 GENERATED := $(addprefix $(VT_DIR)/,vterm.h $(VT_CHANGED) $(VT_COPIED)) \
              $(BUILD)/vterm-tests/harness.c $(BUILD)/raylib-third-party.txt \
@@ -167,7 +176,7 @@ $(BUILD)/row-portable.o: src/row.c | $(BUILD)
 $(BUILD)/surface.o: src/surface.c $(RAYLIB)/raylib.h | $(BUILD)
 	$(COMPILE) -c $<
 # Keep Apple's ar from stamping the archive with local times and user IDs.
-$(LIB): $(BUILD)/layout.o $(BUILD)/clay.o $(BUILD)/row.o $(BUILD)/surface.o Makefile
+$(LIB): $(CORE_OBJS) Makefile
 	$(archive)
 
 $(BUILD)/preview.o: examples/preview.c $(RAYLIB)/raylib.h | $(BUILD)
@@ -282,12 +291,31 @@ $(BUILD)/glfw.LICENSE: $(RAYLIB)/external/glfw/LICENSE.md | $(BUILD)
 	$(produce) copy $<
 $(BUILD)/raylib-third-party.txt: tools/notices.py $(RAYLIB)/raylib.h | $(BUILD)
 	$(produce) generate python3 -B $< $(RAYLIB)
-$(BUILD)/NOTICE.md: NOTICE.md | $(BUILD)
+$(BUILD)/LICENSE $(BUILD)/NOTICE.md: $(BUILD)/%: % | $(BUILD)
 	$(produce) copy $<
 $(BUILD)/terminal: $(BUILD)/console.o $(BUILD)/window.o $(BUILD)/smoke.o $(BUILD)/input.o \
                    $(BUILD)/session.o $(BUILD)/dashboard.o $(GRID) \
                    $(TERM_LIB) $(VT_LIB) $(LIB) $(RAY) $(BUILD)/libvterm.LICENSE
 	$(call link,$(PLATFORM_LIBS) $(FONT_LIBS))
+
+# The standalone SDK needs no example objects, private headers or runtime
+# assets. Archive object files directly so ld can select just the APIs in use.
+.PHONY: sdk new update package check-sdk
+ifeq ($(shell uname -s),Darwin)
+$(SDK_LIB): $(CORE_OBJS) $(BUILD)/terminal.o $(VTERM_OBJS) $(RAY_OBJS) Makefile
+	$(archive)
+sdk: $(SDK_LIB) $(NOTICES) $(BUILD)/libvterm.LICENSE $(RAYLIB)/raylib.h
+	@python3 -B tools/sdk.py build $(BUILD) $(SDK_VERSION) "$(PLATFORM_LIBS)" $(CHECKOUTS)
+else
+sdk:
+	@echo 'The desktop SDK currently requires macOS.' >&2; exit 1
+endif
+new update: sdk
+	@python3 -B tools/sdk.py $@ $(BUILD) $(call quote,$(APP))
+package: sdk
+	@python3 -B tools/sdk.py package $(BUILD)
+check-sdk: package
+	@python3 -B tests/sdk.py $(BUILD)
 
 # The model and public API tests never open a window. The macOS suite
 # deliberately runs every window in sequence, even under parallel make.
@@ -387,3 +415,22 @@ ifneq ($(wildcard $(CONFIG)),)
         endif
     endif
 endif
+endif # ordinary build goals
+
+.PHONY: help doctor doctor-json
+help:
+	@printf '%s\n' \
+	    'FCMCPUx $(SDK_VERSION) | macOS | make -j4 <target>' \
+	    '  doctor          Check tools and cached sources offline (doctor-json for automation)' \
+	    '  deps            Fetch missing pinned sources and verify all three' \
+	    '  new APP=../demo Create a standalone app in a new directory (default: $(BUILD)/my-console)' \
+	    '  update APP=...  Refresh only the managed fcmcpux/ directory' \
+	    '  sdk             Build a relocatable SDK in $(BUILD)/sdk' \
+	    '  package         Bundle SDK and starter as $(BUILD)/fcmcpux-sdk.tar.gz' \
+	    '  check-sdk       Test the package outside the source tree, without a display' \
+	    '  check strict    Run headless tests and strict compiler checks' \
+	    '  run             Open Input Lab (no shell)' \
+	    '  terminal        Start an interactive Bash session as your user' \
+	    '  check-desktop   Run serial window and PTY tests on a focused 2x Mac'
+doctor doctor-json:
+	@python3 -B tools/doctor.py $@ $(call quote,$(CC)) $(call quote,$(AR)) $(CHECKOUTS)

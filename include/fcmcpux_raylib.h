@@ -3,6 +3,10 @@
 
 #include "fcmcpux.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* A fixed-size grid backed by a raylib render texture. All calls belong on
  * the graphics thread, between InitWindow and CloseWindow. */
 typedef struct FcmSurface FcmSurface;
@@ -36,5 +40,9 @@ void fcm_surface_invalidate(FcmSurface *surface);
 void fcm_surface_draw(const FcmSurface *surface, int x, int y);
 /* Map a high-DPI backing texture into logical window coordinates. */
 void fcm_surface_draw_into(const FcmSurface *surface, FcmRect destination);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

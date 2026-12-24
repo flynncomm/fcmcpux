@@ -1,2 +1,4 @@
 /.deps/
 /build/
+/dist/fcmcpux-sdk.tar.gz
+/dist/fcmcpux-sdk.tar.gz.sha256

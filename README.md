@@ -2,17 +2,47 @@
 
 **FLYNNCOMM: Master Control Program User Experience**
 
-FCMCPUx is a native C library in development for building interactive system
-consoles. Its first target is the [single-shell edition of eDEX-UI][reference]:
-one terminal at the center, live system and network panels on either side,
-and a file browser and touch keyboard below.
+FCMCPUx is an [MIT-licensed](LICENSE) C11 framework for building native
+consoles. Use the five-panel layout, terminal model and cached raylib
+renderer together or independently. The public headers also work from C++.
 
-The goal is to keep typing responsive while output scrolls, charts update,
-and the FLYNNCOMM Globe turns, all at the original animation cadence.
+## Create your first console
 
-**Status: native prototype.** Two examples share the five-panel layout
-and GPU grid cache. Input Lab is a scratch pad. The optional macOS terminal
-runs one interactive Bash shell and displays its output in the Tron palette.
+From this checkout on macOS with Xcode Command Line Tools, Git and Python
+3.9+, choose a **new** project directory:
+
+```sh
+make -s -j4 new APP=../my-console
+make -C ../my-console run
+```
+
+Type in the center panel, hover over the other panels and resize the window.
+**Esc** closes it. The starter opens no shell. Change the greeting in
+[`main.c`](tools/starter/main.c) and rerun the second command.
+
+The first build downloads pinned sources. The generated project builds
+offline with the Mac's command line tools. No global installation is required.
+
+| From the framework checkout | Result |
+| --- | --- |
+| `make help` | List commands, even without a working compiler. |
+| `make doctor` | Check the toolchain and cached sources offline. Use `make doctor-json` for automation. |
+| `make -C ../my-console check` | Verify the SDK and test your app without opening a window. |
+| `make -C ../my-console bundle` | Build and verify `../my-console/build/Console.app` for local use. |
+| `make -j4 update APP=../my-console` | Replace only the project's managed `fcmcpux/` folder. |
+| `make -j4 sdk` | Build the [drop-in SDK](#embedding) for an existing project. |
+| `make -j4 check-sdk` | [Package and test](#sharing-and-upgrading) the standalone starter offline once dependencies are cached. |
+
+See [AGENTS.md](AGENTS.md) for the maintenance workflow and
+[NOTICE.md](NOTICE.md) for third-party terms.
+
+## Included examples
+
+The two larger macOS examples target the [single-shell edition of eDEX-UI][reference].
+[Input Lab](#build-and-try-input-lab) is a scratch pad. The optional
+[live terminal](#run-the-live-terminal-on-macos) runs one interactive Bash
+shell. Both display local system information, a file browser and a touch
+keyboard. These examples are still prototypes.
 
 ![FCMCPUx Input Lab with cyan glass panels, the FLYNNCOMM logo, live instruments, skyline, globe and keyboard](assets/input-lab.png)
 
@@ -50,7 +80,7 @@ including Wi-Fi on macOS. The readings use local OS counters.
 
 ## Build and try Input Lab
 
-Tested on Apple silicon with macOS, Xcode Command Line Tools, Git, Python 3,
+Tested on Apple silicon with macOS, Xcode Command Line Tools, Git, Python 3.9+,
 Perl and GNU Make. The first build fetches the Clay and raylib revisions pinned
 in the [Makefile](Makefile) into `.deps/`. Build products stay in `build/`.
 
@@ -78,8 +108,8 @@ Each recipe stages its output beside the destination and publishes it by
 rename. Missing dependency lists trigger a rebuild. Archives start empty
 so removed members disappear. Changing the toolchain, SDK or flags retires
 previous objects and binaries under `build/previous.*`. Use separate
-`BUILD` directories for concurrent
-configurations. Project paths can contain spaces; use a relative `BUILD`
+`BUILD` directories for concurrent configurations. Project and `APP` paths
+can contain spaces; use a relative `BUILD`
 value without spaces. On Apple's GNU Make 3.81, Python checks for edits
 within the same second as the preceding compilation.
 
@@ -210,6 +240,7 @@ fails, the previous successful listing stays visible.
 
 | Command | Check |
 | --- | --- |
+| `make -j4 check-sdk` | Verify the portable starter archive, native linkage, local app signing, and safe SDK updates. No window or PTY. |
 | `make -j4 check strict desktop-tests` | Run headless tests and strict Apple Clang checks; build the window tests without launching them. |
 | `make -j4 check-desktop` | Run the headless and window suites in sequence on a 2× Mac. Keep each window focused. The fault tests deliberately log initialization errors. |
 | `make smoke-input` | Check Cocoa composition and marked pixels at 1× and 2×, 201 reference key cases, 32 foreground colors, clipboard fixtures, directory navigation, measurement, refresh and labels. No shell. |
@@ -235,9 +266,9 @@ in a new directory. It keeps all controls; use a fresh name on each run.
 `python3 -B tests/relink.py "build/Configuration checks"` then repeats
 the sanitizer link 12 times, verifying the signatures and comparing the
 entire executables. The [CI workflow](.github/workflows/check.yml) runs
-headless ThreadSanitizer checks and serial graphics, input and 1× pixel
-tests on a hosted Mac. The full 2× and live PTY suites run on a manually
-selected, dedicated Mac.
+SDK, headless, ThreadSanitizer, clipboard and Cocoa text checks on a hosted
+Mac. The virtual Mac lacks an accelerated OpenGL pixel format. The 1× and
+2× graphics checks and live PTY suite run on a manually selected desktop Mac.
 
 On the hosted arm64 Mac, Apple's `ld-1167.5` produced two binaries from
 the same 12 inputs. The direct call stub and 178 Objective-C selector
@@ -272,9 +303,69 @@ permissions and empty directories. It refuses same-volume copies, links,
 disk images and ambiguous physical storage. A successful local rebuild
 provides no protection against loss of the SSD.
 
+## Sharing and upgrading
+
+`make -j4 package` creates `build/fcmcpux-sdk.tar.gz` and its `.sha256`
+file. `make -j4 check-sdk` also unpacks it outside the checkout, compiles
+C and C++ consumers, moves the signed app and tests upgrades. Successful
+main-branch CI builds save the pair as a workflow artifact. From a directory
+containing both files, with no existing `fcmcpux-starter/`:
+
+```sh
+shasum -a 256 -c fcmcpux-sdk.tar.gz.sha256
+tar -xzf fcmcpux-sdk.tar.gz
+make -C fcmcpux-starter check
+make -C fcmcpux-starter run
+```
+
+Get both files from a trusted source. The checksum detects corruption.
+The SDK contains native code for the architectures and deployment target
+listed in `fcmcpux/manifest.json`. Build packages with the default release
+flags. A starter app uses an ad hoc signature for local testing. Set your
+own bundle identifier, signing identity and notarization process for public
+distribution.
+
+Keep your application code outside `fcmcpux/`. From a newer framework
+checkout run `make -j4 update APP=../my-console`, then `make -C ../my-console check`.
+The updater checks the old SDK before replacement. If it finds edited,
+extra or linked files, it stops. Save your changes separately before
+restoring a clean SDK. Version the whole folder with your application or
+save the old archive for rollback. You can also swap in the `fcmcpux/`
+folder from a trusted package. Updates leave your app's `Makefile`,
+`Info.plist` and sources alone.
+
 ## Embedding
 
-The static library is `build/libfcmcpux.a`. [fcmcpux.h](include/fcmcpux.h)
+`make -j4 sdk` writes `build/sdk/`. Copy that directory as `fcmcpux/` in
+your project. It contains public headers, one static archive, build metadata
+and licenses. You can leave the example assets and the source checkout
+behind. For GNU Make:
+
+```make
+include fcmcpux/fcmcpux.mk
+console: main.c fcmcpux/SHA256SUMS
+	$(CC) -std=c11 $(FCMCPUX_CPPFLAGS) main.c $(FCMCPUX_LIBS) -o $@
+```
+
+For `pkg-config`, add `fcmcpux/lib/pkgconfig` to `PKG_CONFIG_PATH` and
+request `pkg-config --cflags --libs fcmcpux`. For other build systems,
+`manifest.json` schema 1 provides `include` and `archive` paths relative
+to the SDK, plus `graphics_ldflags` as an argument array. The SDK includes
+the pinned Clay, patched libvterm and raylib with patched GLFW. Avoid
+linking second copies. Keep `licenses/` with distributed applications.
+
+Layout and terminal-only consumers can omit graphics link flags. Try it
+from this checkout after `make sdk`:
+
+```sh
+cc -std=c11 -Ibuild/sdk/include tests/consumer.c build/sdk/lib/libfcmcpux.a -o build/consumer
+build/consumer
+```
+
+### Working directly with the source build
+
+The source build keeps the libraries separate. `build/libfcmcpux.a`
+implements the core and surface APIs. [fcmcpux.h](include/fcmcpux.h)
 provides layout, picking, and changed spans. [fcmcpux_raylib.h](include/fcmcpux_raylib.h)
 adds the render texture and a callback for painting a span. See the
 [preview](examples/preview.c) for the lifecycle of both.
@@ -801,9 +892,11 @@ on wall-clock timing.
 Gabriel “Squared” Saillard created [eDEX-UI](https://github.com/GitSquared/edex-ui).
 The FLYNNCOMM Globe builds on Robert Scanlon's [globe and hexasphere work][globe].
 
-eDEX-UI is licensed under [GPLv3][gpl]. FCMCPUx has no declared license yet.
-Any reused code, fonts, artwork, or audio must retain the applicable
-licenses and credits.
+Original FCMCPUx code and documentation are licensed under [MIT](LICENSE).
+eDEX-UI is licensed under [GPLv3][gpl]. Third-party code, fonts and
+artwork retain their applicable licenses and credits. The starter SDK
+excludes the example logo and fallback font, whose redistribution terms
+still need review.
 
 The three supplied regular faces retain their SIL Open Font Licenses:
 [Share](assets/fonts/Share-OFL.txt), [Share Tech](assets/fonts/ShareTech-OFL.txt)

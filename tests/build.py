@@ -4,6 +4,7 @@ Use local Git objects exclusively. Keep the private workspace, including
 unpublished fetch attempts, configuration switches and both clean controls.
 """
 import hashlib
+import json
 import os
 from pathlib import Path
 import platform
@@ -15,7 +16,7 @@ assert __debug__
 root = Path(__file__).resolve().parents[1]
 work = Path(sys.argv[1]).resolve()
 work.mkdir(parents=True)
-for name in ("Makefile", ".gitignore", "README.md", "NOTICE.md"):
+for name in ("Makefile", ".gitignore", "README.md", "NOTICE.md", "LICENSE"):
     shutil.copy2(root / name, work / name)
 for name in ("include", "src", "examples", "tests", "assets", "tools"):
     shutil.copytree(root / name, work / name)
@@ -63,7 +64,8 @@ def trial(name, flags):
     if platform.machine() == "arm64":
         assert neon == ("FCM_NO_NEON" not in flags), (name, flags)
     assert ("libclang_rt.asan" in run("otool", "-L", "build/terminal")) == ("-fsanitize" in flags)
-    for src, target in ((paths[0] / "LICENSE.md", "clay.LICENSE"),
+    for src, target in (("LICENSE", "LICENSE"), ("NOTICE.md", "NOTICE.md"),
+                        (paths[0] / "LICENSE.md", "clay.LICENSE"),
                         (paths[1] / "LICENSE", "raylib.LICENSE"),
                         (paths[1] / "src/external/glfw/LICENSE.md", "glfw.LICENSE"),
                         (paths[2] / "LICENSE", "libvterm.LICENSE")):
@@ -90,11 +92,20 @@ def trial(name, flags):
 
 
 clay, ray, vt = paths
+assert "doctor-json" in run("make", "CC=false", "help")
+preflight = json.loads(run("make", "doctor-json"))
+assert preflight["ok"] and not (work / ".deps").exists()
+assert sum(c.get("cached") is False for c in preflight["checks"]) == 3
+assert not json.loads(run("make", "CC=false", "doctor-json", fails=True).splitlines()[0])["ok"]
 (work / clay).mkdir(parents=True)
 run("make", "verify-clay", settings=dict(env, GIT_ALLOW_PROTOCOL="none"), fails=True)
 attempt, = (work / ".deps").glob("clay-*.attempt.*")
 assert attempt.is_dir() and not (work / clay).exists()
 default = trial("normal", "-O2")
+run("make", "-j4", "new", "APP=My console")
+run("make", "-C", "My console", "check")
+run("make", "update", "APP=My console")
+run("make", "new", "APP=My console", fails=True)
 assert attempt.is_dir()
 for path in paths:
     assert run("git", "-C", path, "rev-parse", "HEAD").strip() == path.name.split("-")[-1]
@@ -106,6 +117,7 @@ for flag in ("assume-unchanged", "skip-worktree"):
     run("git", "-C", clay, "update-index", "--" + flag, "clay.h")
     header.write_bytes(b" " + original[1:])
     assert "Unverified dependency" in run("make", "verify-clay", fails=True)
+    assert not json.loads(run("make", "doctor-json", fails=True).splitlines()[0])["ok"]
     assert header.read_bytes() != original
     header.write_bytes(original)
     run("git", "-C", clay, "update-index", "--no-" + flag, "clay.h")
@@ -162,7 +174,8 @@ assert {f: sha(build / f) for f in artifacts} == default
 print("PASS: tool failures preserve outputs; stale archive members and missing dependencies repaired")
 
 # A touched, byte-identical source must still invalidate the right targets.
-for path, target in ((ray / "src/rcore.c", "ray-rcore.o"),
+for path, target in ((Path("LICENSE"), "LICENSE"),
+                     (ray / "src/rcore.c", "ray-rcore.o"),
                      (ray / "src/config.h", "ray-rcore.o"),
                      (ray / "src/rlgl.h", "surface.o"),
                       (ray / "src/external/glfw/include/GLFW/glfw3.h", "input.o"),
