@@ -15,9 +15,9 @@ bool visible(GLFWwindow *w)
            glfwGetWindowAttrib(w, GLFW_VISIBLE) && !glfwGetWindowAttrib(w, GLFW_ICONIFIED);
 }
 
-bool shell_ready(GLFWwindow *w)
+bool window_exposed(GLFWwindow *w)
 {
-    if (!w || !visible(w) || !glfwGetWindowAttrib(w, GLFW_FOCUSED)) return false;
+    if (!w) return false;
 #ifdef __APPLE__
     /* GLFW_VISIBLE can precede the first exposed frame. Resolve this
      * NSWindow's getter via the C runtime. Mixing a direct objc_msgSend
@@ -34,6 +34,11 @@ bool shell_ready(GLFWwindow *w)
 #else
     return true;
 #endif
+}
+
+bool shell_ready(GLFWwindow *w)
+{
+    return w && visible(w) && glfwGetWindowAttrib(w, GLFW_FOCUSED) && window_exposed(w);
 }
 
 void wait_frame(GLFWwindow *w, double *deadline)

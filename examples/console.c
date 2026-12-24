@@ -35,6 +35,7 @@ int main(int argc, char **argv)
     double last_read=start;
     const char *reason="window closed";
     if (!window || !ui || !display || !dir) {
+        reason="initialization";
         fprintf(stderr, "Console: cannot initialize %s\n", !window ? "GLFW context" :
                 !ui ? "Clay layout" : !dir ? "directory view" : "Grid renderer");
         goto done;
@@ -57,7 +58,7 @@ int main(int argc, char **argv)
         int w = GetScreenWidth(), h = GetScreenHeight();
         const FcmLayout *layout = fcm_layout(ui, w, h);
         if (!layout) {
-            if (!s->pid || c.smoke) break;
+            if (!s->pid || c.smoke) { reason="layout unavailable"; break; }
             BeginDrawing();
             ClearBackground(ground);
             label(type, "RESIZE WINDOW", 16, 16, 15, amber);
@@ -68,6 +69,7 @@ int main(int argc, char **argv)
         FcmRect grid = layout->panels[FCM_TERMINAL];
         if (!resize(&c, &surface, grid)) {
             if (!surface || fcm_terminal_failed(c.term) || c.smoke) {
+                reason="model or surface resize";
                 fputs("Cannot allocate terminal surface or resize model\n", stderr);
                 break;
             }
@@ -83,7 +85,7 @@ int main(int argc, char **argv)
         }
         uint64_t before = s->received;
         int state = s->pid ? session_pump(s, c.term) : 0;
-        if (state < 0) { perror("PTY"); break; }
+        if (state < 0) { reason="PTY pump"; perror("PTY"); break; }
         if (before != s->received) {
             c.activity = GetTime();
             last_read=c.activity;
@@ -95,10 +97,10 @@ int main(int argc, char **argv)
         }
         bool blink = c.smoke || !focused || !((int)((GetTime() - c.activity) / 0.6) & 1);
         const FcmTermView *view = fcm_terminal_view(c.term, blink);
-        if (!view) { fputs("Cannot resolve terminal view\n", stderr); break; }
+        if (!view) { reason="terminal view"; fputs("Cannot resolve terminal view\n", stderr); break; }
         Painter painter = {type, view};
         int painted = fcm_surface_update(surface, view->ids, c.cols*c.rows, paint_cells, &painter);
-        if (painted < 0) { fputs("Cannot update terminal surface\n", stderr); break; }
+        if (painted < 0) { reason="surface update"; fputs("Cannot update terminal surface\n", stderr); break; }
         FcmRect dest = grid_area(grid, c.cols, c.rows);
         FcmSpan selected=selection(&c,view,dest,active);
         directory_terminal(dir,display,layout->panels[FCM_FILES],dest,view,selected,
@@ -145,10 +147,10 @@ int main(int argc, char **argv)
             if (!shell_ready(window) ||
                 w != GetScreenWidth() || h != GetScreenHeight()) continue;
             if (c.smoke) {
-                if (!check_owner(s)) break;
+                if (!check_owner(s)) { reason="unexpected child before startup"; break; }
                 puts("First exposed frame: visible=1 focused=1 children=0 exposed=1");
             }
-            if (!session_start(s, c.cols, c.rows, c.smoke)) { perror("forkpty"); break; }
+            if (!session_start(s, c.cols, c.rows, c.smoke)) { reason="PTY startup"; perror("forkpty"); break; }
             test.pid = s->pid;
             test.master = s->master;
             test.initial_cols = c.cols;
@@ -161,19 +163,14 @@ int main(int argc, char **argv)
             if (test.close && test.stage == RESIZING) {
                 glfwSetWindowShouldClose(window, GLFW_TRUE);
                 PollInputEvents();
-                if (!WindowShouldClose()) break;
+                if (!WindowShouldClose()) { reason="close event missing"; break; }
                 result = 0;
             }
         }
     }
     if (!c.smoke && (WindowShouldClose() || glfwWindowShouldClose(window))) result = 0;
 done:
-    if (c.smoke && result) {
-        fprintf(stderr,"Smoke stop: %s; elapsed=%.6f last_read_age=%.6f verified=%d "
-                       "observations=%d focused=%d pending=%zu reaped=%d grid=%dx%d\n",
-                reason,GetTime()-start,GetTime()-last_read,test.verified,test.observations,
-                c.focused,s->pending,s->reaped,c.cols,c.rows);
-    }
+    if (c.smoke && result) smoke_stop(window, &c, &test, reason, start, last_read);
     if (window) glfwSetWindowUserPointer(window, NULL);
     if (!session_close(s)) { perror("PTY shutdown"); result = 1; }
     if (c.smoke) {
@@ -184,8 +181,10 @@ done:
             printf("PASS: one visible Bash PTY, %s, child reaped; %d ownership checks\n",
                    test.close ? "window close" : "resize and exit", test.observations);
         }
-        else fprintf(stderr, "Terminal smoke failed at stage %d; received=%llu, sent=%llu, status=%d\n",
-                     test.stage, (unsigned long long)s->received, (unsigned long long)s->sent, s->status);
+        else fprintf(stderr, "Terminal smoke failed at stage %d; after cleanup: received=%llu, "
+                     "sent=%llu, reaped=%d closed=%d raw_status=%d\n", test.stage,
+                     (unsigned long long)s->received, (unsigned long long)s->sent,
+                     s->reaped, s->master == -1, s->reaped ? s->status : -1);
     }
     if (test.partial.data) UnloadImage(test.partial);
     fcm_terminal_destroy(c.term);

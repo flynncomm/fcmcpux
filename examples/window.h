@@ -3,6 +3,8 @@
 #include "input.h"
 
 bool visible(GLFWwindow *window);
+/* The OS can report a focused, visible window before its first exposure. */
+bool window_exposed(GLFWwindow *window);
 /* After swapping a frame, require focus and an exposed window before
  * starting a shell. Covering an interactive window later keeps its PTY. */
 bool shell_ready(GLFWwindow *window);

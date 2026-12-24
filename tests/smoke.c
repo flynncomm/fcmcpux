@@ -1,8 +1,10 @@
 /* Isolated Bash smoke driver shared with the focused regression tests. */
 #include "smoke.h"
+#include "window.h"
 #include <rlgl.h>
 #include <errno.h>
 #include <libproc.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,6 +29,40 @@ bool check_owner(const Session *s)
     return info.pbi_ppid == (uint32_t)getpid() && info.pbi_pid == (uint32_t)s->pid &&
            info.pbi_pgid == (uint32_t)s->pid && info.e_tpgid == info.pbi_pgid &&
            (info.pbi_flags & PROC_FLAG_CTTY) && info.e_tdev == (uint32_t)st.st_rdev;
+}
+
+/* Closing the master can itself cause SIGHUP. Observe any pending exit
+ * without consuming it, and sample the actual window and PTY before close.
+ * Never infer an earlier child exit from the eventual shutdown status. */
+void smoke_stop(GLFWwindow *window, const Console *c, const Smoke *test,
+                const char *reason, double start, double last_read)
+{
+    const Session *s = &c->session;
+    double now = GetTime();
+    siginfo_t info = {0};
+    int error = 0;
+    if (s->pid > 0 && !s->reaped) {
+        int r;
+        do r = waitid(P_PID, (id_t)s->pid, &info, WEXITED | WNOHANG | WNOWAIT);
+        while (r < 0 && errno == EINTR);
+        if (r < 0) error = errno;
+    }
+    const char *child = !s->pid ? "none" : s->reaped ? "reaped" : error ? "unknown" :
+                        info.si_pid ? "exit-pending" : "no-exit-observed";
+    struct winsize size = {0};
+    int sized = s->master >= 0 && !ioctl(s->master, TIOCGWINSZ, &size);
+    int owner = s->pid && !s->reaped ? check_owner(s) : -1;
+    fprintf(stderr, "Smoke stop before cleanup: %s; stage=%d elapsed=%.6f last_read_age=%.6f "
+            "verified=%d observations=%d visible=%d focused=%d exposed=%d closing=%d\n",
+            reason, test->stage, now-start, now-last_read, test->verified, test->observations,
+            window && visible(window), window && glfwGetWindowAttrib(window, GLFW_FOCUSED),
+            window_exposed(window), WindowShouldClose() || (window && glfwWindowShouldClose(window)));
+    fprintf(stderr, "Child before cleanup: pid=%d state=%s wait_error=%d si_code=%d si_status=%d "
+            "raw_status=%d master=%d owner=%d sized=%d pty=%ux%u grid=%dx%d pending=%zu "
+            "received=%llu sent=%llu\n", s->pid, child, error, info.si_code, info.si_status,
+            s->reaped ? s->status : -1, s->master, owner, sized, (unsigned)size.ws_col,
+            (unsigned)size.ws_row, c->cols, c->rows, s->pending,
+            (unsigned long long)s->received, (unsigned long long)s->sent);
 }
 
 bool matches(const FcmTermView *v, int row, const char *text)
@@ -95,7 +131,10 @@ bool exercise(Console *c, Smoke *test, const FcmTermView *v, FcmSurface *surface
                      int key, int painted)
 {
     Session *s = &c->session;
-    if (s->pid != test->pid || s->master != test->master) return false;
+    if (s->pid != test->pid || s->master != test->master) {
+        fputs("Original shell PID or PTY changed\n", stderr);
+        return false;
+    }
     if (test->stage != PROMPT && test->stage != EXITING) {
         if (!check_owner(s)) {
             fputs("Cannot verify sole child, foreground group and controlling PTY\n", stderr);
@@ -104,8 +143,11 @@ bool exercise(Console *c, Smoke *test, const FcmTermView *v, FcmSurface *surface
         ++test->observations;
     }
     struct winsize size;
-    if (ioctl(s->master, TIOCGWINSZ, &size) || size.ws_col != c->cols || size.ws_row != c->rows)
+    if (ioctl(s->master, TIOCGWINSZ, &size)) { perror("TIOCGWINSZ"); return false; }
+    if (size.ws_col != c->cols || size.ws_row != c->rows) {
+        fputs("PTY dimensions differ from the terminal grid\n", stderr);
         return false;
+    }
     switch (test->stage) {
     case PROMPT:
         if (!contains(v, "fc>")) break;
