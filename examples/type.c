@@ -4,8 +4,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <limits.h>
 
 #ifdef __APPLE__
+#include "composition.h"
 #include <CoreText/CoreText.h>
 
 enum { TILE_W = CELL_W * 2, TILE_H = CELL_H, SIDE = 64, SLOTS = SIDE * 42,
@@ -17,6 +19,12 @@ typedef struct {
     int limit;
     float advance;
 } Caption;
+typedef struct {
+    CFStringRef text;
+    CFRange selected;
+    Texture2D texture;
+    int limit, left, right;
+} Composition;
 
 struct Type {
     CTFontRef mono, symbols, ui, text;
@@ -29,6 +37,7 @@ struct Type {
     unsigned caption;
     uint64_t uploads, batch, drawn[SLOTS];
     Caption captions[LABEL_CACHE];
+    Composition mark;
     unsigned char mask[TILE_H * TILE_W];
     /* FIFO misses normally occupy adjacent tiles. Upload at most one
      * horizontal strip before the draw calls which reference it. */
@@ -140,6 +149,7 @@ Type *type_create(void)
 void type_destroy(Type *t)
 {
     if (!t) return;
+    composition_set(t, NULL, (CFRange){0}, 0);
     if (t->mono) CFRelease(t->mono);
     if (t->symbols) CFRelease(t->symbols);
     if (t->ui) CFRelease(t->ui);
@@ -182,6 +192,81 @@ static CTLineRef shape(CTFontRef font, CFStringRef str)
     return line;
 }
 
+/* Render one shaped line into a bounded alpha mask. Keep a two-pixel
+ * bearing at each end. A long composition can pan to its selected range. */
+static Texture2D line_texture(CTLineRef line, int width, int offset)
+{
+    size_t n = (size_t)width * TILE_H;
+    unsigned char *data = calloc(n, 2);
+    CGContextRef ctx = data ? CGBitmapContextCreate(data, width, TILE_H, 8, width, NULL,
+                                                    kCGImageAlphaOnly) : NULL;
+    if (!ctx) { free(data); return (Texture2D){0}; }
+    CGContextSetShouldSmoothFonts(ctx, false);
+    CGContextSetGrayFillColor(ctx, 1, 1);
+    CGContextSetTextPosition(ctx, 2-offset, 10);
+    CTLineDraw(line, ctx);
+    CGContextRelease(ctx);
+    for (size_t i = n; i-- > 0;) {
+        data[2*i + 1] = data[i];
+        data[2*i] = 255;
+    }
+    Image image = {data, width, TILE_H, 1, PIXELFORMAT_UNCOMPRESSED_GRAY_ALPHA};
+    Texture2D texture = LoadTextureFromImage(image);
+    free(data);
+    return texture;
+}
+
+/* Only the current uncommitted string may occupy this texture. In particular,
+ * don't put it in the longer-lived filename or terminal caches. */
+void composition_set(Type *t, CFStringRef text, CFRange selected, int limit)
+{
+    Composition *m = &t->mark;
+    if (!m->text && !text) return;
+    if (m->text && text && m->limit == limit && m->selected.location == selected.location &&
+        m->selected.length == selected.length && CFEqual(m->text, text)) return;
+    if (m->text) CFRelease(m->text);
+    if (m->texture.id) UnloadTexture(m->texture);
+    *m = (Composition){0};
+    if (!text || limit < CELL_W || limit > FCM_SURFACE_MAX) return;
+    CFIndex length = CFStringGetLength(text);
+    if (!length || selected.location < 0 || selected.location > length ||
+        selected.length < 0 || selected.length > length - selected.location) return;
+    CTLineRef line = shape(t->mono, text);
+    if (!line) return;
+    double advance = CTLineGetTypographicBounds(line, NULL, NULL, NULL);
+    double a = CTLineGetOffsetForStringIndex(line, selected.location, NULL);
+    double b = CTLineGetOffsetForStringIndex(line, selected.location + selected.length, NULL);
+    int width = (int)fmin(limit, fmax(CELL_W, ceil(advance) + 4));
+    int offset = (int)fmin(INT_MAX, fmax(0, ceil(fmax(a,b)) + 4 - width));
+    Texture2D texture = line_texture(line, width, offset);
+    CFRelease(line);
+    if (!texture.id) return;
+    int left = (int)fmin(width-2, fmax(0, 2 + fmin(a,b) - offset));
+    int right = (int)fmin(width, fmax(left+2, 2 + fmax(a,b) - offset));
+    *m = (Composition){CFRetain(text), selected, texture, limit, left, right};
+}
+
+void composition_draw(Type *t, const FcmTermView *v, FcmRect area)
+{
+    Composition *m = &t->mark;
+    if (!m->texture.id) return;
+    int width = m->texture.width;
+    int x = v->cursor_col < 0 ? 0 : v->cursor_col * CELL_W;
+    int y = v->cursor_row < 0 ? v->rows-1 : v->cursor_row;
+    if (x + width > m->limit) x = m->limit - width;
+    x += area.x * SCALE;
+    y = area.y * SCALE + y * CELL_H;
+    rlPushMatrix();
+    rlScalef(1.f/SCALE, 1.f/SCALE, 1);
+    if (GetRenderWidth() == GetScreenWidth()) rlTranslatef(-.5f,0,0);
+    DrawRectangle(x, y, width, CELL_H, ground);
+    DrawRectangle(x, y+CELL_H-2, width, 2, cyan);
+    DrawTexture(m->texture, x, y, ink);
+    int height = m->selected.length ? 4 : CELL_H;
+    DrawRectangle(x+m->left, y+CELL_H-height, m->right-m->left, height, amber);
+    rlPopMatrix();
+}
+
 /* Keep UI strings out of the fixed-pitch terminal atlas. Core Text chooses
  * fallback faces and truncates the shaped line on glyph cluster boundaries. */
 static Caption *caption_for(Type *t, const char *text, int limit)
@@ -211,30 +296,12 @@ static Caption *caption_for(Type *t, const char *text, int limit)
     }
     float advance = (float)CTLineGetTypographicBounds(line, NULL, NULL, NULL);
     int width = (int)ceilf(advance) + 4;
-    size_t n = (size_t)width * TILE_H;
-    unsigned char *data = calloc(n, 2);
-    CGContextRef ctx = data ? CGBitmapContextCreate(data, width, TILE_H, 8, width, NULL,
-                                                    kCGImageAlphaOnly) : NULL;
-    if (ctx) {
-        CGContextSetShouldSmoothFonts(ctx, false);
-        CGContextSetGrayFillColor(ctx, 1, 1);
-        CGContextSetTextPosition(ctx, 2, 10);
-        CTLineDraw(line, ctx);
-        CGContextRelease(ctx);
-    }
+    Texture2D texture = line_texture(line, width, 0);
     CFRelease(line);
-    if (!ctx) { free(data); return NULL; }
-    for (size_t i = n; i-- > 0;) {
-        data[2*i + 1] = data[i];
-        data[2*i] = 255;
-    }
+    if (!texture.id) return NULL;
     char *name = malloc(strlen(text) + 1);
-    if (!name) { free(data); return NULL; }
+    if (!name) { UnloadTexture(texture); return NULL; }
     strcpy(name, text);
-    Image image = {data, width, TILE_H, 1, PIXELFORMAT_UNCOMPRESSED_GRAY_ALPHA};
-    Texture2D texture = LoadTextureFromImage(image);
-    free(data);
-    if (!texture.id) { free(name); return NULL; }
     SetTextureFilter(texture, TEXTURE_FILTER_BILINEAR);
     Caption *entry = &t->captions[t->caption++ % LABEL_CACHE];
     if (entry->texture.id) {

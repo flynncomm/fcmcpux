@@ -21,8 +21,9 @@ individual source files. The private research archive has separate contents.
 
 The macOS build uses a **modified GLFW Cocoa text client**. The
 [FCMCPUx patch](tools/glfw/cocoa_window.m.patch) changes marked text ranges,
-selection, commit handling and key delivery during composition. The build
-copy preserves Camilla Löwy’s copyright and the GLFW license notice.
+selection, focus loss, candidate positioning, commit validation and key
+delivery during composition. It exposes the active composition to the native
+renderer. The build copy preserves Camilla Löwy’s copyright and the GLFW license notice.
 Both examples ship the bundled `external/glfw/LICENSE.md` as `glfw.LICENSE`.
 
 ## Live terminal

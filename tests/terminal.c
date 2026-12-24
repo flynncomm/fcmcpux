@@ -54,12 +54,15 @@ static void model(void)
     v = feed(t, "\rA");
     CHECK(!memcmp(ids, v->ids, sizeof(ids)));
     CHECK(!fcm_terminal_view(t, false)->cells[1].cursor);
+    CHECK(v->cursor_row == 0 && v->cursor_col == 1);
     v = feed(t, "\033[6 q\033[2;5H");
     CHECK(v->cells[145 + 4].cursor == FCM_CURSOR_BAR);
+    CHECK(v->cursor_row == 1 && v->cursor_col == 4);
     CHECK(fcm_terminal_view(t, false)->cells[145 + 4].cursor == FCM_CURSOR_BAR);
     v = feed(t, "\033[6n\033[?25l");
     expect(&out, "\033[2;5R");
     CHECK(!v->cells[145 + 4].cursor);
+    CHECK(v->cursor_row == -1 && v->cursor_col == -1);
     v = feed(t, "\033[H\033[1;3;4;9;31;48;2;8;9;10mX\033[0;38;5;67mY"
                 "\033[0;38;5;232mZ\033[38;2;12;45;201m:\033[0;7m!\033[0;8mX");
     CHECK(v->cells[0].fg == 0x798485 && v->cells[0].bg == 0x08090a);

@@ -1,11 +1,29 @@
 #include "window.h"
 #include <stdio.h>
 #ifdef __APPLE__
+#include "composition.h"
 #include <CoreGraphics/CGDirectDisplay.h>
 #include <objc/runtime.h>
 #define GLFW_NATIVE_INCLUDE_NONE
 #define GLFW_EXPOSE_NATIVE_COCOA
 #include <GLFW/glfw3native.h>
+
+/* Provided by the build-local GLFW Cocoa client in tools/glfw. */
+extern CFStringRef fcmCocoaCopyMarkedText(GLFWwindow *handle, double x, double y,
+                                         double width, double height, CFRange *selection);
+
+bool composition_update(GLFWwindow *w, Type *type, const FcmTermView *v, FcmRect area, bool show)
+{
+    int x = v->cursor_col < 0 ? 0 : v->cursor_col;
+    int y = v->cursor_row < 0 ? v->rows - 1 : v->cursor_row;
+    CFRange selected = {0};
+    CFStringRef text = fcmCocoaCopyMarkedText(w, area.x + x * (double)CELL_W / SCALE,
+        area.y + y * (double)CELL_H / SCALE, (double)CELL_W / SCALE, (double)CELL_H / SCALE, &selected);
+    bool active = text != NULL;
+    if (type) composition_set(type, show ? text : NULL, selected, v->columns * CELL_W);
+    if (text) CFRelease(text);
+    return active;
+}
 #endif
 
 bool visible(GLFWwindow *w)

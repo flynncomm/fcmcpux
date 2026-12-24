@@ -398,6 +398,7 @@ const FcmTermView *fcm_terminal_view(FcmTerminal *t, bool blink_on)
     if (pos.row < 0 || pos.row >= v->rows || pos.col < 0 || pos.col >= v->columns)
         return NULL;
     v->cursor_row = t->visible && !v->offset ? pos.row : -1;
+    v->cursor_col = v->cursor_row < 0 ? -1 : pos.col;
     int cursor = v->cursor_row >= 0 && (!t->blink || blink_on)
                  ? pos.row * v->columns + pos.col : -1;
     if (t->cursor != cursor || (cursor >= 0 && t->cells[cursor].cursor != t->shape)) {

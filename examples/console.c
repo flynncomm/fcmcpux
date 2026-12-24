@@ -1,6 +1,7 @@
 /* Opt-in macOS console. Only the visible window owns a shell. */
 #include "../tests/smoke.h"
 #include "window.h"
+#include "composition.h"
 #include <stdio.h>
 #include <string.h>
 #include <sys/wait.h>
@@ -41,8 +42,7 @@ int main(int argc, char **argv)
         goto done;
     }
     glfwSetWindowUserPointer(window, &c);
-    glfwSetKeyCallback(window, on_key);
-    glfwSetCharCallback(window, on_char);
+    input_install(window);
     double deadline = GetTime();
     while (!WindowShouldClose() && !glfwWindowShouldClose(window)) {
         if (c.smoke && GetTime() - start > 12) {
@@ -102,9 +102,10 @@ int main(int argc, char **argv)
         int painted = fcm_surface_update(surface, view->ids, c.cols*c.rows, paint_cells, &painter);
         if (painted < 0) { reason="surface update"; fputs("Cannot update terminal surface\n", stderr); break; }
         FcmRect dest = grid_area(grid, c.cols, c.rows);
-        FcmSpan selected=selection(&c,view,dest,active);
+        bool composing = composition_update(window, type, view, dest, active && !c.keyboard.private);
+        FcmSpan selected=selection(&c,view,dest,active && !composing);
         directory_terminal(dir,display,layout->panels[FCM_FILES],dest,view,selected,
-                           s->reaped?0:s->pid,active);
+                           s->reaped?0:s->pid,active && !composing);
         grid_update(display, (GridInfo){
             .cols = c.cols, .rows = c.rows, .painted = painted, .pid = s->pid,
             .received = s->received, .sent = s->sent, .smoke = c.smoke,
@@ -113,12 +114,13 @@ int main(int argc, char **argv)
         });
         BeginDrawing();
         ClearBackground(ground);
-        grid_panels(display, layout, active);
-        files(type, layout->panels[FCM_FILES], dir, active);
+        grid_panels(display, layout, active && !composing);
+        files(type, layout->panels[FCM_FILES], dir, active && !composing);
         BeginScissorMode(grid.x + 1, grid.y + 35, grid.width - 2, grid.height - 59);
         grid_present(display, surface, dest, selected);
+        composition_draw(type,view,dest);
         EndScissorMode();
-        Vector2 click = active && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)
+        Vector2 click = active && !composing && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)
                         ? GetMousePosition() : (Vector2){-1, -1};
         FcmRect panel = layout->panels[FCM_KEYBOARD], keys = key_area(panel);
         grid_heading(type, panel, "KEYBOARD", "EN-US");
@@ -127,7 +129,7 @@ int main(int argc, char **argv)
         if (c.smoke && test.stage == INSERTED)
             click = (Vector2){keys.x + keys.width * 30/32, keys.y + keys.height / 10};
         int key = keyboard(type, keys, &c.keyboard, click);
-        if (key && active) on_screen(&c, key);
+        if (key && active && !composing) on_screen(&c, key);
         bool ok = true;
         if (c.smoke && ((test.stage == ERASED && !matches(view, 8, "fc> x")) ||
                         test.stage == REDRAW))

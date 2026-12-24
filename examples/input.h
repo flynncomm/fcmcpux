@@ -26,6 +26,8 @@ struct Console {
     bool selecting, selected;
 };
 
+/* Install after setting the Console as the window's user pointer. */
+void input_install(GLFWwindow *window);
 void on_key(GLFWwindow *window, int key, int scan, int action, int mods);
 void on_char(GLFWwindow *window, unsigned code);
 void input_blur(Console *c);

@@ -294,7 +294,7 @@ $(BUILD)/test-input: $(BUILD)/session.o
 ifneq ($(TEXT_TEST),)
 $(TEXT_TEST).o: tests/marked.m $(RAYLIB)/raylib.h | $(BUILD)
 	$(COMPILE) -fobjc-arc -Iexamples -I$(RAYLIB)/external/glfw/include -c $< -o $@
-$(TEXT_TEST): $(TEXT_TEST).o $(BUILD)/input.o $(BUILD)/dashboard.o $(BUILD)/session.o $(GRID) $(TERM_LIB) $(VT_LIB) $(LIB) $(RAY)
+$(TEXT_TEST): $(TEXT_TEST).o $(BUILD)/input.o $(BUILD)/window.o $(BUILD)/dashboard.o $(BUILD)/session.o $(GRID) $(TERM_LIB) $(VT_LIB) $(LIB) $(RAY)
 	$(call link,$(PLATFORM_LIBS) $(FONT_LIBS))
 endif
 $(BUILD)/test-workers.o: tests/workers.c $(RAYLIB)/raylib.h
@@ -320,6 +320,10 @@ endif
 desktop-tests: $(WINDOW_TESTS) $(TEXT_TEST) $(BUILD)/render-test $(BUILD)/preview $(BUILD)/terminal $(BUILD)/test-grid $(BUILD)/test-failures
 smoke-input: $(BUILD)/test-input $(BUILD)/test-files $(TEXT_TEST)
 	$(TEXT_TEST)
+ifneq ($(TEXT_TEST),)
+	$(TEXT_TEST) --pixels
+	$(TEXT_TEST) --1x
+endif
 	$(BUILD)/test-input
 	mkdir -p $(addprefix $(BUILD)/file-test/,東 西 東京 大阪 .hidden)
 	$(BUILD)/test-files $(BUILD)/file-test

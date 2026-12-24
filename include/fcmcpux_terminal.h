@@ -42,8 +42,8 @@ typedef struct {
     bool alternate;
     const FcmCell *cells;
     const uint32_t *ids;
-    /* Row occupied by the cursor even during blink-off; -1 when hidden. */
-    int cursor_row;
+    /* Cell occupied even during blink-off; both -1 when hidden or scrolled. */
+    int cursor_row, cursor_col;
 } FcmTermView;
 
 FcmTerminal *fcm_terminal_create(int columns, int rows, FcmWrite write, void *user);

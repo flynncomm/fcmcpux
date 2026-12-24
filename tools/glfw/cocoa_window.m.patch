@@ -1,13 +1,28 @@
 --- a/src/external/glfw/src/cocoa_window.m
 +++ b/src/external/glfw/src/cocoa_window.m
-@@ -333,4 +333,6 @@
+@@ -305,4 +305,11 @@
+ - (void)windowDidResignKey:(NSNotification *)notification
+ {
++    // FCMCPUx: a composition must not outlive its focused input client.
++    NSView<NSTextInputClient>* view = window->ns.view;
++    if ([view hasMarkedText])
++    {
++        [view unmarkText];
++        [[view inputContext] discardMarkedText];
++    }
+     if (window->monitor && window->autoIconify)
+         _glfwIconifyWindowCocoa(window);
+@@ -333,4 +340,9 @@
      _GLFWwindow* window;
      NSTrackingArea* trackingArea;
      NSMutableAttributedString* markedText;
 +    // FCMCPUx: track the selection inside the active composition.
 +    NSRange markedSelection;
++    NSRect inputRect;
++@public
++    int (*fcmAcceptText)(GLFWwindow*, size_t);
  }
-@@ -565,7 +567,10 @@
+@@ -565,7 +577,10 @@
      const int key = translateKey([event keyCode]);
      const int mods = translateFlags([event modifierFlags]);
 -
@@ -21,20 +36,20 @@
 +
      [self interpretKeyEvents:@[event]];
  }
-@@ -686,5 +691,5 @@
+@@ -686,5 +701,5 @@
  - (NSRange)markedRange
  {
      if ([markedText length] > 0)
 -        return NSMakeRange(0, [markedText length] - 1);
 +        return NSMakeRange(0, [markedText length]);
      else
-@@ -694,4 +699,4 @@
+@@ -694,4 +709,4 @@
  - (NSRange)selectedRange
  {
 -    return kEmptyRange;
 +    return [self hasMarkedText] ? markedSelection : kEmptyRange;
  }
-@@ -705,4 +710,9 @@
+@@ -705,4 +720,9 @@
          markedText = [[NSMutableAttributedString alloc] initWithAttributedString:string];
      else
          markedText = [[NSMutableAttributedString alloc] initWithString:string];
@@ -44,10 +59,95 @@
 +        markedSelection = selectedRange;
 +    else markedSelection = kEmptyRange;
  }
-@@ -738,4 +748,6 @@
+@@ -733,4 +753,20 @@
+ {
+-    const NSRect frame = [window->ns.view frame];
+-    return NSMakeRect(frame.origin.x, frame.origin.y, 0.0, 0.0);
++    // FCMCPUx: NSView has a bottom-left origin. Return screen points;
++    // convert on demand so moving the window does not stale the anchor.
++    NSRect rect = inputRect;
++    rect.origin.y = NSHeight([self bounds]) - NSMaxY(rect);
++    if (actualRange)
++        *actualRange = NSMakeRange(0, 0);
++    return [[self window] convertRectToScreen:[self convertRect:rect toView:nil]];
++}
++
++- (NSString*)fcmTextAtCursor:(NSRect)rect
++{
++    if (!NSEqualRects(inputRect, rect))
++    {
++        inputRect = rect;
++        if ([self hasMarkedText])
++            [[self inputContext] invalidateCharacterCoordinates];
++    }
++    return [self hasMarkedText] ? [markedText string] : nil;
+ }
+@@ -738,4 +774,6 @@
  - (void)insertText:(id)string replacementRange:(NSRange)replacementRange
  {
 +    if ([self hasMarkedText])
 +        [self unmarkText];
      NSString* characters;
      NSEvent* event = [NSApp currentEvent];
+@@ -750,4 +788,14 @@
+     NSRange range = NSMakeRange(0, [characters length]);
++    // FCMCPUx: reject unpaired UTF-16 surrogates before delivering any
++    // prefix. A failed conversion can leave remainingRange unchanged.
++    const NSUInteger bytes = [characters lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
++    if (!bytes)
++        return;
++    if (range.length > 1 && plain &&
++        fcmAcceptText && !fcmAcceptText((GLFWwindow*) window, bytes))
++        return;
++
+     while (range.length)
+     {
++        const NSUInteger before = range.length;
+         uint32_t codepoint = 0;
+@@ -761,4 +809,6 @@
+                   remainingRange:&range])
+         {
++            if (range.length >= before)
++                break;
+             if (codepoint >= 0xf700 && codepoint <= 0xf7ff)
+                 continue;
+@@ -766,4 +816,6 @@
+             _glfwInputChar(window, codepoint, mods, plain);
+         }
++        else
++            break;
+     }
+ }
+@@ -2087,4 +2139,31 @@
+     return window->ns.view;
+ }
+-
++
++// FCMCPUx private C bridge, scoped to this window.
++void fcmCocoaSetCommitCheck(GLFWwindow* handle, int (*check)(GLFWwindow*, size_t))
++{
++    GLFWContentView* view = glfwGetCocoaView(handle);
++    if (view)
++        view->fcmAcceptText = check;
++}
++
++// The caller owns the immutable snapshot.
++CFStringRef fcmCocoaCopyMarkedText(GLFWwindow* handle, double x, double y,
++                                   double width, double height, CFRange* selection)
++{
++    @autoreleasepool
++    {
++        GLFWContentView* view = glfwGetCocoaView(handle);
++        NSString* text = [view fcmTextAtCursor:NSMakeRect(x, y, width, height)];
++        if (!text)
++            return NULL;
++
++        NSRange range = [view selectedRange];
++        if (range.location == NSNotFound)
++            range = NSMakeRange([text length], 0);
++        *selection = CFRangeMake(range.location, range.length);
++        return (CFStringRef) [text copy];
++    }
++}
++
+ #endif // _GLFW_COCOA
