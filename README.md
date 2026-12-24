@@ -109,25 +109,33 @@ the window to end it.
   Bracketed paste follows the foreground program's mode. Check what you
   paste: interactive programs can act on a single character. **INPUT FULL**
   means an action or reply did not fit the 65,536-byte queue.
-- **Ctrl+Shift+P** hides on-screen key hints. It has no effect on terminal
-  echo, clipboard contents or saved output. **F11** toggles the window
-  size. Unimplemented app shortcuts show **UNAVAILABLE**.
+- **Ctrl+Shift+P** hides on-screen key hints and the console's composition
+  overlay. Terminal echo, the system candidate window, clipboard contents
+  and saved output are unaffected. **F11** toggles the window size.
+  Unimplemented app shortcuts show **UNAVAILABLE**.
+- When an input method is composing text, the console shows the pending
+  line at the cursor, with an amber caret or selection. A long line shifts
+  left to fit. With the cursor hidden or in scrollback, the anchor is the
+  bottom left of the grid. Return can confirm a candidate without also
+  submitting a command. Losing focus cancels a pending composition.
 
 This version targets a 2× display and an EN-US keyboard. Local tests
 exercise GLFW callbacks and on-screen presses with a private clipboard
 fixture. On a GitHub-hosted Mac, a separate test uses the system pasteboard
 to copy `中` and a decomposed `é`, check bracketed paste byte for byte and
 reject a multiline string. The [Cocoa client test](tests/marked.m) sends
-synthetic compositions directly to GLFW. A [build-only patch](tools/glfw/cocoa_window.m.patch)
-keeps marked text and selection ranges in UTF-16 units, clears them on
-commit, and lets the input method handle keys during composition. Return
-can confirm a candidate without also submitting a line to Bash. The test
-covers that distinction and checks the UTF-8 bytes of five commits.
+synthetic compositions directly to GLFW. The [local patch](tools/glfw/cocoa_window.m.patch)
+tracks UTF-16 ranges and returns the terminal cell in screen coordinates
+to AppKit. It rejects malformed UTF-16 and checks space for a whole commit
+before delivering character callbacks. Previously, `日本` could lose its
+second character even with all six UTF-8 bytes available. The regression
+checks five commits byte for byte and 37 queue boundaries across four strings.
 
-Physical keyboards, live IMEs and dead keys, other display scales and
-theme-by-theme rendering still need validation. Marked text display and
-candidate placement at the cursor, terminal mouse reporting, ligatures,
-full Unicode shaping and theme switching remain open.
+The display tests use 1× and 2× OpenGL viewports on one Retina Mac.
+Physical keyboards, live input methods and their candidate windows, dead
+keys, a physical 1× monitor and transitions between displays still need
+validation. Terminal mouse reporting, ligatures, full Unicode shaping,
+theme switching and theme-by-theme comparison remain open.
 
 ## Reading the GRID city
 
@@ -185,11 +193,11 @@ fails, the previous successful listing stays visible.
 | --- | --- |
 | `make -j4 check strict desktop-tests` | Run headless tests and strict Apple Clang checks; build the window tests without launching them. |
 | `make -j4 check-desktop` | Run the headless and window suites in sequence on a 2× Mac. Keep each window focused. The fault tests deliberately log initialization errors. |
-| `make smoke-input` | Check Cocoa composition, 201 reference key cases, 32 foreground colors, clipboard fixtures, directory navigation, measurement, refresh and labels. No shell. |
+| `make smoke-input` | Check Cocoa composition and marked pixels at 1× and 2×, 201 reference key cases, 32 foreground colors, clipboard fixtures, directory navigation, measurement, refresh and labels. No shell. |
 | `make smoke-live` | Follow Bash into `assets` and back on one PTY, verify alternate resize, Copy and interrupt, then test setup failure in a new window after cleanup. |
 | `make test` | Layout, hit testing, and changed cells in both default and portable builds. No window required. |
 | `make smoke` | Opens two short-lived windows in sequence to compare partial and full redraws, exercise controls, and resize the preview. |
-| `make smoke-grid` | On macOS at 2×, checks the logo, cut corners, warnings, file scrolling, 17-pixel cells, tower picking and heights, fixed skyline, contrast, solid backgrounds, selections and cached versus full redraws. Opens a window without a shell. |
+| `make smoke-grid` | Checks pixel centers, selection edges and padding in 1× and 2× viewports. At 2× also checks the logo, frames, warnings, scrolling, tower picking and heights, fixed skyline, contrast, solid backgrounds and cached versus full redraws. No shell. |
 | `make test-terminal` | Checks UTF-8 and VT parsing, key encoding, color, cursor, alternate screen, scrolling and resize. No window or PTY. |
 | `make smoke-terminal` | Opens two windows in sequence on macOS. Each runs one interactive Bash with startup files and history disabled. Tests PTY ownership, resize, 12,000 numbered colored lines, typed edits, pixels, exit and close. Keep the test window focused. |
 | `make smoke-wide` | Repeats the isolated Bash resize and output check at 1,856 × 1,130 logical pixels, with a 145 × 33 shell. Requires room for the window and focus. |
@@ -217,6 +225,15 @@ Resolving the `NSWindow` visibility getter through the Objective-C runtime
 removed the duplicate import. Two hosted builds then produced one hash
 across four original binaries and 48 relinks, half with the flag and half
 without. The production link uses the default options.
+
+Smoke failures now record the reason, visibility, focus, exposure, PTY
+ownership and dimensions, byte counts and a non-consuming `waitid` result
+**before** cleanup. A repeat lost focus after 5,000 verified lines. Bash
+still owned the 78 × 16 PTY, with no exit observed. Only after cleanup did
+the log show `SIGHUP`. An injected stop after 10,000 lines produced the same
+shutdown status. A separate `exit 37` control reported that exit before
+cleanup and preserved it for the reaper. The older interrupted stream
+logged only the shutdown status, so its original stop reason remains unknown.
 
 ### Preserving local research
 
@@ -354,6 +371,15 @@ routine must match the portable implementation and demonstrate a repeatable
 speed improvement on real hardware.
 
 ## GRID rendering measurements
+
+An 8.5-point cell pitch puts alternate edges on half-points. Passing the
+fractional pointer position to both selection and skyline picking removed
+169,386 selection errors at 2×. At 1×, sampling the terminal layer half a
+texel to the right also resolved ties between neighboring texels. The
+panorama stays fixed. Across 78 × 16, 99 × 20 and 145 × 33 grids the final
+read-back matched selection and stripe centers at all 1,430,877 sampled
+1× positions and 5,723,508 sampled 2× positions, including row-end padding.
+The initial 1× counts were 50,022 selection and 34,671 sampling errors.
 
 On an Apple M4 at 2×, the default foreground had a measured minimum of **5.344750:1**
 contrast against the skyline across four tested grids, from 78 × 16 to
@@ -501,6 +527,16 @@ With a silent foreground Bash, the final pump took medians of 0.002813,
 1.143792, 1.143604 and 0.008459 ms for 0, 1, 8 and 9 bytes respectively
 (30 samples each).
 
+We also tried limiting the **second** wait to 125 µs. Across four alternating
+socket pairs, median time for two chunks with a ready reply fell from
+1.256354 to 0.163469 ms. The cost showed up on split replies. With the
+second write requested after 125, 250 or 500 µs, the existing wait caught
+40/40 tails in the same pump at each delay. The shorter wait caught 0/40
+at each. Both received every byte within two pumps. In four alternating
+live pairs the scheduled-to-draw median fell from 9.293 to 8.982 ms, but
+callback-to-draw p95 rose from 1.391 to 1.433 ms and reached 16.185 ms in
+one shortened run. The console retains the shared 1 ms deadline.
+
 ### Matched application workload
 
 We alternated which application launched first in six pairs. Each launch
@@ -542,6 +578,11 @@ Drawing that layer onto the window took the native median from 9.046 to
 13.174 ms after schedule, with p95 at 20.432 ms. The Electron measurement
 ends at the xterm WebGL glyph draw. There is no equivalent Electron
 composition timestamp in these trials.
+
+All 360 native injections occurred at the first sampled frame on or after
+their deadline. Waiting for that frame accounted for 99.830% of cumulative
+schedule-to-callback time. The driver imposed that wait; GLFW can dispatch
+real events between frames.
 
 The machine was busy. One-minute load averages at launch ranged from
 19.48 to 55.31 on the ten-core M4. The host CPU counters recorded zero
@@ -592,6 +633,84 @@ also queries battery, chassis, system, temperature and interface details.
 Input delivery, animation callbacks and the measurement code differ.
 These results describe the workload above. General application speed
 and feature parity remain open.
+
+### Native input delivery
+
+In a separate four-pair experiment, the second driver posted tagged
+key-down and key-up events to the test window's private AppKit queue.
+Only matching key-downs reaching the GLFW character callback counted.
+Each launch used the 12-second workload above. The test verified each
+811,882-byte Bash stream against the request order, including all 12,000
+rows, 240 batch markers and 60 timed replies.
+
+| Median across launches | Frame-start injection | AppKit queue |
+| --- | ---: | ---: |
+| Schedule to callback | 8.754 ms | 1.945 ms |
+| Callback to reply draw | 0.530 ms | 5.690 ms |
+| Schedule to reply draw | 9.404 ms | 8.860 ms |
+| Schedule to reply draw, p95 | 16.882 ms | 16.637 ms |
+| Schedule to terminal-layer composition | 15.916 ms | 14.919 ms |
+
+Earlier delivery moved much of the wait after the callback. Of 240 queued
+events, 238 replies reached the first frame following the callback. Two
+queued runs had frame intervals above 25 ms (25.088 and 35.361 ms).
+The timer, event queue, PTY and rendering all contribute to these timings.
+The experiment did not measure a hardware key press or display presentation.
+
+### Replaying interrupted streams
+
+The test writes each batch number above the scrolling region. That number
+can stay on screen while the next batch scrolls. In a later run, all
+586,572 captured bytes matched the requests. Batch 173 was still visible
+after 1,292 bytes of batch 174, so the last complete line was row 18.
+The old test expected row 49. Replaying the same stream up to each of the
+173 batch ends produced row 49 every time. The revised test checks the
+last complete line at each observed marker and replays each batch end
+separately. It also accounts for two markers arriving in one frame.
+
+Two other launches missed the next key deadline. Both had received
+737,462 correct bytes, with a full 3,374-byte batch still ahead of the
+reply. In one, three consecutive batches each took four frames to read:
+1,024, 1,024, 1,024 and 302 bytes. The driver requests a new batch every
+50 ms. A trial that allowed one extra 125 µs wait after a 1,024-byte read
+still missed the final batch deadline. These incomplete runs are excluded
+from the timing tables. Sustained output can delay interactive replies.
+The [socket tests](tests/session.c) reproduce the four reads and check
+all 3,374 characters across the screen and scrollback. They also split
+a UTF-8 character and a cursor position request across reads and check
+that a continuous writer cannot exceed 256 KiB of parsing per frame.
+
+### Reading between frames
+
+We tested one additional nonblocking read after drawing. The first
+prototype kept a separate buffer. In four alternating pairs on the M4,
+scheduled-to-draw p95 fell from 48.016 to 16.534 ms, lower in all four
+pairs. The median changed from 9.227 to 9.223 ms, lower in two pairs.
+Frame interval p95 rose from 17.364 to 18.093 ms, lower in two pairs.
+Each stream matched the expected bytes. The earlier version had 157
+frames that consumed just one 1,024-byte chunk. The prototype had six.
+The one-minute load at launch ranged from 23.670 to 34.088 on ten cores.
+
+We then put the extra read into the console's session code, sharing a
+16 KiB buffer with the next frame. We alternated versions within each
+delivery method and reversed the order in successive blocks. **Five of
+16 launches missed a deadline.** The control missed three: one reply and
+two final batches. The candidate missed two final batches. In both it
+had read another 1,024 bytes that the next frame had yet to parse.
+Every received byte, including both unparsed tails, matched the requests.
+
+Only two of four pairs per delivery method finished on both sides.
+The table gives the median of those two per-launch values, from the
+control to the single-read candidate. Gaps are
+counts across both launches. Each p95 uses the nearest rank.
+
+| Delivery | Scheduled key to draw | Scheduled key to draw, p95 | Frame interval, p95 | Gaps over 25 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Frame start | 11.619 → 11.877 ms | 40.449 → 39.352 ms | 18.398 → 17.436 ms | 0 → 0 |
+| AppKit queue | 26.627 → 13.998 ms | 104.832 → 38.108 ms | 18.335 → 17.585 ms | 1 → 3 |
+
+The extra read improved the AppKit p95 in both completed pairs, but it
+still missed deadlines. The console does not use this single-read change.
 
 ## Origins and licensing
 

@@ -3,6 +3,7 @@
 #include <poll.h>
 #include <assert.h>
 #include <stdint.h>
+#include <string.h>
 #include <sys/select.h>
 #include <time.h>
 #include <unistd.h>
@@ -40,6 +41,18 @@ static ssize_t write_once(int fd,const void *bytes,size_t n)
     if(interrupted) { interrupted=0; errno=EINTR; return -1; }
     return write(fd,bytes,n);
 }
+static int read_error;
+static size_t supply;
+static ssize_t read_once(int fd,void *bytes,size_t n)
+{
+    if (read_error) { errno=read_error; read_error=0; return -1; }
+    if (!supply) return read(fd,bytes,n);
+    if (n>supply) n=supply;
+    memset(bytes,'x',n);
+    supply-=n;
+    return (ssize_t)n;
+}
+#define read read_once
 #define write write_once
 #define poll after_write
 #define pselect second_wait
@@ -49,8 +62,89 @@ static ssize_t write_once(int fd,const void *bytes,size_t n)
 #undef pselect
 #undef poll
 #undef write
+#undef read
 #include <stdio.h>
 #include <sys/socket.h>
+
+/* A socket pair has no child. ECHILD at the final waitpid distinguishes
+ * an exhausted input stream from a pump that hit its byte budget. */
+static FcmTerminal *open_pair(Session *s, int pair[2])
+{
+    assert(!socketpair(AF_UNIX,SOCK_STREAM,0,pair));
+    for(int i=0;i<2;++i) assert(fcntl(pair[i],F_SETFL,O_NONBLOCK)==0);
+    *s=(Session){.pid=2147483647,.master=pair[0]};
+    FcmTerminal *t=fcm_terminal_create(80,24,session_queue,s);
+    assert(t);
+    return t;
+}
+
+static void close_pair(Session *s, FcmTerminal *t, int other)
+{
+    s->pid=0;
+    assert(session_close(s) && s->master==-1);
+    close(other);
+    fcm_terminal_destroy(t);
+}
+
+/* A nonblocking writer may stop inside a character or escape sequence.
+ * Only a complete report request should generate a reply. */
+static void split_reply(void)
+{
+    int pair[2];
+    Session s;
+    FcmTerminal *t=open_pair(&s,pair);
+    int prior=polls, prev=second;
+    char reply[16];
+    assert(write(pair[1],"a\xe7",2)==2);
+    read_error=EINTR;
+    assert(session_pump(&s,t)==-1 && errno==ECHILD && s.received==2);
+    assert(write(pair[1],"\x95\x8c\033[6",5)==5);
+    assert(session_pump(&s,t)==-1 && errno==ECHILD && s.received==7);
+    assert(read(pair[1],reply,sizeof(reply))==-1 && errno==EAGAIN);
+    assert(write(pair[1],"n",1)==1);
+    assert(session_pump(&s,t)==-1 && errno==ECHILD && s.received==8);
+    const FcmTermView *v=fcm_terminal_view(t,true);
+    assert(v && v->cells[0].chars[0]=='a' && v->cells[1].chars[0]==0x754c);
+    assert(read(pair[1],reply,sizeof(reply))==6 && !memcmp(reply,"\033[1;4R",6));
+    assert(session_pump(&s,t)==-1 && errno==ECHILD && s.received==8);
+    assert(read(pair[1],reply,sizeof(reply))==-1 && errno==EAGAIN);
+    read_error=EBADF;
+    assert(session_pump(&s,t)==-1 && errno==EBADF && s.received==8);
+    /* A continuous writer cannot extend the 256 KiB per-frame limit. */
+    supply=256*1024+1;
+    assert(session_pump(&s,t)==0 && s.received==8+256*1024 && supply==1);
+    assert(session_pump(&s,t)==-1 && errno==ECHILD && s.received==9+256*1024 && !supply);
+    assert(polls==prior && second==prev);
+    close_pair(&s,t,pair[1]);
+    puts("PASS: split UTF-8, ordered reply, interrupted read, fatal error and 256 KiB cap");
+}
+
+/* Reproduce the four reads observed for a 3,374-byte batch. Check every
+ * character, including the prefix that scrolled into history. */
+static void split_batch(void)
+{
+    int pair[2];
+    Session s;
+    FcmTerminal *t=open_pair(&s,pair);
+    char data[3374];
+    for(size_t i=0;i<sizeof(data);i++) data[i]=(char)('A'+i%23);
+    for(size_t i=0;i<sizeof(data);i+=1024) {
+        size_t n=sizeof(data)-i<1024 ? sizeof(data)-i : 1024;
+        assert(write(pair[1],data+i,n)==(ssize_t)n);
+        assert(session_pump(&s,t)==-1 && errno==ECHILD && s.received==i+n);
+    }
+    assert(s.received==sizeof(data) && !s.pending);
+    const FcmTermView *v=fcm_terminal_view(t,true);
+    assert(v && v->history==19);
+    size_t first=(size_t)v->history*80;
+    for(size_t i=first;i<sizeof(data);i++) assert(v->cells[i-first].chars[0]==(uint32_t)data[i]);
+    fcm_terminal_scroll(t,v->history);
+    v=fcm_terminal_view(t,true);
+    assert(v && v->offset==19);
+    for(size_t i=0;i<first;i++) assert(v->cells[i].chars[0]==(uint32_t)data[i]);
+    close_pair(&s,t,pair[1]);
+    puts("PASS: 1024 + 1024 + 1024 + 302 bytes in order across four pumps");
+}
 
 static void capacity(size_t count)
 {
@@ -136,6 +230,8 @@ int main(void)
     puts("PASS: joined input shares a 1 ms deadline; one follow-up, timeout, EINTR, late, single, silent and reply paths");
     fcm_terminal_destroy(term);
     close(pair[0]);close(pair[1]);
+    split_reply();
+    split_batch();
     capacity(65535);capacity(65536);capacity(65537);
     char **env=shell_environment();
     assert(env && env!=environ);
