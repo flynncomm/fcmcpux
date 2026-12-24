@@ -128,11 +128,22 @@ static bool flush(Session *s)
     return true;
 }
 
-static int reap(Session *s, int flags)
+/* Retry interrupted shutdown syscalls only within the current time budget.
+ * An interrupted frame poll can simply defer to the next frame. */
+static bool retry_before(uint64_t deadline)
+{
+    if (errno != EINTR) return false;
+    if (clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) < deadline) return true;
+    errno = ETIMEDOUT;
+    return false;
+}
+
+static int reap(Session *s, uint64_t deadline)
 {
     if (s->reaped) return 1;
     pid_t r;
-    do r = waitpid(s->pid, &s->status, flags); while (r < 0 && errno == EINTR);
+    do r = waitpid(s->pid, &s->status, WNOHANG); while (r < 0 && deadline && retry_before(deadline));
+    if (r < 0 && !deadline && errno == EINTR) return 0;
     if (r < 0) return -1;
     if (!r) return 0;
     s->reaped = true;
@@ -187,7 +198,47 @@ int session_pump(Session *s, FcmTerminal *term)
         budget -= n;
     }
     if (!flush(s)) return -1;
-    return budget ? reap(s, WNOHANG) : 0;
+    return budget ? reap(s, 0) : 0;
+}
+
+/* Recheck the condition at the deadline, even after a signal interrupts the
+ * last sleep. A stream of EINTRs must not consume the child's grace period. */
+static bool pause_before(uint64_t deadline)
+{
+    uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW);
+    if (now >= deadline) return false;
+    uint64_t left = deadline - now;
+    nanosleep(&(struct timespec){.tv_nsec = (long)(left < 10000000 ? left : 10000000)}, NULL);
+    return true;
+}
+
+static pid_t foreground_group(int fd, uint64_t deadline)
+{
+    pid_t group = 0;
+    int result;
+    do result = ioctl(fd, TIOCGPGRP, &group); while (result < 0 && retry_before(deadline));
+    return result == 0 ? group : 0;
+}
+
+/* Keep the master open so Bash can reap its job and reclaim the terminal.
+ * Darwin's TIOCSIG takes the signal number by value and targets the current
+ * foreground group on this PTY. Never signal a cached numeric group ID. */
+static void close_foreground(const Session *s)
+{
+    uint64_t deadline = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) + 250000000;
+    pid_t group = foreground_group(s->master, deadline);
+    if (group <= 1 || group == s->pid) return;
+    const int signals[] = {SIGHUP, SIGKILL};
+    for (int stage = 0; stage < 2; ++stage) {
+        if (stage) deadline = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) + 250000000;
+        int result;
+        do result = ioctl(s->master, TIOCSIG, (unsigned long)signals[stage]);
+        while (result < 0 && retry_before(deadline) && foreground_group(s->master, deadline) == group);
+        if (result < 0) return;
+        do {
+            if (foreground_group(s->master, deadline) != group) return;
+        } while (pause_before(deadline));
+    }
 }
 
 bool session_close(Session *s)
@@ -195,21 +246,28 @@ bool session_close(Session *s)
     memset(s->queue, 0, sizeof(s->queue));
     s->pending = 0;
     s->joined = false;
+    int done = s->pid > 0 ? reap(s, clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) + 10000000) : 1;
+    int error = done < 0 ? errno : 0;
     if (s->master >= 0) {
+        if (!done) close_foreground(s);
         close(s->master);
         s->master = -1;
     }
-    if (!s->pid || s->reaped) return true;
+    if (done < 0) { errno = error; return false; }
+    if (done) return true;
     /* The child PID cannot be reused while we still own its wait status. */
     const int signals[] = {SIGHUP, SIGKILL};
     for (int stage = 0; stage < 2; ++stage) {
-        if (kill(s->pid, signals[stage]) && errno != ESRCH) return false;
-        for (int i = 0; i < 50; ++i) {
-            int done = reap(s, WNOHANG);
+        uint64_t deadline = clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) + 500000000;
+        int result;
+        do result = kill(s->pid, signals[stage]); while (result < 0 && retry_before(deadline));
+        /* Even a failed signal can race an exit triggered by closing the PTY. */
+        error = result < 0 && errno != ESRCH ? errno : ETIMEDOUT;
+        do {
+            done = reap(s, deadline);
             if (done) return done > 0;
-            nanosleep(&(struct timespec){.tv_nsec = 10000000}, NULL);
-        }
+        } while (pause_before(deadline));
     }
-    errno = ETIMEDOUT;
+    errno = error;
     return false;
 }

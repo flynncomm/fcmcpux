@@ -50,8 +50,8 @@ including Wi-Fi on macOS. The readings use local OS counters.
 
 ## Build and try Input Lab
 
-Tested on Apple silicon with macOS, Xcode Command Line Tools, Git, Python 3
-and GNU Make. The first build fetches the Clay and raylib revisions pinned
+Tested on Apple silicon with macOS, Xcode Command Line Tools, Git, Python 3,
+Perl and GNU Make. The first build fetches the Clay and raylib revisions pinned
 in the [Makefile](Makefile) into `.deps/`. Build products stay in `build/`.
 
 ```sh
@@ -65,13 +65,20 @@ can crop text. Input Lab accepts printable ASCII, opens no shell or PTY,
 and never executes typed text.
 
 The terminal and model tests also fetch libvterm. Each dependency must
-match its pinned Git revision. A failed download stays in a separate
+match its pinned Git revision. The build checks raw file contents and
+executable bits against the Git tree, including files marked unchanged in
+the index. It rejects linked checkouts and extra files, with an exception
+for seven ignored raylib objects left by older builds. Those objects are
+never linked. A failed download stays in a separate
 `.attempt.*` directory; retry the command to start a fresh attempt. If a
 checkout has local edits, preserve it under another name outside `.deps/`
 before retrying. The build does not reset dependency checkouts.
 
-Changing build flags retires previous objects and binaries under
-`build/previous.*`. Use separate `BUILD` directories for concurrent
+Each recipe stages its output beside the destination and publishes it by
+rename. Missing dependency lists trigger a rebuild. Archives start empty
+so removed members disappear. Changing the toolchain, SDK or flags retires
+previous objects and binaries under `build/previous.*`. Use separate
+`BUILD` directories for concurrent
 configurations. Project paths can contain spaces; use a relative `BUILD`
 value without spaces. On Apple's GNU Make 3.81, Python checks for edits
 within the same second as the preceding compilation.
@@ -88,7 +95,12 @@ for keyboard focus and checks that macOS reports at least part of the
 window visible. It then starts `/bin/bash --login -i` in one native PTY.
 Normal Bash startup files apply. The shell inherits the launch directory.
 Covering the window later keeps the session alive. Type `exit` or close
-the window to end it.
+the window to end it. **Closing the window can terminate the foreground
+job.** The console signals the PTY's foreground group before closing the
+master. A separate job gets 250 ms to handle `SIGHUP` before escalation
+to `SIGKILL`. The console then closes the PTY and waits for its own Bash
+child, with a 500 ms grace period per signal. Detached and background
+jobs can outlive the window.
 
 - Use the physical keyboard or click the on-screen keys. Escape goes to
   the program. On-screen Shift, Ctrl and Alt apply to the next key.
@@ -127,9 +139,10 @@ reject a multiline string. The [Cocoa client test](tests/marked.m) sends
 synthetic compositions directly to GLFW. The [local patch](tools/glfw/cocoa_window.m.patch)
 tracks UTF-16 ranges and returns the terminal cell in screen coordinates
 to AppKit. It rejects malformed UTF-16 and checks space for a whole commit
-before delivering character callbacks. Previously, `日本` could lose its
-second character even with all six UTF-8 bytes available. The regression
-checks five commits byte for byte and 37 queue boundaries across four strings.
+before delivering character callbacks. Confirmed marked text survives a
+held Control or Command key. Candidates containing control characters
+or reserved Cocoa function keys are rejected as a unit. Tests cover both
+sides of each modifier and 37 queue boundaries across four strings.
 
 The display tests use 1× and 2× OpenGL viewports on one Retina Mac.
 Physical keyboards, live input methods and their candidate windows, dead
@@ -143,6 +156,9 @@ theme switching and theme-by-theme comparison remain open.
 
 Hover over either a folder or a building to highlight the pair. The header
 and file footer show the measurement. Long names scroll in the footer.
+The file panel shows control characters and directional overrides as
+`\uXXXX` and invalid UTF-8 bytes as `\xXX`. Very long paths are compressed
+horizontally to keep their suffix visible in the scrolling detail.
 The header shows the current range when there are more than 32 folders.
 Scroll the file panel or point at a folder to switch pages. Each page has
 32 numbered lots, running left to right across the central avenue. New
@@ -179,8 +195,11 @@ changes and displayed item counts in the background every 500 ms. Manual
 browsing lasts until the next observed shell directory change. An amber
 **BROWSING** strip shows Bash's path separately when the browser is
 elsewhere. If the shell path is unavailable, the strip says so and hides
-**FOLLOW BASH**. Right-click browsing only works within a tower's outline
-through transparent cells on the main screen. Left-drag selects text.
+**FOLLOW BASH**. The observer checks the directory's device and inode
+against the kernel's record for Bash. A scan checks that identity again
+on the opened directory before listing it. Right-click browsing only works
+within a tower's outline through transparent cells on the main screen.
+Left-drag selects text.
 
 **TREE BYTES** is a snapshot. A change to the listed directory marks it
 **STALE**. Changes deeper inside a tree can go undetected. Recursive
@@ -194,11 +213,12 @@ fails, the previous successful listing stays visible.
 | `make -j4 check strict desktop-tests` | Run headless tests and strict Apple Clang checks; build the window tests without launching them. |
 | `make -j4 check-desktop` | Run the headless and window suites in sequence on a 2× Mac. Keep each window focused. The fault tests deliberately log initialization errors. |
 | `make smoke-input` | Check Cocoa composition and marked pixels at 1× and 2×, 201 reference key cases, 32 foreground colors, clipboard fixtures, directory navigation, measurement, refresh and labels. No shell. |
-| `make smoke-live` | Follow Bash into `assets` and back on one PTY, verify alternate resize, Copy and interrupt, then test setup failure in a new window after cleanup. |
+| `make smoke-live` | Follow Bash into `assets` and back, verify alternate resize, Copy and interrupt, then test close with foreground `cat`, a separate job that ignores `SIGHUP`, and post-fork setup failure. |
 | `make test` | Layout, hit testing, and changed cells in both default and portable builds. No window required. |
 | `make smoke` | Opens two short-lived windows in sequence to compare partial and full redraws, exercise controls, and resize the preview. |
 | `make smoke-grid` | Checks pixel centers, selection edges and padding in 1× and 2× viewports. At 2× also checks the logo, frames, warnings, scrolling, tower picking and heights, fixed skyline, contrast, solid backgrounds and cached versus full redraws. No shell. |
-| `make test-terminal` | Checks UTF-8 and VT parsing, key encoding, color, cursor, alternate screen, scrolling and resize. No window or PTY. |
+| `make test-terminal` | Checks UTF-8 and VT parsing, parser argument/fragment bounds and integer-safety regressions, key encoding, color, cursor, alternate screen, scrolling, REP work bounds and resize. No window or PTY. |
+| `make test-vterm` | Runs libvterm's 42 upstream test files against the patched engine: 39 verbatim and 3 with explicit profile expectations for Unicode-6 width, 8-codepoint cells and xterm REP wrapping. Uses libvterm's Perl runner. Included in `make check`. No window or PTY. |
 | `make smoke-terminal` | Opens two windows in sequence on macOS. Each runs one interactive Bash with startup files and history disabled. Tests PTY ownership, resize, 12,000 numbered colored lines, typed edits, pixels, exit and close. Keep the test window focused. |
 | `make smoke-wide` | Repeats the isolated Bash resize and output check at 1,856 × 1,130 logical pixels, with a 145 × 33 shell. Requires room for the window and focus. |
 | `make benchmark` | Times cell comparisons on a 145 × 33 grid. Excludes drawing, shell I/O, and display latency. |
@@ -214,8 +234,10 @@ After fetching the three dependencies, `python3 -B tests/build.py
 in a new directory. It keeps all controls; use a fresh name on each run.
 `python3 -B tests/relink.py "build/Configuration checks"` then repeats
 the sanitizer link 12 times, verifying the signatures and comparing the
-entire executables. The [CI workflow](.github/workflows/check.yml) reserves
-the interactive window suite for a manually selected, dedicated Mac.
+entire executables. The [CI workflow](.github/workflows/check.yml) runs
+headless ThreadSanitizer checks and serial graphics, input and 1× pixel
+tests on a hosted Mac. The full 2× and live PTY suites run on a manually
+selected, dedicated Mac.
 
 On the hosted arm64 Mac, Apple's `ld-1167.5` produced two binaries from
 the same 12 inputs. The direct call stub and 178 Objective-C selector
@@ -259,7 +281,10 @@ adds the render texture and a callback for painting a span. See the
 `fcm_surface_create` expects an opaque fill in every changed span.
 `fcm_surface_create_layer` clears changed spans to transparent, accepts
 ordinary straight-alpha drawing commands and stores premultiplied pixels.
-Both skip unchanged rows.
+Both skip unchanged rows. A repaint disables scissoring and leaves alpha
+blending enabled in raylib's default mode. Drawing respects the destination
+clip. Keep the callback inside its span and leave the render target, blend
+mode and scissor state unchanged.
 
 Use one UI thread. Clay lives in its own archive member. A host supplying
 the same pinned Clay configuration links its implementation object before
@@ -320,6 +345,10 @@ so toggling **GRID** or extending a selection requires no glyph repaint.
 
 [Local patches](tools/vterm/) apply only to build copies. Use the matching
 engine archive: the private cell and pen layouts differ from upstream.
+The engine decodes UTF-8 across PTY reads and applies designated character
+sets to ASCII. A soft reset (DECSTR) keeps the current screen. A hard reset
+(RIS) clears the primary screen, resets the cursor and saved attributes,
+and preserves scrollback.
 The model uses legacy width ranges for the tested xterm.js Unicode 6
 profile. Core Text shapes each cell independently, including fallback and
 combining marks. The renderer uses canonical composition (NFC) for
@@ -329,7 +358,10 @@ replace the last slot with U+FFFD. Width changes crop active rows without
 paragraph reflow. History retains its stored width until restored, and
 an incomplete wide glyph is blanked at the edge. Erase Saved Lines frees
 the history rows; it provides no secure-erasure guarantee. The repeat
-character command (REP) is limited to one screen's cell count per command.
+character command (REP) follows the xterm/xterm.js glyph-count wrapping
+profile. A work-credit budget refilled by input bytes bounds glyph and
+bottom-scroll work per burst, so pathological repeat floods drop excess
+repetitions instead of stalling the console.
 
 The Tron profile resolves inverse video first, then maps bold displayed
 ANSI foregrounds 0–7 to 8–15. Faint text uses

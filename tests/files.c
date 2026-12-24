@@ -344,7 +344,9 @@ static void compare_labels(Type *t, const char *a, const char *b, bool equivalen
         lit+=p[i].g>100;
         different+=memcmp(&p[i],&p[i+80*frame.width],sizeof(Color))!=0;
     }
-    printf("labels=%s,%s pixels=28800 ink=%d differing=%d\n",a,b,lit,different);
+    /* Fixtures include control characters and deliberately invalid UTF-8. */
+    printf("label_bytes=%zu,%zu pixels=28800 ink=%d differing=%d\n",
+           strlen(a),strlen(b),lit,different);
     assert(lit && (different==0)==equivalent);
     UnloadImage(frame);
     EndDrawing();
@@ -431,6 +433,9 @@ int main(int argc,char **argv)
     compare_labels(t,"東京","大阪",false);
     compare_labels(t,"é","??",false);
     compare_labels(t,"Caf\u00e9","Cafe\u0301",true);
+    compare_labels(t,"A\nB","A\\u000AB",false);
+    compare_labels(t,"A\u202eB","AB",false);
+    compare_labels(t,"A\xff","A\xfe",false);
     long_names(t);
     interact(t,argv[1]);
     type_destroy(t);

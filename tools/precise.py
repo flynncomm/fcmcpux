@@ -8,7 +8,8 @@ from pathlib import Path
 import shlex
 import sys
 
-build, clay, raylib, engine, *products = map(Path, sys.argv[1:])
+config, clay, raylib, engine, *products = map(Path, sys.argv[1:])
+build = config.parent
 stale = set()
 
 
@@ -24,13 +25,16 @@ def check(target, inputs):
 
 glfw = build / "glfw"
 cocoa = Path("external/glfw/src/cocoa_window.m")
-check(glfw / "rglfw.c", [raylib / "rglfw.c"])
-check(glfw / cocoa, [raylib / cocoa, Path("tools/glfw/cocoa_window.m.patch")])
+check(glfw / "rglfw.c", [config, raylib / "rglfw.c"])
+check(glfw / cocoa, [config, raylib / cocoa, Path("tools/glfw/cocoa_window.m.patch")])
 for path in (build / "vterm").glob("*"):
     if path.suffix in (".c", ".h"):
         parent = "include" if path.name == "vterm.h" else "src"
         patch = Path("tools/vterm") / (path.name + ".patch")
-        check(path, [engine / parent / path.name] + ([patch] if patch.exists() else []))
+        check(path, [config, engine / parent / path.name] + ([patch] if patch.exists() else []))
+check(build / "vterm-tests/harness.c", [config, engine / "t/harness.c",
+                                      build / "vterm/vterm.h", build / "vterm/vterm_internal.h"])
+check(build / "raylib-third-party.txt", [config, Path("tools/notices.py"), raylib / "raylib.h"])
 for path in Path("assets").glob("*/*"):
     check(build / path.relative_to("assets"), [path])
 for name, source in (("libvterm.LICENSE", engine / "LICENSE"),
@@ -38,7 +42,7 @@ for name, source in (("libvterm.LICENSE", engine / "LICENSE"),
                      ("raylib.LICENSE", raylib.parent / "LICENSE"),
                      ("glfw.LICENSE", raylib / "external/glfw/LICENSE.md"),
                      ("NOTICE.md", Path("NOTICE.md"))):
-    check(build / name, [source])
+    check(build / name, [source, config] if name.endswith(".LICENSE") else [source])
 for obj in products:  # Objects, then archives, then programs (dependency order).
     link = obj.suffix != ".o"
     dep = Path(str(obj) + ".inputs") if link else obj.with_suffix(".d")

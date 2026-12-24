@@ -1,6 +1,6 @@
 /* Drive the original console helpers with a different visible test script.
  * No keyboard callbacks registered. Only our isolated Bash and its own
- * synchronous foreground /bin/cat use the single terminal device. */
+ * synchronous foreground cat or sleep use the single terminal device. */
 #include "smoke.h"
 #include "window.h"
 #include <rlgl.h>
@@ -43,7 +43,7 @@ static void copy(const char *text)
     ++copies;
 }
 static const char *clipboard(void) { return private_text; }
-static pid_t foreground(const Session *s)
+static pid_t foreground(const Session *s, const char *expected)
 {
     pid_t children[8]={0},jobs[8]={0};
     if (proc_listchildpids(getpid(),children,sizeof(children))<0 ||
@@ -56,7 +56,7 @@ static pid_t foreground(const Session *s)
     if(proc_pidinfo(jobs[0],PROC_PIDTBSDINFO,0,&job,sizeof(job))!=sizeof(job) ||
        proc_pidinfo(s->pid,PROC_PIDTBSDINFO,0,&shell,sizeof(shell))!=sizeof(shell) ||
        ioctl(s->master,TIOCPTYGNAME,name) || stat(name,&st)) return 0;
-    if (strcmp(job.pbi_comm,"cat") || job.pbi_ppid!=(unsigned)s->pid ||
+    if (strcmp(job.pbi_comm,expected) || job.pbi_ppid!=(unsigned)s->pid ||
         job.e_tdev!=(uint32_t)st.st_rdev || job.e_tdev!=shell.e_tdev ||
         !(job.pbi_flags & PROC_FLAG_CTTY) || !(shell.pbi_flags & PROC_FLAG_CTTY) ||
         job.e_tpgid!=job.pbi_pgid || job.pbi_pgid!=(uint32_t)jobs[0] ||
@@ -86,6 +86,7 @@ int main(int argc, char **argv)
 {
     if(argc>2) return 2;
     fail_setup=argc==2 && !strcmp(argv[1],"--fail-setup");
+    bool stubborn=argc==2 && !strcmp(argv[1],"--ignore-hup");
     setvbuf(stdout,NULL,_IONBF,0);
     SetTraceLogLevel(LOG_WARNING);
     SetConfigFlags(FLAG_WINDOW_RESIZABLE|FLAG_WINDOW_HIGHDPI|FLAG_WINDOW_ALWAYS_RUN);
@@ -147,7 +148,7 @@ int main(int argc, char **argv)
         grid_present(display,surface,dest,selection(&c,v,dest,false));
         grid_heading(type,l->panels[FCM_KEYBOARD],"KEYBOARD","EN-US");
         keyboard(type,key_area(l->panels[FCM_KEYBOARD]),&c.keyboard,(Vector2){-1,-1});
-        if (phase==EARLY && argc==2) {
+        if (phase==EARLY && argc==2 && !stubborn) {
             rlDrawRenderBatchActive();
             Image image=LoadImageFromScreen();
             int sx=image.width/GetScreenWidth(),sy=image.height/GetScreenHeight();
@@ -189,6 +190,11 @@ int main(int argc, char **argv)
             if(!contains(v,"fc>")) break;
             REQUIRE(check_owner(s));
             ++checked;
+            if (stubborn) {
+                send_line(&c,"(trap '' HUP; printf '\\nCLOSE_TEST\\n'; exec /bin/sleep 8)");
+                phase=CLOSING;
+                break;
+            }
             send_line(&c,"cd -- ./assets");
             phase=ENTER_DIR;
             break;
@@ -250,7 +256,7 @@ int main(int argc, char **argv)
             break;
         case COPY_DONE:
             if (!first) {
-                if (!contains(v,"COPY_TEST") || !(first=foreground(s))) break;
+                if (!contains(v,"COPY_TEST") || !(first=foreground(s,"cat"))) break;
                 struct termios attrs;
                 REQUIRE(!tcgetattr(master,&attrs));
                 REQUIRE(!s->pending);
@@ -280,7 +286,7 @@ int main(int argc, char **argv)
                 REQUIRE(!s->pending && c.notice && !strcmp(c.notice,"COPIED"));
                 break;
             }
-            REQUIRE(foreground(s)==first && !s->pending);
+            REQUIRE(foreground(s,"cat")==first && !s->pending);
             puts("PASS: Copy left foreground process running with and without selection");
             REQUIRE(!session_room(s,sizeof(s->queue)+1) && s->overflow && !s->pending);
             s->overflow=false;
@@ -291,7 +297,7 @@ int main(int argc, char **argv)
             phase=PASTED;
             break;
         case PASTED:
-            REQUIRE(foreground(s)==first);
+            REQUIRE(foreground(s,"cat")==first);
             if(!matches(v,1,"COPY_TEST")) break;
             REQUIRE(!s->pending);
             puts("PASS: rejected excess input, pasted private fixture, same job; testing intentional Ctrl+C");
@@ -318,8 +324,9 @@ int main(int argc, char **argv)
             phase=CLOSING;
             break;
         case CLOSING:
-            if(!contains(v,"CLOSE_TEST") || !(last=foreground(s))) break;
-            printf("window close with foreground cat pid=%d and Bash pid=%d sharing one device\n",last,pid);
+            if(!contains(v,"CLOSE_TEST") || !(last=foreground(s,stubborn?"sleep":"cat"))) break;
+            printf("window close with foreground %s pid=%d and Bash pid=%d sharing one device\n",
+                   stubborn?"sleep ignoring SIGHUP":"cat",last,pid);
             glfwSetWindowShouldClose(window,GLFW_TRUE);
             PollInputEvents();
             REQUIRE(WindowShouldClose());
@@ -341,6 +348,7 @@ cleanup:
                "zero children=%d shell gone=%d foreground gone=%d\n",phase,frames,checked,elapsed*1000,
                s->reaped,s->master,empty,shellGone,jobGone);
         finished=finished && closed && s->reaped && s->master==-1 && empty && shellGone && jobGone;
+        if (finished && stubborn) puts("PASS: close terminated the foreground job ignoring HUP and reaped Bash");
     }
     fcm_terminal_destroy(c.term);
     fcm_surface_destroy(surface);

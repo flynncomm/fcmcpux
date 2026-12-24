@@ -1,6 +1,14 @@
 --- a/src/vterm.c
 +++ b/src/vterm.c
-@@ -267,6 +267,7 @@
+@@ -60,6 +60,7 @@ VTerm *vterm_build(const struct VTermBuilder *builder)
+
+   vt->rows = builder->rows;
+   vt->cols = builder->cols;
++  vt->repeat_credit = VTERM_REPEAT_CREDIT_BURST;
+
+   vt->parser.state = NORMAL;
+
+@@ -267,6 +268,7 @@ VTermValueType vterm_get_attr_type(VTermAttr attr)
  {
    switch(attr) {
      case VTERM_ATTR_BOLD:       return VTERM_VALUETYPE_BOOL;

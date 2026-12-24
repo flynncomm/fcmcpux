@@ -38,8 +38,6 @@ struct FcmTerminal {
     bool visible, blink, failed;
     uint8_t shape;
     int cursor;
-    char pending[4];
-    int have, need;
 };
 
 bool fcm_terminal_failed(const FcmTerminal *t)
@@ -249,42 +247,12 @@ void fcm_terminal_destroy(FcmTerminal *t)
     free(t);
 }
 
-static int utf8_size(unsigned char c)
-{
-    if (c >= 0xc2 && c <= 0xdf) return 2;
-    if (c >= 0xe0 && c <= 0xef) return 3;
-    if (c >= 0xf0 && c <= 0xf4) return 4;
-    return 1;
-}
-
 bool fcm_terminal_feed(FcmTerminal *t, const char *bytes, size_t count)
 {
     if (fcm_terminal_failed(t) || !bytes) return false;
     if (setjmp(t->allocation_error)) return false;
-    /* An ASCII-led run and a continuation-led run can select different
-     * libvterm decoders. Never split a UTF-8 character between writes. */
-    if (t->have) {
-        while (count && t->have < t->need && (*bytes & 0xc0) == 0x80) {
-            t->pending[t->have++] = *bytes++;
-            --count;
-        }
-        if (t->have < t->need && !count) return true;
-        const char *s = t->have == t->need ? t->pending : "\xef\xbf\xbd";
-        size_t n = t->have == t->need ? t->have : 3;
-        t->have = 0;
-        if (vterm_input_write(t->vt, s, n) != n || t->failed) return false;
-    }
-    if (count && (unsigned char)bytes[count - 1] >= 128) {
-        size_t start = count - 1;
-        while (start && count - start < 4 && (bytes[start] & 0xc0) == 0x80) --start;
-        int need = utf8_size(bytes[start]);
-        if (count - start < (size_t)need) {
-            t->have = (int)(count - start);
-            t->need = need;
-            memcpy(t->pending, bytes + start, t->have);
-            count = start;
-        }
-    }
+    /* The engine owns the streaming decoder, including incomplete text.
+     * OSC and DCS payloads must reach the parser byte for byte. */
     return (!count || vterm_input_write(t->vt, bytes, count) == count) && !t->failed;
 }
 

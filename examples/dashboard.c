@@ -30,8 +30,10 @@ typedef struct {
     char *name[GRID_TOWERS];
 } Page;
 typedef struct { Page pages[REMEMBER_PAGES]; int next; } Map;
+typedef struct { uint32_t device; uint64_t inode; } DirectoryId;
 struct Directory {
     char path[PATH_MAX], shell[PATH_MAX];
+    DirectoryId shell_id;
     struct stat stamp;
     Entry *entries;
     int count, folders, top, page;
@@ -39,7 +41,7 @@ struct Directory {
     double path_since;
     bool error, dotfiles, list, tree, over_tower, stale;
     int tracking;
-    bool known;
+    bool known, sampled;
     Scan *pending, *watch, *cwd;
     double next_check;
     int hover;
@@ -141,6 +143,11 @@ static int root_fd(const char *path)
     return open(path,mode);
 }
 
+static bool matches_id(DirectoryId id, const struct stat *st)
+{
+    return id.device==(uint32_t)st->st_dev && id.inode==st->st_ino;
+}
+
 static void change(Directory *d, const char *path, const atomic_int *owners)
 {
     d->error = true;
@@ -149,7 +156,13 @@ static void change(Directory *d, const char *path, const atomic_int *owners)
     int fd=root_fd(path);
     if (fd<0) return;
     struct stat stamp;
-    DIR *dir=fstat(fd,&stamp) ? NULL : fdopendir(fd);
+    /* The shell observer and the scan run independently. A rename between
+     * them must not turn a different directory into a FOLLOW BASH result. */
+    if (fstat(fd,&stamp) || (d->known && !strcmp(path,d->shell) && !matches_id(d->shell_id,&stamp))) {
+        close(fd);
+        return;
+    }
+    DIR *dir=fdopendir(fd);
     if (!dir) { close(fd); return; }
     Entry *items = NULL;
     int n = 0, capacity = 0, folders=0;
@@ -215,10 +228,22 @@ static void shell_path(Scan *s)
 #ifdef __APPLE__
     Directory *r=&s->result;
     struct proc_vnodepathinfo info={0};
-    if (s->pid>0 && proc_pidinfo(s->pid,PROC_PIDVNODEPATHINFO,0,&info,sizeof(info))==sizeof(info)) {
-        const char *path=info.pvi_cdir.vip_path;
-        if (path[0]=='/' && strnlen(path,sizeof(r->shell))<sizeof(r->shell)) strcpy(r->shell,path);
+    if (s->pid<=0 || proc_pidinfo(s->pid,PROC_PIDVNODEPATHINFO,0,&info,sizeof(info))!=sizeof(info)) return;
+    const char *path=info.pvi_cdir.vip_path;
+    size_t n=strnlen(path,sizeof(info.pvi_cdir.vip_path));
+    if (*path!='/' || n==sizeof(info.pvi_cdir.vip_path) || n>=sizeof(r->shell)) return;
+    /* vip_path can contain only the tail of a long path. Even an absolute
+     * looking suffix must identify the same vnode reported by the kernel. */
+    const struct vinfo_stat *vnode=&info.pvi_cdir.vip_vi.vi_stat;
+    DirectoryId id={vnode->vst_dev,vnode->vst_ino};
+    int fd=root_fd(path);
+    if (fd<0) return;
+    struct stat st;
+    if (!fstat(fd,&st) && matches_id(id,&st)) {
+        memcpy(r->shell,path,n+1);
+        r->shell_id=id;
     }
+    close(fd);
 #else
     (void)s;
 #endif
@@ -330,6 +355,11 @@ static void request_mode(Directory *d, const char *path, bool dotfiles, bool tre
     Scan *s=calloc(1,sizeof(*s));
     if (!s) { cancel(&d->pending); return; }
     strcpy(s->result.path,path);
+    if (d->known && !strcmp(path,d->shell)) {
+        strcpy(s->result.shell,d->shell);
+        s->result.shell_id=d->shell_id;
+        s->result.known=true;
+    }
     s->result.dotfiles=dotfiles;
     s->result.tree=tree;
     cancel(&d->pending);
@@ -357,11 +387,13 @@ static void collect(Directory *d)
         s->result.map=d->map;
         s->result.path_since=d->path_since;
         strcpy(s->result.shell,d->shell);
+        s->result.shell_id=d->shell_id;
         /* A pending observer can hold older counts even when the path and
          * names match. Only a fresh observation may update this listing. */
         cancel(&d->watch);
         s->result.cwd=d->cwd;
         s->result.known=d->known;
+        s->result.sampled=d->sampled;
         s->result.tracking=d->tracking;
         s->result.next_check=d->next_check;
         s->result.list = d->list;
@@ -448,8 +480,18 @@ static void watch(Directory *d, int pid, double now)
     }
     if (d->cwd && atomic_load(&d->cwd->ready)) {
         const char *path=d->cwd->result.shell;
+        DirectoryId id=d->cwd->result.shell_id;
+        /* Keep the last identity across a temporarily unavailable sample.
+         * The first sample of an unchanged launch path must not cancel a
+         * manual browse that is already in progress. */
+        bool changed=strcmp(path,d->shell) || (d->sampled &&
+                     (id.device!=d->shell_id.device || id.inode!=d->shell_id.inode));
         d->known=*path!=0;
-        if (d->known && strcmp(path,d->shell)) {
+        if (d->known) {
+            d->sampled=true;
+            d->shell_id=id;
+        }
+        if (d->known && changed) {
             strcpy(d->shell,path);
             d->path_since=now;
             request(d,path,d->dotfiles);
@@ -554,7 +596,8 @@ void directory_close(Directory *d)
 const char *directory_path(const Directory *d) { return d->path; }
 bool directory_follows(const Directory *d)
 {
-    return d && d->tracking && d->known && !strcmp(d->path,d->shell);
+    return d && d->tracking && d->known && !strcmp(d->path,d->shell) &&
+           matches_id(d->shell_id,&d->stamp);
 }
 
 static int path_strip(const Directory *d)

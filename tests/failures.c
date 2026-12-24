@@ -141,6 +141,31 @@ static void check_name(CTFontRef face, CFStringRef expected)
 
 static void fonts(Type *t)
 {
+    CFStringRef name=caption_text("A\xff" "B");
+    assert(name && CFEqual(name,CFSTR("A\\xFFB")));
+    CFRelease(name);
+    name=caption_text("a\nb\u202Etxt\\c\u2066");
+    assert(name && CFEqual(name,CFSTR("a\\u000Ab\\u202Etxt\\\\c\\u2066")));
+    CFRelease(name);
+    char path[1024];
+    memset(path,'M',sizeof(path)-1);
+    path[sizeof(path)-1]=0;
+    Caption *detail=caption_for(t,path,FCM_SURFACE_MAX);
+    assert(detail && detail->texture.width==FCM_SURFACE_MAX);
+    Image first=LoadImageFromTexture(detail->texture);
+    path[sizeof(path)-2]='W';
+    detail=caption_for(t,path,FCM_SURFACE_MAX);
+    assert(detail && detail->texture.width==FCM_SURFACE_MAX);
+    Image second=LoadImageFromTexture(detail->texture);
+    assert(IsImageValid(first) && IsImageValid(second));
+    int different=0;
+    for (int x=FCM_SURFACE_MAX-32; x<FCM_SURFACE_MAX; ++x)
+        for (int y=0; y<TILE_H; ++y)
+            different+=GetImageColor(first,x,y).a!=GetImageColor(second,x,y).a;
+    assert(different);
+    UnloadImage(first);
+    UnloadImage(second);
+    puts("PASS: visible filename controls, invalid UTF-8 bytes and bounded long path textures");
     check_name(t->ui,CFSTR("ShareTech-Regular"));
     check_name(t->text,CFSTR("Share-Regular"));
     check_name(t->mono,CFSTR("ShareTechMono-Regular"));
@@ -212,6 +237,75 @@ static void styles(Type *t)
     printf("PASS: normal and blink match, half-intensity mask, lit=%d underline differences=%d\n",lit,diff);
     UnloadImage(img);
     fcm_surface_destroy(s);
+}
+
+static void paint_alpha(void *opaque, FcmRect r, const uint32_t *ids, int count)
+{
+    if (opaque) DrawRectangle(r.x,r.y,r.width,r.height,BLACK);
+    for (int i=0;i<count;++i)
+        if (ids[i]) DrawRectangle(r.x+4*i,r.y,4,4,(Color){255,0,0,128});
+}
+
+static void alpha_mode(void)
+{
+    GLint src, dst;
+    glGetIntegerv(GL_BLEND_SRC_RGB,&src);
+    glGetIntegerv(GL_BLEND_DST_RGB,&dst);
+    assert(glIsEnabled(GL_BLEND) && src==GL_SRC_ALPHA && dst==GL_ONE_MINUS_SRC_ALPHA);
+}
+
+static void surface_state(void)
+{
+    for (int layer=0;layer<2;++layer) {
+        FcmSurface *s=layer ? fcm_surface_create_layer(2,2,4,4) : fcm_surface_create(2,2,4,4);
+        RenderTexture2D dst=fcm_target(8,8);
+        assert(s && dst.id);
+        uint32_t ids[]={1,1,1,1};
+        for (int step=0;step<3;++step) {
+            if (step==2) ids[1]=0;
+            BeginBlendMode(BLEND_ADDITIVE);
+            rlDisableColorBlend();
+            rlEnableScissorTest();
+            rlScissor(0,0,1,1);
+            int n=fcm_surface_update(s,ids,4,paint_alpha,layer ? NULL : s);
+            if (step==1) {
+                assert(!n && glIsEnabled(GL_SCISSOR_TEST) && !glIsEnabled(GL_BLEND));
+                continue;
+            }
+            assert(n==(step==0 ? 4 : 1) && !glIsEnabled(GL_SCISSOR_TEST));
+            alpha_mode();
+            Image img=LoadImageFromTexture(s->target.texture);
+            assert(IsImageValid(img));
+            for (int y=0;y<8;++y) for (int x=0;x<8;++x) {
+                Color p=GetImageColor(img,x,y);
+                int red=ids[2*(y<4)+x/4] ? 128 : 0;
+                assert(p.r==red && !p.g && !p.b && p.a==(layer ? red : 255));
+            }
+            UnloadImage(img);
+        }
+        BeginTextureMode(dst);
+        ClearBackground((Color){0,0,255,255});
+        BeginBlendMode(BLEND_ADDITIVE);
+        rlEnableScissorTest();
+        rlScissor(0,0,4,8);
+        fcm_surface_draw(s,0,0);
+        rlDrawRenderBatchActive();
+        alpha_mode();
+        assert(glIsEnabled(GL_SCISSOR_TEST));
+        rlDisableScissorTest();
+        EndTextureMode();
+        Image img=LoadImageFromTexture(dst.texture);
+        assert(IsImageValid(img));
+        for (int y=0;y<8;++y) for (int x=0;x<8;++x) {
+            Color p=GetImageColor(img,x,y);
+            if (x>=4) assert(!p.r && p.b==255);
+            else assert(p.r==128 && (layer ? p.b==127 : !p.b));
+        }
+        UnloadImage(img);
+        UnloadRenderTexture(dst);
+        fcm_surface_destroy(s);
+    }
+    puts("PASS: opaque and transparent updates, partial clears, no-op state and destination clipping");
 }
 
 /* Compare cached coverage against drawing the glyph masks straight onto the
@@ -322,6 +416,7 @@ int main(void)
     fcm_surface_destroy(s);
     fcm_terminal_destroy(c.term);
     styles(t);
+    surface_state();
     layers(t);
     type_destroy(t);
     CloseWindow();

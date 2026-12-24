@@ -6,16 +6,12 @@ revision=$2
 path=$3
 path=${path%/}
 verify() {
-    test -d "$1/.git" &&
-        test "$(git -C "$1" rev-parse HEAD)" = "$revision" &&
-        git -C "$1" diff --quiet HEAD -- &&
-        extras=$(git -C "$1" ls-files --others --exclude-standard) &&
-        test -z "$extras" &&
-        # Ignored local objects from older builds are never linked. Ignored
-        # headers or sources could still change how a quoted include resolves.
-        sources=$(git -C "$1" ls-files --others -- '*.h' '*.inc' '*.c' '*.m') &&
-        test -z "$sources"
+    python3 -B "$(dirname "$0")/verify.py" "$1" "$revision"
 }
+if test -L "$path" || test -L "$(dirname "$path")"; then
+    echo "Unverified dependency: refusing linked checkout path $path" >&2
+    exit 1
+fi
 if test -e "$path"; then
     if verify "$path"; then exit 0; fi
     # Only an empty leftover can be unambiguously recovered automatically.
@@ -30,15 +26,5 @@ trap 'echo "Fetch stopped; retained $stage" >&2' EXIT
 git init -q "$stage"
 git -C "$stage" fetch --depth=1 --no-tags "https://github.com/$repo.git" "$revision"
 git -C "$stage" checkout -q --detach "$revision"
-verify "$stage"
-# Only serialize the final rename. A concurrently completed checkout must
-# verify independently; never nest one attempt inside another checkout.
-lock=$path.publish
-if ! mkdir "$lock"; then
-    echo "Publication in progress: $lock. Retry after the publisher finishes." >&2
-    exit 1
-fi
-trap 'rmdir "$lock"; echo "Fetch stopped; retained $stage" >&2' EXIT
-if test -e "$path"; then verify "$path"; else mv "$stage" "$path"; fi
-rmdir "$lock"
+python3 -B "$(dirname "$0")/verify.py" "$stage" "$revision" "$path"
 trap - EXIT

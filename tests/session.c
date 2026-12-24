@@ -2,18 +2,53 @@
 #include <errno.h>
 #include <poll.h>
 #include <assert.h>
+#include <stdbool.h>
 #include <stdint.h>
+#include <signal.h>
 #include <string.h>
 #include <sys/select.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 static int interrupted;
 static int polls, first_ready, second, peer, mode;
 static uint64_t ns;
+static bool closing;
+static uint64_t exits;
+static int denied, signals_sent, waits, slept;
 static uint64_t now_ns(void)
 {
+    if (closing) return ns;
     ns += mode==3 ? 1000000 : 375000;
     return ns;
+}
+static pid_t fake_wait(pid_t pid, int *status, int flags)
+{
+    if (!closing) return waitpid(pid,status,flags);
+    assert(pid==42 && flags==WNOHANG);
+    if (denied==2) { ns+=1000000; ++waits; errno=EINTR; return -1; }
+    if (!waits++) { errno=EINTR; return -1; }
+    if (!exits) { errno=ECHILD; return -1; }
+    if (ns<exits) return 0;
+    *status=0;
+    return pid;
+}
+static int fake_signal(pid_t pid,int sig)
+{
+    assert(closing && pid==42 && waits>=2);
+    assert(sig==(signals_sent ? SIGKILL : SIGHUP));
+    if (signals_sent) assert(ns==500000000);
+    ++signals_sent;
+    if (denied) { errno=EPERM; return -1; }
+    return 0;
+}
+static int interrupted_sleep(const struct timespec *delay,struct timespec *unused)
+{
+    assert(closing && !unused && !delay->tv_sec && delay->tv_nsec>0 && delay->tv_nsec<=10000000);
+    ++slept;
+    ns+=delay->tv_nsec<3000000 ? (uint64_t)delay->tv_nsec : 3000000;
+    errno=EINTR;
+    return -1;
 }
 static int second_wait(int count, fd_set *reads, fd_set *writes, fd_set *errors,
                        const struct timespec *left, const sigset_t *mask)
@@ -58,7 +93,13 @@ static ssize_t read_once(int fd,void *bytes,size_t n)
 #define poll after_write
 #define pselect second_wait
 #define clock_gettime_nsec_np(clock) now_ns()
+#define nanosleep interrupted_sleep
+#define waitpid fake_wait
+#define kill fake_signal
 #include "examples/session.c"
+#undef kill
+#undef waitpid
+#undef nanosleep
 #undef clock_gettime_nsec_np
 #undef pselect
 #undef poll
@@ -66,6 +107,46 @@ static ssize_t read_once(int fd,void *bytes,size_t n)
 #undef read
 #include <stdio.h>
 #include <sys/socket.h>
+
+static void shutdown_cases(void)
+{
+    closing=true;
+    const uint64_t end[]={300000000,1000000000,12000000,UINT64_MAX,UINT64_MAX,0};
+    for (int i=0;i<6;++i) {
+        Session s={.master=-1,.pid=42};
+        ns=0;
+        waits=slept=signals_sent=0;
+        exits=end[i];
+        denied=i==2 || i==3;
+        session_queue("queued",6,&s);
+        bool ok=session_close(&s);
+        assert(ok==(i<3) && s.reaped==ok && !s.pending && !s.queue[0]);
+        if (!ok) assert(errno==(i==5 ? ECHILD : denied ? EPERM : ETIMEDOUT));
+        assert(signals_sent==(i==5 ? 0 : i==0 || i==2 ? 1 : 2));
+        assert(ns==(exits>1000000000 ? 1000000000 : exits));
+        if (i==0) assert(slept>50);
+        if (i==3 || i==4) {
+            exits=ns;
+            assert(session_close(&s) && s.reaped && signals_sent==2);
+        }
+        if (s.reaped) {
+            int before=waits;
+            assert(session_close(&s) && before==waits);
+        }
+    }
+    Session interrupted_wait={.master=-1,.pid=42};
+    ns=0;
+    denied=2;
+    waits=signals_sent=0;
+    assert(!session_close(&interrupted_wait) && errno==ETIMEDOUT);
+    assert(ns==10000000 && waits==10 && !signals_sent && !interrupted_wait.reaped);
+    exits=ns;
+    assert(session_close(&interrupted_wait)==false && errno==ETIMEDOUT);
+    denied=0;
+    assert(session_close(&interrupted_wait) && interrupted_wait.reaped && !signals_sent);
+    closing=false;
+    puts("PASS: interrupted shutdown, final-deadline exit, denied signals, retry and lost ownership");
+}
 
 /* A socket pair has no child. ECHILD at the final waitpid distinguishes
  * an exhausted input stream from a pump that hit its byte budget. */
@@ -314,6 +395,7 @@ int main(void)
     assert(!sigaction(SIGCHLD,&ignore,&saved));
     assert(!session_start(&closed,80,24,true) && errno==ECHILD && !closed.pid && closed.master==-1);
     assert(!sigaction(SIGCHLD,&saved,NULL));
+    shutdown_cases();
     puts("PASS: EINTR, backpressure, rejection, ordered reply, recovery and child-only environment");
     return 0;
 }

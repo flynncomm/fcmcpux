@@ -11,7 +11,10 @@ The three TTFs and corresponding licenses are from the supplied archive
 Share,Share_Tech,Share_Tech_Mono.zip, SHA-256
 3ce593370754097b82762996d2d205d37e59853eaad2e5a604c71db87d89f6d5.
 
-fira_mono.woff2 is the bundled terminal fallback. See OFL.txt.
+fira_mono.woff2 is the bundled terminal fallback. See OFL.txt for the
+font's embedded copyright and SIL OFL terms. Its name table identifies
+the family as FuraMono NF and the face as a Nerd Font Complete Mono build.
+The source and terms of the added symbols still need separate review.
 The historical eDEX-UI credits below include additional faces absent from
 this package.
 
@@ -21,6 +24,9 @@ in OFL.txt. The individual font files retain their original metadata.
 rajdhani_light.woff2 and rajdhani_medium.woff2
 Rajdhani, Copyright (c) 2014 Indian Type Foundry (info@indiantypefoundry.com).
 Unmodified Latin normal 300 and 500 faces from @fontsource/rajdhani 5.3.1.
+The historical OFL header also credited Rajdhani-Regular.ttf,
+Rajdhani-Medium.ttf, Rajdhani-SemiBold.ttf and Rajdhani-Bold.ttf to
+Indian Type Foundry (2014).
 
 fira_mono.woff2 (FuraMono NF, version 3.111)
 Digitized data copyright © 2012-2014, The Mozilla Foundation and Telefonica S.A.

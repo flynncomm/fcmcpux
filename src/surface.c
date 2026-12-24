@@ -69,13 +69,14 @@ int fcm_surface_update(FcmSurface *s, const uint32_t *ids, size_t count,
         /* Skip the framebuffer switch entirely on unchanged frames. */
         if (!painted) {
             BeginTextureMode(s->target);
-            if (s->layer) {
-                if (!s->valid) ClearBackground(BLANK);
-                /* Store coverage once; default blending squares glyph alpha. */
-                rlSetBlendFactorsSeparate(RL_SRC_ALPHA, RL_ONE_MINUS_SRC_ALPHA,
-                                          RL_ONE, RL_ONE_MINUS_SRC_ALPHA, RL_FUNC_ADD, RL_FUNC_ADD);
-                BeginBlendMode(BLEND_CUSTOM_SEPARATE);
-            }
+            /* A clip left over from the window must never limit a cache fill.
+             * Source-over alpha also keeps an opaque base opaque under glyphs. */
+            rlDisableScissorTest();
+            rlEnableColorBlend();
+            if (s->layer && !s->valid) ClearBackground(BLANK);
+            rlSetBlendFactorsSeparate(RL_SRC_ALPHA, RL_ONE_MINUS_SRC_ALPHA,
+                                      RL_ONE, RL_ONE_MINUS_SRC_ALPHA, RL_FUNC_ADD, RL_FUNC_ADD);
+            BeginBlendMode(BLEND_CUSTOM_SEPARATE);
         }
         int start = base + (int)span.first;
         FcmRect pixels = {(int)span.first * s->cell_width, row * s->cell_height,
@@ -93,8 +94,10 @@ int fcm_surface_update(FcmSurface *s, const uint32_t *ids, size_t count,
         memcpy(s->previous + start, ids + start, length * sizeof(*ids));
         painted += length;
     }
-    if (painted && s->layer) EndBlendMode();
-    if (painted) EndTextureMode();
+    if (painted) {
+        EndBlendMode();
+        EndTextureMode();
+    }
     s->valid = true;
     return painted;
 }
@@ -109,7 +112,8 @@ void fcm_surface_draw_into(const FcmSurface *s, FcmRect r)
 {
     if (!s || !s->valid || r.width < 1 || r.height < 1) return;
     Texture2D t = s->target.texture;
-    if (s->layer) BeginBlendMode(BLEND_ALPHA_PREMULTIPLY);
+    BeginBlendMode(s->layer ? BLEND_ALPHA_PREMULTIPLY : BLEND_ALPHA);
+    rlEnableColorBlend();
     DrawTexturePro(t, (Rectangle){0, 0, t.width, -t.height},
                    (Rectangle){r.x, r.y, r.width, r.height}, (Vector2){0}, 0, WHITE);
     if (s->layer) EndBlendMode();

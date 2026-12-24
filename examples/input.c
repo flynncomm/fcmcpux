@@ -120,6 +120,7 @@ void input_blur(Console *c)
 /* Check capacity once before Cocoa splits a commit into character callbacks.
  * Delivery is synchronous on the main thread; the pump cannot interleave. */
 extern void fcmCocoaSetCommitCheck(GLFWwindow *w, int (*check)(GLFWwindow *, size_t));
+extern int fcmCocoaIsCommitting(GLFWwindow *w);
 
 static int accept_commit(GLFWwindow *w, size_t bytes)
 {
@@ -160,11 +161,15 @@ void on_key(GLFWwindow *w, int key, int scan, int action, int mods)
 void on_char(GLFWwindow *w, unsigned code)
 {
     Console *c = glfwGetWindowUserPointer(w);
-    if (!c || !c->session.pid || c->smoke || !c->focused || glfwGetKey(w, GLFW_KEY_LEFT_CONTROL) ||
-        glfwGetKey(w, GLFW_KEY_RIGHT_CONTROL) || glfwGetKey(w, GLFW_KEY_LEFT_SUPER) ||
-        glfwGetKey(w, GLFW_KEY_RIGHT_SUPER)) return;
+    if (!c || !c->session.pid || c->smoke || !c->focused) return;
+    bool commit = false;
+#ifdef __APPLE__
+    commit = fcmCocoaIsCommitting(w);
+#endif
     unsigned key = code >= 'a' && code <= 'z' ? code - 'a' + 'A' : code;
-    if (key <= GLFW_KEY_LAST && c->consumed[key]) return;
+    if (!commit && (glfwGetKey(w, GLFW_KEY_LEFT_CONTROL) || glfwGetKey(w, GLFW_KEY_RIGHT_CONTROL) ||
+                    glfwGetKey(w, GLFW_KEY_LEFT_SUPER) || glfwGetKey(w, GLFW_KEY_RIGHT_SUPER) ||
+                    (key <= GLFW_KEY_LAST && c->consumed[key]))) return;
     size_t bytes = code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
     if (!session_room(&c->session, bytes)) return;
     c->activity = GetTime();

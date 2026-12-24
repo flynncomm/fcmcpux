@@ -70,6 +70,15 @@ def trial(name, flags):
         assert sha(work / src) == sha(build / target)
     for face in (work / "assets/fonts").iterdir():
         assert sha(face) == sha(build / "fonts" / face.name)
+    notices = (build / "raylib-third-party.txt").read_text()
+    for author in ("Khronos Group", "Sean Barrett", "Dominic Szablewski", "Micha Mettke",
+                   "Johannes Kuhlmann", "Serge A. Zaitsev", "Sam Lantinga"):
+        assert author in notices
+    # Account for the external includes actually compiled into this archive.
+    for dep in build.glob("ray-*.d"):
+        for path in dep.read_text().replace("\\\n", " ").splitlines()[0].split():
+            if "/external/" in path and "/external/glfw/" not in path:
+                assert "external/" + Path(path).name in notices, path
     before = {p: p.stat().st_mtime_ns for p in build.rglob("*") if p.is_file()}
     again = run("make", "-j6", "CFLAGS=" + flags, "desktop-tests")
     assert " -c " not in again and before == {
@@ -90,6 +99,68 @@ assert attempt.is_dir()
 for path in paths:
     assert run("git", "-C", path, "rev-parse", "HEAD").strip() == path.name.split("-")[-1]
 
+# All changes below are confined to the matrix's private, file-only clones.
+header = work / clay / "clay.h"
+original = header.read_bytes()
+for flag in ("assume-unchanged", "skip-worktree"):
+    run("git", "-C", clay, "update-index", "--" + flag, "clay.h")
+    header.write_bytes(b" " + original[1:])
+    assert "Unverified dependency" in run("make", "verify-clay", fails=True)
+    assert header.read_bytes() != original
+    header.write_bytes(original)
+    run("git", "-C", clay, "update-index", "--no-" + flag, "clay.h")
+exclude = work / clay / ".git/info/exclude"
+with exclude.open("a") as f:
+    f.write("\nprivate-fixture.*\n")
+for suffix in ("hpp", "a", "inc"):
+    extra = work / clay / ("private-fixture." + suffix)
+    extra.write_bytes(b"unexpected")
+    assert "Unverified dependency" in run("make", "verify-clay", fails=True)
+    extra.unlink()
+real = work / "preserved-clay"
+(work / clay).rename(real)
+(work / clay).symlink_to(real, target_is_directory=True)
+assert "Unverified dependency" in run("make", "verify-clay", fails=True)
+(work / clay).unlink()
+publishers = [subprocess.Popen(["make", "verify-clay"], cwd=work, env=env) for _ in range(2)]
+assert [p.wait(timeout=60) for p in publishers] == [0, 0]
+assert list((work / ".deps").glob("clay-*.attempt.*")) == [attempt]
+run("make", "verify-clay")
+print("PASS: hidden index edits, ignored extras and linked checkouts rejected; concurrent fetches")
+
+# Fail before or during publication. Existing files must remain usable.
+marker, = build.glob(".config-*")
+run("make", "CC=false", "build/row.o", fails=True)
+assert marker.exists() and sha(build / "row.o") == default["row.o"]
+for src, result in (("src/row.c", ("row.o", "row.d")),
+                    ("tools/vterm/pen.c.patch", ("vterm/pen.c",))):
+    source = work / src
+    old = source.read_bytes()
+    before = [sha(build / name) for name in result]
+    source.write_bytes(b"#error stopped\n" if src.endswith(".c") else
+                       b"--- a/pen.c\n+++ b/pen.c\n@@ -1 +1 @@\n-no such line\n+bad\n")
+    run("make", "build/" + result[0], fails=True)
+    assert before == [sha(build / name) for name in result]
+    source.write_bytes(old)
+for name, args in (("preview", ["link", "build/preview.o"]),
+                   ("libfcmcpux.a", ["archive", "build/row.o", "build/row.o"])):
+    before = sha(build / (name + ".inputs"))
+    run("sh", "tools/produce.sh", "build/" + name, *args, "sh", "-c",
+        'echo partial > "$1"; exit 1', fails=True)
+    assert sha(build / name) == default[name] and sha(build / (name + ".inputs")) == before
+assert not list(build.rglob("*.tmp.*"))
+shutil.copyfile(build / "row.o", build / "obsolete.o")
+run("ar", "rcs", "build/libfcmcpux.a", "build/obsolete.o")
+assert "obsolete.o" in run("ar", "t", "build/libfcmcpux.a")
+run("make", "-j4", "desktop-tests")
+assert "obsolete.o" not in run("ar", "t", "build/libfcmcpux.a")
+for sidecar in ("row.d", "libfcmcpux.a.inputs", "preview.inputs"):
+    (build / sidecar).unlink()
+    run("make", "-j4", "build/preview")
+    assert (build / sidecar).stat().st_size
+assert {f: sha(build / f) for f in artifacts} == default
+print("PASS: tool failures preserve outputs; stale archive members and missing dependencies repaired")
+
 # A touched, byte-identical source must still invalidate the right targets.
 for path, target in ((ray / "src/rcore.c", "ray-rcore.o"),
                      (ray / "src/config.h", "ray-rcore.o"),
@@ -109,6 +180,9 @@ for path, target in ((ray / "src/rcore.c", "ray-rcore.o"),
                      (Path("assets/fonts/ShareTechMono-Regular.ttf"), "fonts/ShareTechMono-Regular.ttf"),
                      (Path("assets/fonts/ShareTech-OFL.txt"), "fonts/ShareTech-OFL.txt"),
                      (Path("tools/vterm/pen.c.patch"), "vt-pen.o"),
+                      (Path("tools/vterm/parser.c.patch"), "vt-parser.o"),
+                      (Path("tools/vterm/encoding.c.patch"), "vt-encoding.o"),
+                      (Path("tools/notices.py"), "raylib-third-party.txt"),
                      (Path("tools/vterm/vterm_internal.h.patch"), "vt-encoding.o"),
                      (vt / "src/keyboard.c", "vt-keyboard.o"),
                      (clay / "clay.h", "layout.o")):
@@ -135,7 +209,6 @@ run("make", "-j4", "build/preview")
 assert [p.stat().st_mtime_ns for p in chain] == after
 print("partial rebuild", before, after)
 
-header = work / clay / "clay.h"
 with header.open("a") as out:
     out.write("\n/* intentional private fixture drift */\n")
 bad = sha(header)

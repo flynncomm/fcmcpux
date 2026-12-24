@@ -7,6 +7,7 @@ from collections import Counter
 from hashlib import sha256
 import os
 from pathlib import Path
+import shlex
 import struct
 import subprocess as sp
 import sys
@@ -79,13 +80,16 @@ def main():
     flags = "-O1 -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all"
     dry = sp.check_output(["make", "-n", "-W", "build/window.o", "CFLAGS="+flags,
                            "build/terminal"], text=True)
-    link, = [line.split() for line in dry.splitlines() if line.endswith(" -o build/terminal")]
+    # The wrapper receives target, operation and the recorded dependency list,
+    # then passes the remaining arguments to the compiler with -o appended.
+    link, = [shlex.split(line)[5:] for line in dry.splitlines()
+             if line.startswith("sh tools/produce.sh build/terminal link ")]
     assert [p for p in link if p.endswith((".a", ".o"))] == ["build/"+f for f in files]
     variants = {}
     for i in range(12):
         dest = out/f"default-{i}"/"terminal"
         dest.parent.mkdir()
-        command = link[:-1] + [str(dest)]
+        command = link + ["-o", str(dest)]
         print("link", *command, flush=True)
         sp.run(command, check=True)
         sp.run(["codesign", "--verify", dest], check=True)

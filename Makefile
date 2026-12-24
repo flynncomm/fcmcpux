@@ -15,8 +15,10 @@ VTERM_OBJS := $(addprefix $(BUILD)/vt-,encoding.o keyboard.o mouse.o parser.o \
               pen.o screen.o state.o unicode.o vterm.o)
 TERM_LIB := $(BUILD)/libfcmcpux_terminal.a
 VT_LIB := $(BUILD)/libvterm.a
-COMPILE = $(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 -Wall -Wextra -Iinclude \
-          -isystem $(CLAY) -I$(RAYLIB) -MMD -MP
+VT_HARNESS := $(BUILD)/vterm-t-harness
+produce = sh tools/produce.sh $@
+compile = $(produce) compile $(CC) $(CPPFLAGS) $(CFLAGS)
+COMPILE = $(compile) -std=c11 -Wall -Wextra -Iinclude -isystem $(CLAY) -I$(RAYLIB)
 LIB := $(BUILD)/libfcmcpux.a
 RAY := $(BUILD)/libraylib.a
 RAY_OBJS := $(addprefix $(BUILD)/ray-,rcore.o rshapes.o rtextures.o rtext.o rglfw.o rmodels.o raudio.o)
@@ -24,15 +26,15 @@ RAY_FLAGS := -std=c99 -D_GNU_SOURCE -DPLATFORM_DESKTOP_GLFW -DGRAPHICS_API_OPENG
              -fno-strict-aliasing -I$(RAYLIB) -I$(RAYLIB)/external/glfw/include
 VT_DIR := $(BUILD)/vterm
 VT_INCLUDES := -I$(VT_DIR) -I$(VTERM)/include -I$(VTERM)/src
-VT_CHANGED := screen.c state.c unicode.c pen.c vterm.c vterm_internal.h
-VT_COPIED := encoding.c keyboard.c mouse.c parser.c
+VT_CHANGED := screen.c state.c unicode.c pen.c vterm.c parser.c encoding.c vterm_internal.h
+VT_COPIED := keyboard.c mouse.c
 FACES := Share ShareTech ShareTechMono
 FONTS := $(addsuffix -Regular.ttf,$(FACES)) $(addsuffix -OFL.txt,$(FACES)) \
          fira_mono.woff2 fonts.txt OFL.txt
 GRID := $(BUILD)/grid.o $(BUILD)/type.o \
          $(addprefix $(BUILD)/grid/,globe.fs horizon.fs land.png flynn-logo.png credits.txt) \
          $(addprefix $(BUILD)/fonts/,$(FONTS)) \
-         $(addprefix $(BUILD)/,NOTICE.md clay.LICENSE raylib.LICENSE glfw.LICENSE)
+         $(addprefix $(BUILD)/,NOTICE.md clay.LICENSE raylib.LICENSE glfw.LICENSE raylib-third-party.txt)
 
 ifeq ($(shell uname -s),Darwin)
     PLATFORM_LIBS := -framework OpenGL -framework Cocoa -framework IOKit \
@@ -52,14 +54,14 @@ endif
 # A changed toolchain or flags invalidate *all* objects, including dependencies.
 # Keep a single current marker so A -> B -> A cannot reuse B's outputs.
 quote = '$(subst ','"'"',$(1))'
-IDENTITY := $(shell { $(CC) --version; $(CC) -dumpmachine; uname -sm; \
-    printf '%s\n' $(call quote,$(CC)) $(call quote,$(AR)) $(call quote,$(CPPFLAGS)) \
+IDENTITY := $(shell python3 -B tools/config.py \
+    $(call quote,$(CC)) $(call quote,$(AR)) $(call quote,$(CPPFLAGS)) \
     $(call quote,$(CFLAGS)) $(call quote,$(LDFLAGS)) $(call quote,$(SDKROOT)) \
     $(call quote,$(MACOSX_DEPLOYMENT_TARGET)) $(call quote,$(RAY_FLAGS)) \
     $(call quote,$(GLFW_FLAGS)) $(call quote,$(FONT_LIBS)) $(call quote,$(PLATFORM_LIBS)) \
     $(call quote,$(CPATH)) $(call quote,$(C_INCLUDE_PATH)) $(call quote,$(LIBRARY_PATH)) \
-    $(CLAY_REV) $(VTERM_REV) $(RAYLIB_REV); \
-    cat Makefile tools/precise.py; } | shasum -a 256 | cut -d' ' -f1)
+    $(call quote,$(OBJC_INCLUDE_PATH)) $(call quote,$(DEVELOPER_DIR)) \
+    $(CLAY_REV) $(VTERM_REV) $(RAYLIB_REV))
 ifeq ($(IDENTITY),)
     $(error Unable to fingerprint build inputs)
 endif
@@ -94,7 +96,8 @@ $(RAYLIB)/../LICENSE $(RAYLIB)/external/glfw/LICENSE.md: $(RAYLIB)/raylib.h
 	@test -f $@
 $(RAYLIB)/raylib.h $(addprefix $(RAYLIB)/,rcore.c rshapes.c rtextures.c rtext.c rglfw.c rmodels.c raudio.c): | verify-raylib
 	@test -f $@
-$(VTERM)/include/vterm.h $(VTERM)/LICENSE $(addprefix $(VTERM)/src/,$(VT_CHANGED) $(VT_COPIED)): | verify-vterm
+$(VTERM)/include/vterm.h $(VTERM)/LICENSE $(VTERM)/t/harness.c $(VTERM)/t/run-test.pl \
+    $(addprefix $(VTERM)/src/,$(VT_CHANGED) $(VT_COPIED)): | verify-vterm
 	@test -f $@
 
 $(BUILD):
@@ -103,39 +106,39 @@ $(BUILD):
 OBJECTS := $(VTERM_OBJS) $(RAY_OBJS) $(addprefix $(BUILD)/,clay.o layout.o row.o row-portable.o \
  surface.o preview.o test.o benchmark.o terminal.o test-terminal.o test-grid.o \
  session.o input.o grid.o type.o dashboard.o console.o window.o smoke.o render-test.o \
-  test-consumer.o test-allocation.o test-session.o test-input.o test-files.o test-live.o test-failures.o test-workers.o)
+  test-consumer.o test-allocation.o test-session.o test-input.o test-files.o \
+  test-live.o test-failures.o test-workers.o vt-harness.o)
 PROGRAMS := $(addprefix $(BUILD)/,test test-portable benchmark benchmark-portable \
  preview terminal render-test test-terminal test-grid test-consumer test-allocation \
- test-session test-input test-files test-live test-clay-host test-failures test-workers)
+ test-session test-input test-files test-live test-clay-host test-failures test-workers \
+ vterm-t-harness)
 OBJECTS += $(addsuffix .o,$(TEXT_TEST))
 LINKS := $(LIB) $(RAY) $(VT_LIB) $(TERM_LIB) $(PROGRAMS) $(TEXT_TEST)
 PRODUCTS := $(OBJECTS) $(LINKS)
+GENERATED := $(addprefix $(VT_DIR)/,vterm.h $(VT_CHANGED) $(VT_COPIED)) \
+             $(BUILD)/vterm-tests/harness.c $(BUILD)/raylib-third-party.txt \
+             $(BUILD)/libvterm.LICENSE $(filter %.LICENSE,$(GRID)) \
+             $(if $(GLFW_WINDOW),$(GLFW_SOURCE) $(GLFW_WINDOW))
 # Retain the actual prerequisite list for subsecond checks across invocations.
 # Each file belongs to one output, so parallel builds need no shared writer.
-define archive
-ZERO_AR_DATE=1 $(AR) rcs $@ $(filter %.o,$^)
-@printf '%s\n' $(filter-out force-newer,$^) > $@.inputs
-endef
-define link
-$(CC) $(CFLAGS) $(LDFLAGS) $(filter %.o,$^) $(filter %.a,$^) $(1) -o $@
-@printf '%s\n' $(filter-out force-newer,$^) > $@.inputs
-endef
+inputs = $(call quote,$(filter-out force-newer,$^))
+archive = $(produce) archive $(inputs) '$(filter %.o,$^)' $(AR)
+link = $(produce) link $(inputs) $(CC) $(CFLAGS) $(LDFLAGS) $(filter %.o,$^) $(filter %.a,$^) $(1)
 # Apple Make 3.81 compares timestamps at one-second resolution. A fast
 # switch can otherwise keep an object built in the same second. Force this
 # invocation and retire even unrequested products for future partial builds.
 ifeq ($(wildcard $(CONFIG)),)
     PREVIOUS := $(wildcard $(PRODUCTS) $(OBJECTS:.o=.d) $(addsuffix .inputs,$(LINKS)) $(BUILD)/.config-*)
-    .PHONY: $(PRODUCTS)
+    .PHONY: $(PRODUCTS) $(GENERATED)
 endif
 $(CONFIG): | $(BUILD)
 ifneq ($(strip $(PREVIOUS)),)
 	mv $(PREVIOUS) "$$(mktemp -d $(BUILD)/previous.XXXXXXXX)"
 endif
 	touch $@
-$(OBJECTS): $(CONFIG)
 
 $(filter-out $(BUILD)/ray-rglfw.o,$(RAY_OBJS)): $(BUILD)/ray-%.o: $(RAYLIB)/%.c $(RAYLIB)/raylib.h | $(BUILD)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(RAY_FLAGS) -MMD -MP -c $< -o $@
+	$(compile) $(RAY_FLAGS) -c $<
 ifneq ($(GLFW_WINDOW),)
 # rglfw.c includes the Cocoa source by relative path. Mirror just those
 # two files in the build tree; all other includes use verified upstream.
@@ -143,78 +146,91 @@ $(RAYLIB)/$(COCOA): | verify-raylib
 	@test -f $@
 $(GLFW_SOURCE): $(RAYLIB)/rglfw.c | $(BUILD)
 	mkdir -p $(dir $@)
-	cp $< $@
+	$(produce) copy $<
 $(GLFW_WINDOW): $(RAYLIB)/$(COCOA) tools/glfw/cocoa_window.m.patch | $(BUILD)
 	mkdir -p $(dir $@)
-	patch -s -F 0 -o $@ $< < tools/glfw/cocoa_window.m.patch
+	$(produce) patch $< tools/glfw/cocoa_window.m.patch
 endif
 $(BUILD)/ray-rglfw.o: $(GLFW_SOURCE) $(GLFW_WINDOW) $(RAYLIB)/raylib.h | $(BUILD)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(RAY_FLAGS) $(GLFW_FLAGS) -MMD -MP -c $< -o $@
+	$(compile) $(RAY_FLAGS) $(GLFW_FLAGS) -c $<
 $(RAY): $(RAY_OBJS)
 	$(archive)
 
 $(BUILD)/clay.o: src/clay.c $(CLAY)/clay.h | $(BUILD)
-	$(COMPILE) -c $< -o $@
+	$(COMPILE) -c $<
 $(BUILD)/layout.o: src/layout.c $(CLAY)/clay.h | $(BUILD)
-	$(COMPILE) -c $< -o $@
+	$(COMPILE) -c $<
 $(BUILD)/row.o: src/row.c | $(BUILD)
-	$(COMPILE) -c $< -o $@
+	$(COMPILE) -c $<
 $(BUILD)/row-portable.o: src/row.c | $(BUILD)
-	$(COMPILE) -DFCM_NO_NEON -c $< -o $@
+	$(COMPILE) -DFCM_NO_NEON -c $<
 $(BUILD)/surface.o: src/surface.c $(RAYLIB)/raylib.h | $(BUILD)
-	$(COMPILE) -c $< -o $@
+	$(COMPILE) -c $<
 # Keep Apple's ar from stamping the archive with local times and user IDs.
 $(LIB): $(BUILD)/layout.o $(BUILD)/clay.o $(BUILD)/row.o $(BUILD)/surface.o Makefile
 	$(archive)
 
 $(BUILD)/preview.o: examples/preview.c $(RAYLIB)/raylib.h | $(BUILD)
-	$(COMPILE) -c $< -o $@
+	$(COMPILE) -c $<
 $(BUILD)/preview: $(BUILD)/preview.o $(BUILD)/dashboard.o $(GRID) $(LIB) $(RAY)
 	$(call link,$(PLATFORM_LIBS) $(FONT_LIBS))
 $(BUILD)/render-test.o: tests/render.c $(RAYLIB)/raylib.h | $(BUILD)
-	$(COMPILE) -c $< -o $@
+	$(COMPILE) -c $<
 $(BUILD)/render-test: $(BUILD)/render-test.o $(LIB) $(RAY)
 	$(call link,$(PLATFORM_LIBS))
 
 $(BUILD)/test.o: tests/test.c | $(BUILD)
-	$(COMPILE) -c $< -o $@
+	$(COMPILE) -c $<
 $(BUILD)/test: $(BUILD)/test.o $(BUILD)/layout.o $(BUILD)/clay.o $(BUILD)/row.o
 	$(call link,-lm)
 $(BUILD)/test-portable: $(BUILD)/test.o $(BUILD)/layout.o $(BUILD)/clay.o $(BUILD)/row-portable.o
 	$(call link,-lm)
 $(BUILD)/benchmark.o: tests/benchmark.c | $(BUILD)
-	$(COMPILE) -c $< -o $@
+	$(COMPILE) -c $<
 $(BUILD)/benchmark: $(BUILD)/benchmark.o $(BUILD)/row.o
 	$(call link)
 $(BUILD)/benchmark-portable: $(BUILD)/benchmark.o $(BUILD)/row-portable.o
 	$(call link)
 
 # Keep the terminal opt-in. The model and its tests need no graphics or PTY.
-.PHONY: test-terminal
+.PHONY: test-terminal test-vterm
 test-terminal: $(BUILD)/test-terminal
 	$<
+# Upstream libvterm harness: replace only its private-header include path and
+# resolve patched headers first via VT_INCLUDES, never editing .deps/. Keep the
+# generated source in its own subdirectory so precise.py's engine glob skips it.
+$(BUILD)/vterm-tests/harness.c: $(VTERM)/t/harness.c $(VT_DIR)/vterm_internal.h $(VT_DIR)/vterm.h | $(BUILD)
+	mkdir -p $(dir $@)
+	$(produce) generate sed 's|#include "../src/vterm_internal.h"|#include "vterm_internal.h"|' $<
+$(BUILD)/vt-harness.o: $(BUILD)/vterm-tests/harness.c $(VT_DIR)/vterm.h $(VT_DIR)/vterm_internal.h | $(BUILD)
+	$(compile) -std=c99 $(VT_INCLUDES) -Wno-sign-compare -Wno-switch -c $<
+$(VT_HARNESS): $(BUILD)/vt-harness.o $(VT_LIB)
+	$(call link)
+test-vterm: $(VT_HARNESS) $(VTERM)/t/run-test.pl
+	python3 -B tests/vterm.py "$(BUILD)" "$(VTERM)"
+
 # Patch only the build copies. Every consumer of VTermScreenCell must use
 # the same private header, including the wrapper and all engine objects.
 $(VT_DIR): | $(BUILD)
 	mkdir -p $@
 $(VT_DIR)/vterm.h: $(VTERM)/include/vterm.h tools/vterm/vterm.h.patch | $(VT_DIR)
-	patch -s -F 0 -o $@ $< < tools/vterm/vterm.h.patch
+	$(produce) patch $< tools/vterm/vterm.h.patch
 $(addprefix $(VT_DIR)/,$(VT_CHANGED)): $(VT_DIR)/%: $(VTERM)/src/% tools/vterm/%.patch | $(VT_DIR)
-	patch -s -F 0 -o $@ $< < tools/vterm/$*.patch
+	$(produce) patch $< tools/vterm/$*.patch
 # Quoted includes search the source directory first. Keep all translation
 # units beside the same private headers, including unmodified engine files.
 $(addprefix $(VT_DIR)/,$(VT_COPIED)): $(VT_DIR)/%: $(VTERM)/src/% | $(VT_DIR)
-	cp $< $@
+	$(produce) copy $<
 $(VTERM_OBJS): $(BUILD)/vt-%.o: $(VT_DIR)/%.c $(VT_DIR)/vterm.h $(VT_DIR)/vterm_internal.h | $(BUILD)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c99 $(VT_INCLUDES) -MMD -MP -c $(VT_DIR)/$*.c -o $@
+	$(compile) -std=c99 $(VT_INCLUDES) -c $<
 $(VT_LIB): $(VTERM_OBJS) Makefile
 	$(archive)
 $(BUILD)/terminal.o: src/terminal.c $(VT_DIR)/vterm.h | $(BUILD)
-	$(COMPILE) $(VT_INCLUDES) -c $< -o $@
+	$(COMPILE) $(VT_INCLUDES) -c $<
 $(TERM_LIB): $(BUILD)/terminal.o Makefile
 	$(archive)
 $(BUILD)/test-terminal.o: tests/terminal.c | $(BUILD)
-	$(COMPILE) -c $< -o $@
+	$(COMPILE) -c $<
 $(BUILD)/test-terminal: $(BUILD)/test-terminal.o $(TERM_LIB) $(VT_LIB)
 	$(call link)
 
@@ -231,41 +247,43 @@ smoke-grid: $(BUILD)/test-grid
 	$<
 	$< --1x
 $(BUILD)/test-grid.o: tests/grid.c $(RAYLIB)/raylib.h | $(BUILD)
-	$(COMPILE) -Iexamples -c $< -o $@
+	$(COMPILE) -Iexamples -c $<
 $(BUILD)/test-grid: $(BUILD)/test-grid.o $(BUILD)/dashboard.o $(GRID) $(TERM_LIB) $(VT_LIB) $(LIB) $(RAY)
 	$(call link,$(PLATFORM_LIBS) $(FONT_LIBS))
 $(BUILD)/session.o: examples/session.c | $(BUILD)
-	$(COMPILE) -c $< -o $@
+	$(COMPILE) -c $<
 $(BUILD)/type.o: examples/type.c $(RAYLIB)/raylib.h | $(BUILD)
-	$(COMPILE) -c $< -o $@
+	$(COMPILE) -c $<
 $(BUILD)/grid.o: examples/grid.c $(RAYLIB)/raylib.h | $(BUILD)
-	$(COMPILE) -c $< -o $@
+	$(COMPILE) -c $<
 $(BUILD)/console.o: examples/console.c $(RAYLIB)/raylib.h | $(BUILD)
-	$(COMPILE) -I$(RAYLIB)/external/glfw/include -c $< -o $@
+	$(COMPILE) -I$(RAYLIB)/external/glfw/include -c $<
 $(BUILD)/window.o: examples/window.c $(RAYLIB)/raylib.h | $(BUILD)
-	$(COMPILE) -I$(RAYLIB)/external/glfw/include -c $< -o $@
+	$(COMPILE) -I$(RAYLIB)/external/glfw/include -c $<
 $(BUILD)/smoke.o: tests/smoke.c $(RAYLIB)/raylib.h | $(BUILD)
-	$(COMPILE) -Iexamples -I$(RAYLIB)/external/glfw/include -c $< -o $@
+	$(COMPILE) -Iexamples -I$(RAYLIB)/external/glfw/include -c $<
 $(BUILD)/input.o: examples/input.c $(RAYLIB)/raylib.h | $(BUILD)
-	$(COMPILE) -I$(RAYLIB)/external/glfw/include -c $< -o $@
+	$(COMPILE) -I$(RAYLIB)/external/glfw/include -c $<
 $(BUILD)/dashboard.o: examples/dashboard.c $(RAYLIB)/raylib.h | $(BUILD)
-	$(COMPILE) -I$(RAYLIB)/external/glfw/include -c $< -o $@
+	$(COMPILE) -I$(RAYLIB)/external/glfw/include -c $<
 $(BUILD)/fonts/%: assets/fonts/% | $(BUILD)
 	mkdir -p $(dir $@)
-	cp $< $@
+	$(produce) copy $<
 $(BUILD)/grid/%: assets/grid/% | $(BUILD)
 	mkdir -p $(dir $@)
-	cp $< $@
+	$(produce) copy $<
 $(BUILD)/libvterm.LICENSE: $(VTERM)/LICENSE | $(BUILD)
-	cp $(VTERM)/LICENSE $@
+	$(produce) copy $<
 $(BUILD)/clay.LICENSE: $(CLAY)/LICENSE.md | $(BUILD)
-	cp $< $@
+	$(produce) copy $<
 $(BUILD)/raylib.LICENSE: $(RAYLIB)/../LICENSE | $(BUILD)
-	cp $< $@
+	$(produce) copy $<
 $(BUILD)/glfw.LICENSE: $(RAYLIB)/external/glfw/LICENSE.md | $(BUILD)
-	cp $< $@
+	$(produce) copy $<
+$(BUILD)/raylib-third-party.txt: tools/notices.py $(RAYLIB)/raylib.h | $(BUILD)
+	$(produce) generate python3 -B $< $(RAYLIB)
 $(BUILD)/NOTICE.md: NOTICE.md | $(BUILD)
-	cp $< $@
+	$(produce) copy $<
 $(BUILD)/terminal: $(BUILD)/console.o $(BUILD)/window.o $(BUILD)/smoke.o $(BUILD)/input.o \
                    $(BUILD)/session.o $(BUILD)/dashboard.o $(GRID) \
                    $(TERM_LIB) $(VT_LIB) $(LIB) $(RAY) $(BUILD)/libvterm.LICENSE
@@ -279,7 +297,7 @@ ifeq ($(shell uname -s),Darwin)
     HOST_TESTS += $(BUILD)/test-session
 endif
 $(addsuffix .o,$(HOST_TESTS) $(WINDOW_TESTS)): $(BUILD)/test-%.o: tests/%.c
-	$(COMPILE) -I. -Iexamples $(VT_INCLUDES) -I$(RAYLIB)/external/glfw/include -c $< -o $@
+	$(COMPILE) -I. -Iexamples $(VT_INCLUDES) -I$(RAYLIB)/external/glfw/include -c $<
 $(BUILD)/test-allocation.o: $(VT_DIR)/vterm.h
 $(addsuffix .o,$(WINDOW_TESTS)): $(RAYLIB)/raylib.h
 $(HOST_TESTS): $(BUILD)/test-%: $(BUILD)/test-%.o $(TERM_LIB) $(VT_LIB) $(LIB)
@@ -293,22 +311,22 @@ $(BUILD)/test-input $(BUILD)/test-live: $(BUILD)/input.o $(BUILD)/dashboard.o
 $(BUILD)/test-input: $(BUILD)/session.o
 ifneq ($(TEXT_TEST),)
 $(TEXT_TEST).o: tests/marked.m $(RAYLIB)/raylib.h | $(BUILD)
-	$(COMPILE) -fobjc-arc -Iexamples -I$(RAYLIB)/external/glfw/include -c $< -o $@
+	$(COMPILE) -fobjc-arc -Iexamples -I$(RAYLIB)/external/glfw/include -c $<
 $(TEXT_TEST): $(TEXT_TEST).o $(BUILD)/input.o $(BUILD)/window.o $(BUILD)/dashboard.o $(BUILD)/session.o $(GRID) $(TERM_LIB) $(VT_LIB) $(LIB) $(RAY)
 	$(call link,$(PLATFORM_LIBS) $(FONT_LIBS))
 endif
 $(BUILD)/test-workers.o: tests/workers.c $(RAYLIB)/raylib.h
-	$(COMPILE) -I. -Iexamples -I$(RAYLIB)/external/glfw/include -c $< -o $@
+	$(COMPILE) -I. -Iexamples -I$(RAYLIB)/external/glfw/include -c $<
 $(BUILD)/test-workers: $(BUILD)/test-workers.o $(GRID) $(LIB) $(RAY)
 	$(call link,$(PLATFORM_LIBS) $(FONT_LIBS))
 $(BUILD)/test-live: $(BUILD)/window.o $(BUILD)/smoke.o
 $(BUILD)/test-failures.o: tests/failures.c $(RAYLIB)/raylib.h
-	$(COMPILE) -I. -Iexamples -I$(RAYLIB)/external/glfw/include -c $< -o $@
+	$(COMPILE) -I. -Iexamples -I$(RAYLIB)/external/glfw/include -c $<
 $(BUILD)/test-failures: $(BUILD)/test-failures.o $(BUILD)/session.o $(filter-out %.o,$(GRID)) \
                         $(TERM_LIB) $(VT_LIB) $(LIB) $(RAY)
 	$(call link,$(PLATFORM_LIBS) $(FONT_LIBS))
 .PHONY: check check-desktop smoke-input smoke-live desktop-tests
-check: test test-terminal $(HOST_TESTS) $(BUILD)/test-clay-host
+check: test test-terminal test-vterm $(HOST_TESTS) $(BUILD)/test-clay-host
 	$(BUILD)/test-consumer
 	$(BUILD)/test-clay-host
 	$(BUILD)/test-allocation
@@ -329,6 +347,7 @@ endif
 	$(BUILD)/test-files $(BUILD)/file-test
 smoke-live: $(BUILD)/test-live
 	$<
+	$< --ignore-hup
 	$< --fail-setup
 check-desktop: check desktop-tests
 	$(MAKE) smoke
@@ -350,11 +369,15 @@ strict: $(VT_DIR)/vterm.h $(RAYLIB)/raylib.h $(CLAY)/clay.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only -std=c11 -pedantic-errors \
 	    -isystem $(CLAY) src/clay.c
 
+$(OBJECTS) $(GENERATED): $(CONFIG)
 ifneq ($(wildcard $(CONFIG)),)
     -include $(wildcard $(OBJECTS:.o=.d))
+    # Recover after interruption between publishing a product and its inputs.
+    .PHONY: $(filter-out $(patsubst %.d,%.o,$(wildcard $(OBJECTS:.o=.d))),$(OBJECTS)) \
+            $(filter-out $(patsubst %.inputs,%,$(wildcard $(addsuffix .inputs,$(LINKS)))),$(LINKS))
     ifeq ($(MAKE_VERSION),3.81)
         # Apple's Make misses same-second edits even with complete depfiles.
-        NEWER := $(shell python3 -B tools/precise.py $(BUILD) $(CLAY) $(RAYLIB) $(VTERM) $(PRODUCTS) || echo ERROR)
+        NEWER := $(shell python3 -B tools/precise.py $(CONFIG) $(CLAY) $(RAYLIB) $(VTERM) $(PRODUCTS) || echo ERROR)
         ifneq ($(filter ERROR,$(NEWER)),)
             $(error Failed to check subsecond dependencies)
         endif

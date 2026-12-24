@@ -100,6 +100,48 @@ static void check_client(GLFWwindow *w, Console *c)
     check_range(client.markedRange, none, "empty mark");
     check_range(client.selectedRange, none, "empty selection");
     assert(!client.hasMarkedText && c->session.pending == 18);
+    for (NSString *word in @[@"x\ry", @"x\xc2\x85y", @"x\uf700y"]) {
+        [client setMarkedText:@"x" selectedRange:NSMakeRange(1,0) replacementRange:none];
+        [client insertText:word replacementRange:none];
+        assert(!client.hasMarkedText && c->session.pending == 18);
+    }
+    /* A shortcut chord may be held while the input method confirms a
+     * candidate. Ordinary char events must remain suppressed on both sides
+     * of the commit, including a shortcut letter within the candidate. */
+    const int keys[] = {GLFW_KEY_LEFT_CONTROL, GLFW_KEY_RIGHT_CONTROL,
+                        GLFW_KEY_LEFT_SUPER, GLFW_KEY_RIGHT_SUPER};
+    const unsigned short codes[] = {59, 62, 55, 54};
+    for (int i = 0; i < 4; ++i) {
+        NSEventModifierFlags flag = i < 2 ? NSEventModifierFlagControl : NSEventModifierFlagCommand;
+        for (int down = 1; down >= 0; --down) {
+            NSEvent *flags = [NSEvent keyEventWithType:NSEventTypeFlagsChanged
+                location:NSZeroPoint modifierFlags:down ? flag : 0
+                timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber
+                context:nil characters:@"" charactersIgnoringModifiers:@"" isARepeat:NO
+                keyCode:codes[i]];
+            [view flagsChanged:flags];
+            assert(glfwGetKey(w,keys[i]) == (down ? GLFW_PRESS : GLFW_RELEASE));
+            if (!down) continue;
+            c->consumed[GLFW_KEY_C] = true;
+            for (NSString *word in @[@"中", @"aC日本", @"e\u0301"]) {
+                size_t n = c->session.pending, len = strlen(word.UTF8String);
+                [client insertText:@"x" replacementRange:none];
+                [client setMarkedText:@"x" selectedRange:NSMakeRange(1,0) replacementRange:none];
+                [client insertText:word replacementRange:none];
+                [client insertText:@"x" replacementRange:none];
+                assert(!client.hasMarkedText && c->session.pending == n + len);
+                assert(!memcmp(c->session.queue+n, word.UTF8String, len));
+            }
+            c->consumed[GLFW_KEY_C] = false;
+        }
+    }
+    c->focused = false;
+    size_t before = c->session.pending;
+    [client setMarkedText:@"x" selectedRange:NSMakeRange(1,0) replacementRange:none];
+    [client insertText:@"ignored" replacementRange:none];
+    assert(!client.hasMarkedText && c->session.pending == before);
+    c->focused = true;
+    puts("PASS: marked commits with Control or Command held, ordinary shortcuts and focus guards");
     /* An IME uses Return to confirm a candidate. Passing that same key
      * to Bash before interpretKeyEvents: can submit a command. */
     for (int composing = 1; composing >= 0; --composing) {

@@ -122,7 +122,7 @@ FcmPanel fcm_panel_at(const FcmLayout *layout, int x, int y)
         return FCM_NONE;
     for (int i = 0; i < FCM_PANEL_COUNT; ++i) {
         FcmRect r = layout->panels[i];
-        if (x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height)
+        if (x >= r.x && x < (int64_t)r.x + r.width && y >= r.y && y < (int64_t)r.y + r.height)
             return (FcmPanel)i;
     }
     return FCM_NONE;

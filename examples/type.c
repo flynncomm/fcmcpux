@@ -194,7 +194,7 @@ static CTLineRef shape(CTFontRef font, CFStringRef str)
 
 /* Render one shaped line into a bounded alpha mask. Keep a two-pixel
  * bearing at each end. A long composition can pan to its selected range. */
-static Texture2D line_texture(CTLineRef line, int width, int offset)
+static Texture2D line_texture(CTLineRef line, int width, int offset, double stretch)
 {
     size_t n = (size_t)width * TILE_H;
     unsigned char *data = calloc(n, 2);
@@ -203,6 +203,7 @@ static Texture2D line_texture(CTLineRef line, int width, int offset)
     if (!ctx) { free(data); return (Texture2D){0}; }
     CGContextSetShouldSmoothFonts(ctx, false);
     CGContextSetGrayFillColor(ctx, 1, 1);
+    CGContextSetTextMatrix(ctx, CGAffineTransformMakeScale(stretch, 1));
     CGContextSetTextPosition(ctx, 2-offset, 10);
     CTLineDraw(line, ctx);
     CGContextRelease(ctx);
@@ -238,7 +239,7 @@ void composition_set(Type *t, CFStringRef text, CFRange selected, int limit)
     double b = CTLineGetOffsetForStringIndex(line, selected.location + selected.length, NULL);
     int width = (int)fmin(limit, fmax(CELL_W, ceil(advance) + 4));
     int offset = (int)fmin(INT_MAX, fmax(0, ceil(fmax(a,b)) + 4 - width));
-    Texture2D texture = line_texture(line, width, offset);
+    Texture2D texture = line_texture(line, width, offset, 1);
     CFRelease(line);
     if (!texture.id) return;
     int left = (int)fmin(width-2, fmax(0, 2 + fmin(a,b) - offset));
@@ -267,6 +268,41 @@ void composition_draw(Type *t, const FcmTermView *v, FcmRect area)
     rlPopMatrix();
 }
 
+/* Show control and directional formatting characters explicitly in file
+ * captions. Keep the original bytes for navigation, sorting and cache keys. */
+static CFStringRef caption_text(const char *text)
+{
+    CFStringRef raw = CFStringCreateWithCString(NULL, text, kCFStringEncodingUTF8);
+    if (!raw) {
+        /* A filesystem can return a name that is not UTF-8. */
+        CFMutableStringRef bytes = CFStringCreateMutable(NULL, 0);
+        if (!bytes) return NULL;
+        for (const unsigned char *p = (const unsigned char *)text; *p; ++p) {
+            if (*p < 32 || *p >= 127 || *p == '\\')
+                CFStringAppendFormat(bytes, NULL, CFSTR("\\x%02X"), (unsigned)*p);
+            else CFStringAppendCharacters(bytes, &(UniChar){*p}, 1);
+        }
+        return bytes;
+    }
+    CFMutableStringRef display = CFStringCreateMutableCopy(NULL, 0, raw);
+    CFRelease(raw);
+    if (!display) return NULL;
+    for (CFIndex i = CFStringGetLength(display); i-- > 0;) {
+        UniChar c = CFStringGetCharacterAtIndex(display, i);
+        if (c == '\\') CFStringInsert(display, i, CFSTR("\\"));
+        else if (c < 32 || (c >= 0x7f && c <= 0x9f) || c == 0x61c || c == 0x200b ||
+                 c == 0x200e || c == 0x200f || (c >= 0x2028 && c <= 0x202e) ||
+                 (c >= 0x2066 && c <= 0x2069) || c == 0xfeff) {
+            CFStringRef escaped = CFStringCreateWithFormat(NULL, NULL, CFSTR("\\u%04X"), (unsigned)c);
+            if (!escaped) { CFRelease(display); return NULL; }
+            CFStringReplace(display, CFRangeMake(i, 1), escaped);
+            CFRelease(escaped);
+        }
+    }
+    CFStringNormalize(display, kCFStringNormalizationFormC);
+    return display;
+}
+
 /* Keep UI strings out of the fixed-pitch terminal atlas. Core Text chooses
  * fallback faces and truncates the shaped line on glyph cluster boundaries. */
 static Caption *caption_for(Type *t, const char *text, int limit)
@@ -279,14 +315,12 @@ static Caption *caption_for(Type *t, const char *text, int limit)
         Caption *entry = &t->captions[i];
         if (entry->text && entry->limit == limit && !strcmp(entry->text, text)) return entry;
     }
-    CFStringRef str = CFStringCreateWithCString(NULL, text, kCFStringEncodingUTF8);
+    CFStringRef str = caption_text(text);
     if (!str) return NULL;
-    str = compose_for_display(str);
     CTLineRef line = shape(t->text, str);
     CFRelease(str);
     if (!line) return NULL;
-    if (CTLineGetTypographicBounds(line, NULL, NULL, NULL) > limit) {
-        if (full) { CFRelease(line); return NULL; }
+    if (!full && CTLineGetTypographicBounds(line, NULL, NULL, NULL) > limit) {
         CTLineRef dots = shape(t->text, CFSTR("…"));
         CTLineRef clipped = dots ? CTLineCreateTruncatedLine(line, limit, kCTLineTruncationEnd, dots) : NULL;
         if (dots) CFRelease(dots);
@@ -294,9 +328,12 @@ static Caption *caption_for(Type *t, const char *text, int limit)
         if (!clipped) return NULL;
         line = clipped;
     }
-    float advance = (float)CTLineGetTypographicBounds(line, NULL, NULL, NULL);
+    /* Fit very long paths into one bounded texture while retaining the
+     * suffix for the scrolling detail view. */
+    double natural = CTLineGetTypographicBounds(line, NULL, NULL, NULL);
+    float advance = (float)fmin(natural, limit);
     int width = (int)ceilf(advance) + 4;
-    Texture2D texture = line_texture(line, width, 0);
+    Texture2D texture = line_texture(line, width, 0, natural > limit ? limit / natural : 1);
     CFRelease(line);
     if (!texture.id) return NULL;
     char *name = malloc(strlen(text) + 1);
@@ -317,7 +354,8 @@ void shaped_label(Type *t, const char *text, float x, float y, float width,
                   float size, Color color, bool centered)
 {
     float scale = size / 32;
-    Caption *entry = caption_for(t, text, (int)(width / scale));
+    if (!(width > 0 && scale > 0)) return;
+    Caption *entry = caption_for(t, text, (int)fminf(4096, width / scale));
     if (!entry) return;
     if (centered) x -= entry->advance * scale / 2;
     DrawTextureEx(entry->texture, (Vector2){x - 2*scale, y - 6*scale}, 0, scale, color);
@@ -327,8 +365,9 @@ void shaped_label(Type *t, const char *text, float x, float y, float width,
  * rectangle, with a pause on each end. Short names never move. */
 void file_detail(Type *t, const char *text, int x, int y, int width, double elapsed, Color tint)
 {
+    if (width < 1) return;
     Caption *entry = caption_for(t, text, FCM_SURFACE_MAX);
-    if (!entry) { label(t, "NAME UNAVAILABLE", x, y, 14, tint); return; }
+    if (!entry) { shaped_label(t, "NAME UNAVAILABLE", x, y, width, 14, tint, false); return; }
     const float scale = 14.f / 32;
     double distance = entry->texture.width * (double)scale - width;
     float offset = 0;

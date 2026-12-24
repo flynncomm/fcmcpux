@@ -1,0 +1,98 @@
+--- a/src/parser.c
++++ b/src/parser.c
+@@ -1,5 +1,6 @@
+ #include "vterm_internal.h"
+
++#include <limits.h>
+ #include <stdio.h>
+ #include <string.h>
+
+@@ -113,6 +114,13 @@ size_t vterm_input_write(VTerm *vt, const char *bytes, size_t len)
+   size_t pos = 0;
+   const char *string_start;
+
++  /* Refill bounded repeated-glyph work credit from real input bytes. Idle
++   * credit never exceeds the burst cap and zero-length writes add nothing. */
++  if(len >= VTERM_REPEAT_CREDIT_BURST || vt->repeat_credit > VTERM_REPEAT_CREDIT_BURST - len)
++    vt->repeat_credit = VTERM_REPEAT_CREDIT_BURST;
++  else
++    vt->repeat_credit += len;
++
+   switch(vt->parser.state) {
+   case NORMAL:
+   case CSI_LEADER:
+@@ -140,6 +148,8 @@ size_t vterm_input_write(VTerm *vt, const char *bytes, size_t len)
+     unsigned char c = bytes[pos];
+     bool c1_allowed = !vt->mode.utf8;
+
++    if(c < 0x20 || c == 0x7f)
++      vt->parser.text_interrupted = true;
+     if(c == 0x00 || c == 0x7f) { // NUL, DEL
+       if(IS_STRING_STATE()) {
+         string_fragment(vt, string_start, bytes + pos - string_start, false);
+@@ -218,19 +228,34 @@ size_t vterm_input_write(VTerm *vt, const char *bytes, size_t len)
+
+       /* fallthrough */
+     case CSI_ARGS:
+-      /* Numerical value of argument */
++      /* Numerical value of argument. Saturate digits before overflow and
++       * drop parameters beyond CSI_ARGS_MAX without touching args[16+] or
++       * advancing argi past the array. */
+       if(c >= '0' && c <= '9') {
+-        if(vt->parser.v.csi.args[vt->parser.v.csi.argi] == CSI_ARG_MISSING)
+-          vt->parser.v.csi.args[vt->parser.v.csi.argi] = 0;
+-        vt->parser.v.csi.args[vt->parser.v.csi.argi] *= 10;
+-        vt->parser.v.csi.args[vt->parser.v.csi.argi] += c - '0';
++        long arg_max = CSI_ARG_MISSING - 1;
++        long *arg;
++        int digit = c - '0';
++
++        if(vt->parser.v.csi.argi >= CSI_ARGS_MAX - 1)
++          break;
++        arg = &vt->parser.v.csi.args[vt->parser.v.csi.argi];
++        if(*arg == CSI_ARG_MISSING)
++          *arg = 0;
++        if(*arg > (arg_max - digit) / 10)
++          *arg = arg_max;
++        else
++          *arg = *arg * 10 + digit;
+         break;
+       }
+       if(c == ':') {
++        if(vt->parser.v.csi.argi >= CSI_ARGS_MAX - 1)
++          break;
+         vt->parser.v.csi.args[vt->parser.v.csi.argi] |= CSI_ARG_FLAG_MORE;
+         c = ';';
+       }
+       if(c == ';') {
++        if(vt->parser.v.csi.argi >= CSI_ARGS_MAX - 1)
++          break;
+         vt->parser.v.csi.argi++;
+         vt->parser.v.csi.args[vt->parser.v.csi.argi] = CSI_ARG_MISSING;
+         break;
+@@ -261,11 +286,13 @@ size_t vterm_input_write(VTerm *vt, const char *bytes, size_t len)
+     case OSC_COMMAND:
+       /* Numerical value of command */
+       if(c >= '0' && c <= '9') {
++        const int digit = c - '0';
+         if(vt->parser.v.osc.command == -1)
+-          vt->parser.v.osc.command = 0;
++          vt->parser.v.osc.command = digit;
++        else if(vt->parser.v.osc.command > (INT_MAX - digit) / 10)
++          vt->parser.v.osc.command = INT_MAX;
+         else
+-          vt->parser.v.osc.command *= 10;
+-        vt->parser.v.osc.command += c - '0';
++          vt->parser.v.osc.command = vt->parser.v.osc.command * 10 + digit;
+         break;
+       }
+       if(c == ';') {
+@@ -377,7 +404,7 @@ string_state:
+
+   if(string_start) {
+     size_t string_len = bytes + pos - string_start;
+-    if(vt->parser.in_esc)
++    if(vt->parser.in_esc && string_len > 0)
+       string_len -= 1;
+     string_fragment(vt, string_start, string_len, false);
+   }

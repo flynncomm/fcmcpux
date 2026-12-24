@@ -46,6 +46,9 @@ static void test_layouts(void)
 {
     assert(!fcm_layout(NULL, 640, 480));
     assert(fcm_panel_at(NULL, 0, 0) == FCM_NONE);
+    FcmLayout large = {.width=INT_MAX, .height=INT_MAX,
+                       .panels={[FCM_FILES]={INT_MAX-2, INT_MAX-2, 8, 8}}};
+    assert(fcm_panel_at(&large, INT_MAX-1, INT_MAX-1) == FCM_FILES);
     FcmUi *a = fcm_create(), *b = fcm_create();
     assert(a && b);
     check_layout(a, 1920, 1173);

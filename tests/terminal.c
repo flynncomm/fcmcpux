@@ -188,6 +188,83 @@ static void chunks(void)
     printf("PASS: %zu split points across UTF-8 and VT sequences\n", sizeof(bytes));
 }
 
+static void charsets(void)
+{
+    /* Exercise G0, G1 and a single shift alongside UTF-8, including a
+     * combining character after a mapped glyph and a wide character. */
+    const char bytes[] = "\033(0éq\u0301中x\033(Bq\033)A\016é#\017#\033*0\033Nqq";
+    const uint32_t want[] = {0xe9,0x2500,0x4e2d,0x4e2d,0x2502,'q',0xe9,0xa3,'#',0x2500,'q'};
+    Sink out = {0};
+    for (size_t cut = 0; cut <= sizeof(bytes); ++cut) {
+        FcmTerminal *t = fcm_terminal_create(24, 3, write_bytes, &out);
+        CHECK(t);
+        if (cut == sizeof(bytes)) {
+            for (size_t i = 0; i < sizeof(bytes)-1; ++i) {
+                CHECK(fcm_terminal_feed(t, bytes+i, 1));
+                CHECK(fcm_terminal_view(t, true));
+            }
+        } else {
+            CHECK(fcm_terminal_feed(t, bytes, cut));
+            CHECK(fcm_terminal_feed(t, bytes+cut, sizeof(bytes)-1-cut));
+        }
+        const FcmTermView *v = fcm_terminal_view(t, true);
+        CHECK(v && v->cursor_col == 11 && v->cursor_row == 0);
+        for (int i = 0; i < 11; ++i) CHECK(v->cells[i].chars[0] == want[i]);
+        CHECK(v->cells[1].chars[1] == 0x301 && v->cells[2].width == 2 && !v->cells[3].width);
+        fcm_terminal_destroy(t);
+    }
+
+    FcmTerminal *t = fcm_terminal_create(64, 20, write_bytes, &out);
+    CHECK(t);
+    /* A replacement can fill the final output slot of the decoder batch.
+     * The terminating ASCII byte belongs to the next batch. */
+    char run[1025];
+    memset(run, 'a', sizeof(run)-2);
+    run[1023] = (char)0xe2;
+    run[1024] = 'X';
+    CHECK(fcm_terminal_feed(t, run, sizeof(run)));
+    const FcmTermView *v = fcm_terminal_view(t,true);
+    CHECK(v && v->cells[1023].chars[0] == 0xfffd && v->cells[1024].chars[0] == 'X');
+    v = feed(t, "\033cA\xe2");
+    CHECK(v->cursor_col == 1);
+    v = feed(t, "\033[31m\x82\xacZ");
+    CHECK(v->cells[1].chars[0] == 0xfffd && v->cells[2].chars[0] == 0xfffd);
+    CHECK(v->cells[3].chars[0] == 'Z' && v->cells[3].fg == 0x5e696a);
+    v = feed(t, "\xe2\033c\x82\xacQ");
+    CHECK(v->cells[0].chars[0] == 0xfffd && v->cells[1].chars[0] == 0xfffd);
+    CHECK(v->cells[2].chars[0] == 'Q' && v->cells[2].fg == 0xaacfd1);
+    fcm_terminal_destroy(t);
+    puts("PASS: streaming UTF-8, designated charsets, decoder capacity and interrupted characters");
+}
+
+static void reset_screens(void)
+{
+    Sink out = {0};
+    FcmTerminal *t = fcm_terminal_create(10, 3, write_bytes, &out);
+    CHECK(t);
+    const FcmTermView *v = feed(t, "old\r\nmain\r\nB\r\nC\033[?1049h\033[Halt\033[!p\033[?1047$p");
+    CHECK(v->alternate && v->history == 1 && v->cells[0].chars[0] == 'a');
+    expect(&out, "\033[?1047;1$y");
+    CHECK(fcm_terminal_resize(t, 12, 3));
+    v = feed(t, "\033[?5h\033(0\033c\033[?1047$p\033[?5$pq");
+    expect(&out, "\033[?1047;2$y\033[?5;2$y");
+    CHECK(!v->alternate && !v->offset && v->history == 1);
+    CHECK(v->cursor_row == 0 && v->cursor_col == 1 && v->cells[0].chars[0] == 'q');
+    for (int i = 1; i < 36; ++i) CHECK(!v->cells[i].chars[0]);
+    v = feed(t, "\r\n2\r\n3\r\n4");
+    CHECK(v->history == 2);
+    fcm_terminal_scroll(t, 2);
+    v = feed(t, "");
+    CHECK(v->offset == 2 && v->cells[0].chars[0] == 'o' && v->cells[12].chars[0] == 'q');
+    v = feed(t, "\033[?1047h\033[Halt\033[?1047l");
+    CHECK(!v->alternate && !v->offset && v->cells[0].chars[0] == '2');
+    v = feed(t, "\033[2;3H\033[31m\033[?25l\0337\033c\0338X");
+    CHECK(v->cursor_row == 0 && v->cursor_col == 1 && v->cells[0].chars[0] == 'X');
+    CHECK(v->cells[0].fg == 0xaacfd1 && v->cells[1].cursor == FCM_CURSOR_BLOCK);
+    fcm_terminal_destroy(t);
+    puts("PASS: soft reset keeps the active screen; hard reset restores primary and scrollback");
+}
+
 static int number(const FcmTermView *v, int row)
 {
     int n = 0;
@@ -386,8 +463,231 @@ static void wrapped(void)
     fcm_terminal_destroy(t);
 }
 
+static void feed_n(FcmTerminal *t, const void *bytes, size_t n)
+{
+    CHECK(fcm_terminal_feed(t, bytes, n));
+    CHECK(!fcm_terminal_failed(t));
+    CHECK(fcm_terminal_view(t, true));
+}
+
+static void check_decrqss_alive(FcmTerminal *t, Sink *out)
+{
+    /* CAN explicitly aborts any still-open string/escape continuation, then a
+     * fresh DECRQSS SGR query must produce the exact default-pen reply. */
+    out->used = 0;
+    feed(t, "\030\033P$qm\033\\");
+    CHECK(out->used == sizeof("\033P1$rm\033\\") - 1 &&
+          !memcmp(out->bytes, "\033P1$rm\033\\", sizeof("\033P1$rm\033\\") - 1));
+    out->used = 0;
+}
+
+static void parser_security(void)
+{
+    /* CVE-class CSI array overflow: 16+ separators used to overwrite
+     * parser.callbacks, outfunc/outdata and adjacent heap blocks. */
+    Sink out = {0};
+    FcmTerminal *t = fcm_terminal_create(80, 24, write_bytes, &out);
+    CHECK(t);
+    char *exact = malloc(19);
+    CHECK(exact);
+    memcpy(exact, "\033[", 2);
+    memset(exact + 2, ';', 16);
+    exact[18] = 'm';
+    feed_n(t, exact, 19);
+    free(exact);
+
+    char poc[512];
+    memcpy(poc, "\033[", 2);
+    memset(poc + 2, ';', 16);
+    strcpy(poc + 18, "0;0;0;280267669824;12345z");
+    out.used = 0;
+    feed(t, poc);
+    fcm_terminal_type(t, 'x', 0);
+    CHECK(out.used == 1 && out.bytes[0] == 'x');
+
+    /* Colon flags and numbers beyond 16 parameters, plus Vim's 49-argument case. */
+    feed(t, "\033[1:2:3:4:5:6:7:8:9:10:11:12:13:14:15:16:17:18:19:20:21m");
+    char many[1024];
+    size_t n = 0;
+    memcpy(many, "\033[", 2);
+    n = 2;
+    for (int i = 0; i < 60; ++i) {
+        const char *part = i & 1 ? "99999999999999999999;" : "4:3;";
+        size_t plen = strlen(part);
+        CHECK(n + plen + 2 < sizeof(many));
+        memcpy(many + n, part, plen);
+        n += plen;
+    }
+    many[n++] = 'm';
+    feed_n(t, many, n);
+    const FcmTermView *v = feed(t, "\033[H\033[2JOK");
+    CHECK(v->cells[0].chars[0] == 'O' && v->cells[1].chars[0] == 'K');
+
+    /* Numeric saturation never overflows long/int and never wraps OSC commands. */
+    feed(t, "\033[99999999999999999999m\033[2147483647C\033]99999999999999999999;0\007"
+            "\033]2147483648;title\007\033]9999999999999999999999999999999;title\033\\");
+    feed(t, "\033[H\033[2147483646C\033[2147483646C");
+    v = fcm_terminal_view(t, true);
+    CHECK(v->cursor_row == 0 && v->cursor_col == 79);
+    feed(t, "\033[H\033[10C\033[2147483646X");
+    v = fcm_terminal_view(t, true);
+    CHECK(v->cursor_row == 0 && v->cursor_col == 10);
+    feed(t, "\033[2147483646B");
+    CHECK(fcm_terminal_view(t, true)->cursor_row == 23);
+    feed(t, "\033[2147483646A");
+    CHECK(fcm_terminal_view(t, true)->cursor_row == 0);
+    feed(t, "\033[2147483646D\033[2147483646F\033[2147483646d");
+    v = fcm_terminal_view(t, true);
+    CHECK(v->cursor_row >= 0 && v->cursor_row < 24 && v->cursor_col >= 0 && v->cursor_col < 80);
+
+    /* Origin-mode CUP/VPA/HVP with huge arguments cannot wrap int addition. */
+    feed(t, "\033[?6h\033[10;20r\033[2147483646;2147483646H");
+    v = fcm_terminal_view(t, true);
+    CHECK(v->cursor_row == 19 && v->cursor_col == 79);
+    feed(t, "\033[2147483646d");
+    CHECK(fcm_terminal_view(t, true)->cursor_row == 19);
+    feed(t, "\033[?6l\033[r\033[99999999999999999999;99999999999999999999r\033[H");
+    CHECK(fcm_terminal_view(t, true)->cursor_row == 0);
+
+    /* DECRQSS negative char shift: high bytes fall back to 0$r cleanly. */
+    unsigned char high[7] = {0x1b, 'P', '$', 'q', 0x80, 0x80, 0x07};
+    exact = malloc(sizeof(high));
+    CHECK(exact);
+    memcpy(exact, high, sizeof(high));
+    out.used = 0;
+    feed_n(t, exact, sizeof(high));
+    free(exact);
+    CHECK(out.used == sizeof("\033P0$r\033\\") - 1 &&
+          !memcmp(out.bytes, "\033P0$r\033\\", sizeof("\033P0$r\033\\") - 1));
+
+    /* CVE-2026-155334: ESC followed by C0/NUL/DEL at exact end of OSC/DCS
+     * fragments must not underflow string_len, within or across chunks. */
+    const char *prefixes[] = {"\033P$q", "\033]0;A"};
+    const unsigned char controls[] = {0x0d, 0x00, 0x7f, 0x01};
+    for (size_t p = 0; p < sizeof(prefixes) / sizeof(*prefixes); ++p) {
+        size_t plen = strlen(prefixes[p]);
+        for (size_t c = 0; c < sizeof(controls) / sizeof(*controls); ++c) {
+            exact = malloc(plen + 2);
+            CHECK(exact);
+            memcpy(exact, prefixes[p], plen);
+            exact[plen] = 0x1b;
+            exact[plen + 1] = (char)controls[c];
+            feed_n(t, exact, plen + 2);
+            free(exact);
+            check_decrqss_alive(t, &out);
+
+            /* Cross-chunk variant: trailing ESC ends chunk 1; C0 is a 1-byte chunk 2. */
+            exact = malloc(plen + 1);
+            CHECK(exact);
+            memcpy(exact, prefixes[p], plen);
+            exact[plen] = 0x1b;
+            feed_n(t, exact, plen + 1);
+            free(exact);
+            char *one = malloc(1);
+            CHECK(one);
+            *one = (char)controls[c];
+            feed_n(t, one, 1);
+            free(one);
+            check_decrqss_alive(t, &out);
+        }
+    }
+
+    /* Incomplete SGR 38/48 and 16-parameter tails never read stale args. */
+    feed(t, "\033[H\033[2J\033[0m\033[38;5;123m\033[0m\033[38mC");
+    v = fcm_terminal_view(t, true);
+    CHECK(v->cells[0].chars[0] == 'C' && v->cells[0].fg == 0xaacfd1);
+    feed(t, "\r\033[0m\033[42mB\033[48mD");
+    v = fcm_terminal_view(t, true);
+    CHECK(v->cells[0].chars[0] == 'B' && v->cells[1].chars[0] == 'D');
+    CHECK(v->cells[1].bg == v->cells[0].bg && v->cells[0].bg != 0x05080d);
+    uint32_t green_bg = v->cells[0].bg, default_fg = v->cells[0].fg;
+    feed(t, "\033[38;5mE\033[48;2;10;20mF");
+    v = fcm_terminal_view(t, true);
+    CHECK(v->cells[2].chars[0] == 'E' && v->cells[3].chars[0] == 'F');
+    CHECK(v->cells[3].bg == green_bg && v->cells[2].fg == default_fg);
+    feed(t, "\033[1;2;3;4;5;6;7;8;9;10;11;12;13;14;15;38mG"
+            "\033[1;2;3;4;5;6;7;8;9;10;11;12;13;14;15;48mH");
+    v = fcm_terminal_view(t, true);
+    int seen = 0;
+    for (int i = 0; i < 80 * 24; ++i)
+        if (v->cells[i].chars[0] == 'G' || v->cells[i].chars[0] == 'H') ++seen;
+    CHECK(seen == 2);
+
+    fcm_terminal_destroy(t);
+    puts("PASS: CSI/OSC bounds, saturating cursor math, DECRQSS and string underflow PoCs, SGR bounds");
+}
+
+static void repeat_budget(void)
+{
+    /* Normal large REP below the burst budget still follows xterm row-major
+     * wrapping by glyph count without losing any repeats. */
+    Sink out = {0};
+    FcmTerminal *t = fcm_terminal_create(40, 10, write_bytes, &out);
+    CHECK(t);
+    const FcmCell *p = feed(t, "A\033[100bZ")->cells;
+    for (int k = 0; k < 101; ++k) CHECK(p[k].chars[0] == 'A');
+    CHECK(p[101].chars[0] == 'Z');
+    CHECK(fcm_terminal_view(t, true)->cursor_row == 2 &&
+          fcm_terminal_view(t, true)->cursor_col == 22);
+    CHECK(fcm_terminal_view(t, true)->history == 0);
+    fcm_terminal_destroy(t);
+
+    /* At 300x100 one bottom scroll costs more work than the entire burst
+     * capacity, so no amount of REP-only or zero-byte calls can scroll here. */
+    t = fcm_terminal_create(300, 100, write_bytes, &out);
+    CHECK(t);
+    const char rep[] = "\033[99999999b";
+    const size_t rep_len = strlen(rep), bytes = (256 * 1024 / rep_len) * rep_len;
+    char *flood = malloc(bytes);
+    CHECK(flood);
+    for (size_t off = 0; off < bytes; off += rep_len) memcpy(flood + off, rep, rep_len);
+    feed(t, "M\033[100;2H");
+    int history0 = fcm_terminal_view(t, true)->history;
+    for (int round = 0; round < 4; ++round) {
+        feed_n(t, flood, bytes);
+        const FcmTermView *v = fcm_terminal_view(t, true);
+        CHECK(v->history == history0 && v->cursor_row == 99);
+        /* Zero-byte calls must never mint work credit. */
+        for (int z = 0; z < 64; ++z) CHECK(fcm_terminal_feed(t, "", 0));
+        CHECK(fcm_terminal_view(t, true)->history == history0);
+    }
+    /* Tiny 64-byte chunks cannot bypass the credit budget either. */
+    for (size_t off = 0; off < bytes; off += 64) {
+        size_t n = bytes - off < 64 ? bytes - off : 64;
+        feed_n(t, flood + off, n);
+    }
+    CHECK(fcm_terminal_view(t, true)->history == history0);
+    p = feed(t, "\033[H\033[2JOK")->cells;
+    CHECK(p[0].chars[0] == 'O' && p[1].chars[0] == 'K');
+    fcm_terminal_destroy(t);
+
+    /* Smaller grids may scroll within budget, but a 256 KiB burst never
+     * saturates the 1,500-line ring. */
+    t = fcm_terminal_create(80, 24, write_bytes, &out);
+    CHECK(t);
+    feed(t, "\033[24;2HM");
+    for (size_t off = 0; off < bytes; off += 64) {
+        size_t n = bytes - off < 64 ? bytes - off : 64;
+        feed_n(t, flood + off, n);
+    }
+    CHECK(fcm_terminal_view(t, true)->history < 500);
+    free(flood);
+    fcm_terminal_destroy(t);
+
+    /* Insert-mode repeated glyphs are bounded too and leave model healthy. */
+    t = fcm_terminal_create(145, 33, write_bytes, &out);
+    CHECK(t);
+    feed(t, "abc\033[4h\033[99999999b");
+    p = feed(t, "\033[0m\033[HXY")->cells;
+    CHECK(p[0].chars[0] == 'X' && p[1].chars[0] == 'Y');
+    fcm_terminal_destroy(t);
+    puts("PASS: xterm wrapping REP preserved and bounded across large, chunked and insert-mode floods");
+}
+
 int main(void)
 {
+    parser_security();
+    repeat_budget();
     buffers();
     wrapped();
     repeat_glyphs();
@@ -396,6 +696,8 @@ int main(void)
     inverse_colors();
     backgrounds();
     chunks();
+    charsets();
+    reset_screens();
     history();
     printf("PASS: %d terminal checks, no PTY\n", checks);
 }

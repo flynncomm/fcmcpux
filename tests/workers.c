@@ -6,11 +6,25 @@
 #include <sys/attr.h>
 #include <unistd.h>
 #include <stdlib.h>
+#include <string.h>
 #include <pthread.h>
 #include <errno.h>
+#include <libproc.h>
 
 static atomic_int stalls, waiting, unblocked, paused_meta, meta_ready;
 static atomic_int fail_alloc, fail_start;
+static int mismatch;
+
+static int cwd_info(int pid, int flavor, uint64_t arg, void *data, int size)
+{
+    int n=proc_pidinfo(pid,flavor,arg,data,size);
+    assert(flavor==PROC_PIDVNODEPATHINFO && n==sizeof(struct proc_vnodepathinfo));
+    struct vnode_info_path *cwd=&((struct proc_vnodepathinfo *)data)->pvi_cdir;
+    if (mismatch==1) ++cwd->vip_vi.vi_stat.vst_dev;
+    if (mismatch==2) ++cwd->vip_vi.vi_stat.vst_ino;
+    if (mismatch==3) memset(cwd->vip_path,'/',sizeof(cwd->vip_path));
+    return n;
+}
 
 static void *allocate(size_t n, size_t size)
 {
@@ -56,7 +70,9 @@ static int slow_meta(int fd, const char *name, struct attrlist *attr, void *out,
 #define getattrlistat slow_meta
 #define calloc allocate
 #define pthread_create create
+#define proc_pidinfo cwd_info
 #include "examples/dashboard.c"
+#undef proc_pidinfo
 #undef pthread_create
 #undef calloc
 #undef readdir
@@ -97,6 +113,36 @@ int main(void)
     request(d,cwd,false);
     finish(d,cwd);
     puts("PASS: thread creation and allocation failures preserve the listing; retry succeeds");
+    for (mismatch=3;mismatch>=0;--mismatch) {
+        Scan probe={.pid=getpid()};
+        shell_path(&probe);
+        if (mismatch) assert(!probe.result.shell[0]);
+        else {
+            assert(!strcmp(probe.result.shell,cwd) && matches_id(probe.result.shell_id,&d->stamp));
+            d->tracking=getpid();
+            d->known=true;
+            d->shell_id=probe.result.shell_id;
+            assert(directory_follows(d));
+            ++d->shell_id.inode;
+            assert(!directory_follows(d));
+            Entry *old=d->entries;
+            request(d,cwd,false);
+            for (int i=0;d->pending && i<5000;++i) { collect(d); usleep(100); }
+            assert(!d->pending && d->error && d->entries==old);
+            d->known=false;
+            d->tracking=0;
+        }
+    }
+    mismatch=0;
+    d->sampled=true;
+    assert(!d->known);
+    watch(d,getpid(),0);
+    idle();
+    watch(d,getpid(),.1);
+    assert(d->pending && d->known && !strcmp(d->pending->result.path,cwd));
+    finish(d,cwd);
+    assert(directory_follows(d));
+    puts("PASS: cwd device, inode, path length and identity recheck before listing");
     /* Keep both scanning threads and the metadata thread blocked. Shell
      * path observation and the UI must still make progress independently. */
     atomic_store(&paused_meta,1);

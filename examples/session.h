@@ -26,6 +26,8 @@ void session_queue(const char *bytes, size_t count, void *user);
  * 1..8 byte write allows a 1 ms readiness budget. Joined input may use
  * the remaining time for one more chunk after the first read. */
 int session_pump(Session *s, FcmTerminal *term);
+/* Hang up any separate foreground job, then close the PTY and reap the
+ * owned shell. A failed wait leaves shutdown retryable. */
 bool session_close(Session *s);
 
 #endif

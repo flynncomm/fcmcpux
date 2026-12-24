@@ -23,6 +23,15 @@ jobs:
         run: build/test-input --hosted-clipboard
       - name: Verify Cocoa text composition without a shell or OpenGL context
         run: build/test-marked
+      - name: Run serial graphics and input checks without a shell or PTY
+        run: |
+          build/test-marked --1x
+          build/test-input
+          build/render-test
+          build/test-grid --1x
+          build/test-failures
+      - name: Check headless suites with ThreadSanitizer
+        run: make -j4 BUILD=build/tsan CFLAGS="-O1 -g -fno-omit-frame-pointer -fsanitize=thread" check
       - run: python3 -B tests/build.py "$RUNNER_TEMP/FCMCPUx build"
         if: ${{ !cancelled() }}
       - name: Compare sanitizer inputs and repeated links

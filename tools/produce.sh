@@ -1,0 +1,44 @@
+#!/bin/sh
+# Build beside the destination, preserving its basename for Mach-O signing.
+# Publish only complete files. Each parallel recipe owns a private directory.
+set -eu
+set -f
+target=$1
+kind=$2
+shift 2
+tmp=$(mktemp -d "$target.tmp.XXXXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+out=$tmp/${target##*/}
+sidecar=
+case $kind in
+    compile)
+        sidecar=${target%.o}.d
+        "$@" -MMD -MP -MT "$target" -MF "$tmp/deps" -o "$out"
+        ;;
+    link|archive)
+        # Make supplies a list of relative paths with no whitespace.
+        sidecar=$target.inputs
+        printf '%s\n' $1 > "$tmp/deps"
+        shift
+        if test "$kind" = archive; then
+            objects=$1
+            shift
+            # Always start empty: ar rcs alone retains obsolete members.
+            ZERO_AR_DATE=1 "$@" rcs "$out" $objects
+        else
+            "$@" -o "$out"
+        fi
+        ;;
+    copy) cp "$1" "$out" ;;
+    patch) patch -s -N -F 0 -r "$tmp/rejects" -o "$out" "$1" < "$2" ;;
+    generate) "$@" > "$out" ;;
+    *) exit 2 ;;
+esac
+test -f "$out"
+# Interrupted between renames? A missing dependency list forces a rebuild.
+if test -n "$sidecar"; then
+    test -s "$tmp/deps"
+    rm -f "$sidecar"
+fi
+mv -f "$out" "$target"
+if test -n "$sidecar"; then mv -f "$tmp/deps" "$sidecar"; fi

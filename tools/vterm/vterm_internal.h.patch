@@ -1,6 +1,16 @@
 --- a/src/vterm_internal.h
 +++ b/src/vterm_internal.h
-@@ -41,6 +41,7 @@
+@@ -22,6 +22,9 @@
+ #define INTERMED_MAX 16
+
+ #define CSI_ARGS_MAX 16
++
++/* Bounded burst budget for repeated-glyph work, refilled from input bytes. */
++#define VTERM_REPEAT_CREDIT_BURST ((size_t)16384)
+ #define CSI_LEADER_MAX 16
+
+ #define BUFIDX_PRIMARY   0
+@@ -41,6 +44,7 @@ struct VTermPen
    VTermColor fg;
    VTermColor bg;
    unsigned int bold:1;
@@ -8,3 +18,20 @@
    unsigned int underline:2;
    unsigned int italic:1;
    unsigned int blink:1;
+@@ -203,6 +207,7 @@ struct VTerm
+     } state;
+
+     bool in_esc : 1;
++    bool text_interrupted : 1;
+
+     int intermedlen;
+     char intermed[INTERMED_MAX];
+@@ -246,6 +251,8 @@ struct VTerm
+
+   VTermState *state;
+   VTermScreen *screen;
++
++  size_t repeat_credit;
+ };
+
+ struct VTermEncoding {
