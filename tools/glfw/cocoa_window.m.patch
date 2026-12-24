@@ -1,0 +1,53 @@
+--- a/src/external/glfw/src/cocoa_window.m
++++ b/src/external/glfw/src/cocoa_window.m
+@@ -333,4 +333,6 @@
+     _GLFWwindow* window;
+     NSTrackingArea* trackingArea;
+     NSMutableAttributedString* markedText;
++    // FCMCPUx: track the selection inside the active composition.
++    NSRange markedSelection;
+ }
+@@ -565,7 +567,10 @@
+     const int key = translateKey([event keyCode]);
+     const int mods = translateFlags([event modifierFlags]);
+-
+-    _glfwInputKey(window, key, [event keyCode], GLFW_PRESS, mods);
+-
++
++    // FCMCPUx: a candidate confirmation or edit belongs to the IME.
++    // Do not also send Return, Backspace, etc. to the foreground program.
++    if (![self hasMarkedText])
++        _glfwInputKey(window, key, [event keyCode], GLFW_PRESS, mods);
++
+     [self interpretKeyEvents:@[event]];
+ }
+@@ -686,5 +691,5 @@
+ - (NSRange)markedRange
+ {
+     if ([markedText length] > 0)
+-        return NSMakeRange(0, [markedText length] - 1);
++        return NSMakeRange(0, [markedText length]);
+     else
+@@ -694,4 +699,4 @@
+ - (NSRange)selectedRange
+ {
+-    return kEmptyRange;
++    return [self hasMarkedText] ? markedSelection : kEmptyRange;
+ }
+@@ -705,4 +710,9 @@
+         markedText = [[NSMutableAttributedString alloc] initWithAttributedString:string];
+     else
+         markedText = [[NSMutableAttributedString alloc] initWithString:string];
++    const NSUInteger length = [markedText length];
++    if (selectedRange.location <= length &&
++        selectedRange.length <= length - selectedRange.location)
++        markedSelection = selectedRange;
++    else markedSelection = kEmptyRange;
+ }
+@@ -738,4 +748,6 @@
+ - (void)insertText:(id)string replacementRange:(NSRange)replacementRange
+ {
++    if ([self hasMarkedText])
++        [self unmarkText];
+     NSString* characters;
+     NSEvent* event = [NSApp currentEvent];

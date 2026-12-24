@@ -22,6 +22,10 @@ def check(target, inputs):
             break
 
 
+glfw = build / "glfw"
+cocoa = Path("external/glfw/src/cocoa_window.m")
+check(glfw / "rglfw.c", [raylib / "rglfw.c"])
+check(glfw / cocoa, [raylib / cocoa, Path("tools/glfw/cocoa_window.m.patch")])
 for path in (build / "vterm").glob("*"):
     if path.suffix in (".c", ".h"):
         parent = "include" if path.name == "vterm.h" else "src"

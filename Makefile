@@ -38,10 +38,15 @@ ifeq ($(shell uname -s),Darwin)
     PLATFORM_LIBS := -framework OpenGL -framework Cocoa -framework IOKit \
                      -framework CoreAudio -framework CoreVideo -framework QuartzCore
     FONT_LIBS := -framework CoreText -framework CoreGraphics -framework CoreFoundation
-    GLFW_FLAGS := -x objective-c -U_GNU_SOURCE
+    GLFW_FLAGS := -x objective-c -U_GNU_SOURCE -I$(RAYLIB)/external/glfw/src
+    GLFW_SOURCE := $(BUILD)/glfw/rglfw.c
+    COCOA := external/glfw/src/cocoa_window.m
+    GLFW_WINDOW := $(BUILD)/glfw/$(COCOA)
+    TEXT_TEST := $(BUILD)/test-marked
 else
     PLATFORM_LIBS := -lGL -lpthread -ldl -lrt -lX11 -lm
     GLFW_FLAGS := -D_GLFW_X11
+    GLFW_SOURCE := $(RAYLIB)/rglfw.c
 endif
 
 # A changed toolchain or flags invalidate *all* objects, including dependencies.
@@ -102,7 +107,8 @@ OBJECTS := $(VTERM_OBJS) $(RAY_OBJS) $(addprefix $(BUILD)/,clay.o layout.o row.o
 PROGRAMS := $(addprefix $(BUILD)/,test test-portable benchmark benchmark-portable \
  preview terminal render-test test-terminal test-grid test-consumer test-allocation \
  test-session test-input test-files test-live test-clay-host test-failures test-workers)
-LINKS := $(LIB) $(RAY) $(VT_LIB) $(TERM_LIB) $(PROGRAMS)
+OBJECTS += $(addsuffix .o,$(TEXT_TEST))
+LINKS := $(LIB) $(RAY) $(VT_LIB) $(TERM_LIB) $(PROGRAMS) $(TEXT_TEST)
 PRODUCTS := $(OBJECTS) $(LINKS)
 # Retain the actual prerequisite list for subsecond checks across invocations.
 # Each file belongs to one output, so parallel builds need no shared writer.
@@ -128,9 +134,22 @@ endif
 	touch $@
 $(OBJECTS): $(CONFIG)
 
-$(RAY_OBJS): $(BUILD)/ray-%.o: $(RAYLIB)/%.c $(RAYLIB)/raylib.h | $(BUILD)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(RAY_FLAGS) $(if $(filter rglfw,$*),$(GLFW_FLAGS)) \
-	    -MMD -MP -c $< -o $@
+$(filter-out $(BUILD)/ray-rglfw.o,$(RAY_OBJS)): $(BUILD)/ray-%.o: $(RAYLIB)/%.c $(RAYLIB)/raylib.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(RAY_FLAGS) -MMD -MP -c $< -o $@
+ifneq ($(GLFW_WINDOW),)
+# rglfw.c includes the Cocoa source by relative path. Mirror just those
+# two files in the build tree; all other includes use verified upstream.
+$(RAYLIB)/$(COCOA): | verify-raylib
+	@test -f $@
+$(GLFW_SOURCE): $(RAYLIB)/rglfw.c | $(BUILD)
+	mkdir -p $(dir $@)
+	cp $< $@
+$(GLFW_WINDOW): $(RAYLIB)/$(COCOA) tools/glfw/cocoa_window.m.patch | $(BUILD)
+	mkdir -p $(dir $@)
+	patch -s -F 0 -o $@ $< < tools/glfw/cocoa_window.m.patch
+endif
+$(BUILD)/ray-rglfw.o: $(GLFW_SOURCE) $(GLFW_WINDOW) $(RAYLIB)/raylib.h | $(BUILD)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(RAY_FLAGS) $(GLFW_FLAGS) -MMD -MP -c $< -o $@
 $(RAY): $(RAY_OBJS)
 	$(archive)
 
@@ -269,6 +288,12 @@ $(WINDOW_TESTS): $(BUILD)/test-%: $(BUILD)/test-%.o $(GRID) $(TERM_LIB) $(VT_LIB
 	$(call link,$(PLATFORM_LIBS) $(FONT_LIBS))
 $(BUILD)/test-input $(BUILD)/test-live: $(BUILD)/input.o $(BUILD)/dashboard.o
 $(BUILD)/test-input: $(BUILD)/session.o
+ifneq ($(TEXT_TEST),)
+$(TEXT_TEST).o: tests/marked.m $(RAYLIB)/raylib.h | $(BUILD)
+	$(COMPILE) -fobjc-arc -Iexamples -I$(RAYLIB)/external/glfw/include -c $< -o $@
+$(TEXT_TEST): $(TEXT_TEST).o $(BUILD)/input.o $(BUILD)/dashboard.o $(BUILD)/session.o $(GRID) $(TERM_LIB) $(VT_LIB) $(LIB) $(RAY)
+	$(call link,$(PLATFORM_LIBS) $(FONT_LIBS))
+endif
 $(BUILD)/test-workers.o: tests/workers.c $(RAYLIB)/raylib.h
 	$(COMPILE) -I. -Iexamples -I$(RAYLIB)/external/glfw/include -c $< -o $@
 $(BUILD)/test-workers: $(BUILD)/test-workers.o $(GRID) $(LIB) $(RAY)
@@ -289,8 +314,9 @@ ifeq ($(shell uname -s),Darwin)
 	$(BUILD)/test-workers
 check: $(BUILD)/test-workers
 endif
-desktop-tests: $(WINDOW_TESTS) $(BUILD)/render-test $(BUILD)/preview $(BUILD)/terminal $(BUILD)/test-grid $(BUILD)/test-failures
-smoke-input: $(BUILD)/test-input $(BUILD)/test-files
+desktop-tests: $(WINDOW_TESTS) $(TEXT_TEST) $(BUILD)/render-test $(BUILD)/preview $(BUILD)/terminal $(BUILD)/test-grid $(BUILD)/test-failures
+smoke-input: $(BUILD)/test-input $(BUILD)/test-files $(TEXT_TEST)
+	$(TEXT_TEST)
 	$(BUILD)/test-input
 	mkdir -p $(addprefix $(BUILD)/file-test/,東 西 東京 大阪 .hidden)
 	$(BUILD)/test-files $(BUILD)/file-test

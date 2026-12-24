@@ -117,9 +117,17 @@ This version targets a 2× display and an EN-US keyboard. Local tests
 exercise GLFW callbacks and on-screen presses with a private clipboard
 fixture. On a GitHub-hosted Mac, a separate test uses the system pasteboard
 to copy `中` and a decomposed `é`, check bracketed paste byte for byte and
-reject a multiline string. Physical keyboards, IMEs, other display scales
-and theme-by-theme rendering still need validation. Terminal mouse reporting,
-ligatures, full Unicode shaping and theme switching remain open.
+reject a multiline string. The [Cocoa client test](tests/marked.m) sends
+synthetic compositions directly to GLFW. A [build-only patch](tools/glfw/cocoa_window.m.patch)
+keeps marked text and selection ranges in UTF-16 units, clears them on
+commit, and lets the input method handle keys during composition. Return
+can confirm a candidate without also submitting a line to Bash. The test
+covers that distinction and checks the UTF-8 bytes of five commits.
+
+Physical keyboards, live IMEs and dead keys, other display scales and
+theme-by-theme rendering still need validation. Marked text display and
+candidate placement at the cursor, terminal mouse reporting, ligatures,
+full Unicode shaping and theme switching remain open.
 
 ## Reading the GRID city
 
@@ -177,7 +185,7 @@ fails, the previous successful listing stays visible.
 | --- | --- |
 | `make -j4 check strict desktop-tests` | Run headless tests and strict Apple Clang checks; build the window tests without launching them. |
 | `make -j4 check-desktop` | Run the headless and window suites in sequence on a 2× Mac. Keep each window focused. The fault tests deliberately log initialization errors. |
-| `make smoke-input` | Check 201 reference key cases, 32 foreground colors, clipboard fixtures, directory navigation, measurement, refresh and labels. No shell. |
+| `make smoke-input` | Check Cocoa composition, 201 reference key cases, 32 foreground colors, clipboard fixtures, directory navigation, measurement, refresh and labels. No shell. |
 | `make smoke-live` | Follow Bash into `assets` and back on one PTY, verify alternate resize, Copy and interrupt, then test setup failure in a new window after cleanup. |
 | `make test` | Layout, hit testing, and changed cells in both default and portable builds. No window required. |
 | `make smoke` | Opens two short-lived windows in sequence to compare partial and full redraws, exercise controls, and resize the preview. |
