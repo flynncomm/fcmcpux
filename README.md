@@ -712,6 +712,58 @@ counts across both launches. Each p95 uses the nearest rank.
 The extra read improved the AppKit p95 in both completed pairs, but it
 still missed deadlines. The console does not use this single-read change.
 
+#### Multiple reads during the frame wait
+
+The next experiment let the console read again after each GLFW wake while
+data kept arriving. It stopped at the first dry read, a full 16 KiB buffer
+or the original frame deadline. The next frame parsed those bytes within
+the existing 256 KiB limit. All eight controls and eight candidates finished.
+We verified 12,990,112 bytes, 3,840 batches and 960 timed replies.
+
+| Delivery, four pairs each | Scheduled key to draw, median | Scheduled key to draw, p95 | Scheduled key to composition, p95 | CPU, % of one core |
+| --- | ---: | ---: | ---: | ---: |
+| Frame start | 8.994 → 8.758 ms | 15.999 → 15.999 ms | 20.824 → 21.340 ms | 11.029 → 14.586 |
+| AppKit queue | 8.861 → 8.899 ms | 16.133 → 16.275 ms | 21.169 → 21.770 ms | 10.704 → 16.532 |
+
+Each entry compares the median of four control values with the median of
+four candidate values. The candidate drew 480/480 replies in the first
+eligible frame, compared with 476/480 for the control. Eligibility starts
+at the first frame on or after the scheduled time for frame-start input,
+or on or after the callback for AppKit input. The four late replies each
+took one extra frame. All four eligible reads stopped exactly at the end
+of the output preceding the reply.
+
+No callback had more than one batch ahead of it. All 89,142 bytes read
+between frames were batch output. CPU time was higher in seven pairs,
+and in six pairs the parent already used more CPU time during startup.
+These trials cannot isolate the CPU cost of the extra reads.
+
+#### When output builds up
+
+A separate diagnostic queued four batches together every 200 ms, then
+scheduled a key 13 ms later. We alternated the extra reads off and on in
+the same executable and shell, reversing the order in a second session.
+Both sessions stopped early with the extra reads off. The two unfinished
+groups still had 2,350 and 1,326 bytes of output ahead of the reply.
+In **all 24 frames** of those groups, a read returned `EAGAIN` and a
+zero-timeout `poll` found the PTY readable by the end of drawing. Across
+the 12 frames in each group, 133.706 and 134.326 ms elapsed between those
+readiness checks and the next frame starts or cutoff. The console waited
+for its next frame while more data was available.
+
+With extra reads off, 17 of 19 groups finished; with them on, 17 of 17
+finished. Across the 17 complete adjacent pairs, median scheduled-to-draw
+time fell from 46.717 to 12.960 ms, lower in 16 pairs. The longest frame
+interval per group rose from a median of 17.245 to 17.595 ms. Sixteen
+pairs came from the first session. These partial runs establish a delay
+under grouped output. The full comparison above showed no consistent p95
+improvement, so the production timing remains unchanged.
+
+The [socket regression](tests/session.c) replays the nine refills of a
+completed group, including 13,496 bytes of colored output and a 32-byte
+reply. It checks the visible batch and reply at every step without relying
+on wall-clock timing.
+
 ## Origins and licensing
 
 Gabriel “Squared” Saillard created [eDEX-UI](https://github.com/GitSquared/edex-ui).

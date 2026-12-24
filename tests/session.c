@@ -42,10 +42,11 @@ static ssize_t write_once(int fd,const void *bytes,size_t n)
     return write(fd,bytes,n);
 }
 static int read_error;
-static size_t supply;
+static size_t supply, read_limit;
 static ssize_t read_once(int fd,void *bytes,size_t n)
 {
     if (read_error) { errno=read_error; read_error=0; return -1; }
+    if (read_limit && n>read_limit) n=read_limit;
     if (!supply) return read(fd,bytes,n);
     if (n>supply) n=supply;
     memset(bytes,'x',n);
@@ -146,6 +147,69 @@ static void split_batch(void)
     puts("PASS: 1024 + 1024 + 1024 + 302 bytes in order across four pumps");
 }
 
+static void check_row(const FcmTermView *v,int row,const char *text)
+{
+    assert(v && row>=0 && row<v->rows && strlen(text)<=(size_t)v->columns);
+    for (int i=0;text[i];i++)
+        assert(v->cells[row*v->columns+i].chars[0]==(unsigned char)text[i]);
+}
+
+/* Reproduce one complete group from the four-batch diagnostic. The peer
+ * refills after the pump has run dry. Check the old reply through the last
+ * batch and the new one on the first pump that actually receives it. */
+static void reply_behind_output(void)
+{
+    int pair[2];
+    Session s;
+    FcmTerminal *t=open_pair(&s,pair);
+    assert(fcm_terminal_resize(t,145,33));
+    const char initial[]="Reply 028 verified\r\nBatch 0108\033[3;r\033[3;1H";
+    assert(fcm_terminal_feed(t,initial,sizeof(initial)-1));
+    char data[4*3374+32+1];
+    size_t len=0;
+    for (int batch=109;batch<=112;batch++) {
+        for (int row=0;row<50;row++) {
+            assert(snprintf(data+len,sizeof(data)-len,
+                "\033[36mStreaming row %02d\033[0m | ABCDEFGHIJKLMNOPQRSTUVWXYZ 0123456789\r\n",row)==67);
+            len+=67;
+        }
+        assert(snprintf(data+len,sizeof(data)-len,"\0337\033[2;1H\033[2KBatch %04d\0338",batch)==24);
+        len+=24;
+        fcm_terminal_type(t,'f',0);
+    }
+    assert(snprintf(data+len,sizeof(data)-len,"\0337\033[1;1H\033[2KReply 029 verified\0338")==32);
+    len+=32;
+    const size_t refills[]={1024,1024,1024,302,1024,2350,3374,3374,32};
+    char input[8];
+    assert(flush(&s) && read(pair[1],input,sizeof(input))==4 && !memcmp(input,"ffff",4));
+    assert(session_pump(&s,t)==-1 && errno==ECHILD && !s.received);
+    fcm_terminal_type(t,'v',0);
+    first_ready=1;
+    read_limit=1024;
+    size_t offset=0;
+    for (size_t i=0;i<sizeof(refills)/sizeof(*refills);i++) {
+        size_t n=refills[i];
+        assert(n<=len-offset && write(pair[1],data+offset,n)==(ssize_t)n);
+        struct pollfd fd={.fd=pair[0],.events=POLLIN};
+        assert(poll(&fd,1,0)==1 && fd.revents==POLLIN);
+        assert(session_pump(&s,t)==-1 && errno==ECHILD);
+        if (!i) assert(read(pair[1],input,sizeof(input))==1 && input[0]=='v');
+        offset+=n;
+        assert(s.received==offset && s.sent==5 && !s.pending && !s.overflow);
+        assert(poll(&fd,1,0)==0);
+        const FcmTermView *v=fcm_terminal_view(t,true);
+        check_row(v,0,offset<len ? "Reply 028 verified" : "Reply 029 verified");
+        char label[24];
+        snprintf(label,sizeof(label),"Batch %04zu",108+offset/3374);
+        check_row(v,1,label);
+        if (offset%3374==0 || offset==len) check_row(v,31,"Streaming row 49");
+    }
+    assert(offset==len);
+    read_limit=0;
+    close_pair(&s,t,pair[1]);
+    puts("PASS: 13496 bytes of colored output before a 32-byte reply across nine refills");
+}
+
 static void capacity(size_t count)
 {
     Session s={.master=-1};
@@ -232,6 +296,7 @@ int main(void)
     close(pair[0]);close(pair[1]);
     split_reply();
     split_batch();
+    reply_behind_output();
     capacity(65535);capacity(65536);capacity(65537);
     char **env=shell_environment();
     assert(env && env!=environ);
