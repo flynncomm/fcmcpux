@@ -231,14 +231,13 @@ void console_action(Console *c, const char *action)
 
 FcmSpan selection(Console *c, const FcmTermView *v, FcmRect area, bool active)
 {
-    int x = (GetMouseX() - area.x) * SCALE, y = (GetMouseY() - area.y) * SCALE;
-    bool inside = x >= 0 && y >= 0 && x < v->columns * CELL_W && y < v->rows * CELL_H;
-    if (active && IsMouseButtonPressed(MOUSE_BUTTON_LEFT) && inside) {
-        c->anchor = y / CELL_H * v->columns + x / CELL_W;
+    int cell = active ? grid_cell(v, area, GetMousePosition()) : -1;
+    if (cell >= 0 && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+        c->anchor = cell;
         c->selecting = true;
     }
-    if (c->selecting && active && inside) {
-        c->end = y / CELL_H * v->columns + x / CELL_W;
+    if (c->selecting && cell >= 0) {
+        c->end = cell;
         c->selected = true;
     }
     if (!active || !IsMouseButtonDown(MOUSE_BUTTON_LEFT)) c->selecting = false;

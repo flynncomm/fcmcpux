@@ -229,6 +229,7 @@ smoke-wide: $(BUILD)/terminal
 	$< --smoke-wide
 smoke-grid: $(BUILD)/test-grid
 	$<
+	$< --1x
 $(BUILD)/test-grid.o: tests/grid.c $(RAYLIB)/raylib.h | $(BUILD)
 	$(COMPILE) -Iexamples -c $< -o $@
 $(BUILD)/test-grid: $(BUILD)/test-grid.o $(BUILD)/dashboard.o $(GRID) $(TERM_LIB) $(VT_LIB) $(LIB) $(RAY)

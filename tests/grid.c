@@ -1,4 +1,4 @@
-/* Composition and geometry regression checks for macOS at 2x. No PTY. */
+/* Composition at 2x and pixel-to-cell mapping at 1x and 2x. No PTY. */
 #include "dashboard.h"
 #include <rlgl.h>
 #include <assert.h>
@@ -194,8 +194,8 @@ static Image frame(Grid *g, FcmSurface *s, FcmRect r, FcmSpan selected)
     rlDrawRenderBatchActive();
     Image pixels = LoadImageFromScreen();
     EndDrawing();
-    assert(IsImageValid(pixels) && pixels.width == GetScreenWidth()*SCALE &&
-           pixels.height == GetScreenHeight()*SCALE &&
+    assert(IsImageValid(pixels) && pixels.width == GetRenderWidth() &&
+           pixels.height == GetRenderHeight() &&
            pixels.format == PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
     return pixels;
 }
@@ -300,7 +300,7 @@ static void towers(Grid *g)
     grid_city(g,lots,0,7);
 }
 
-static void check(Type *t, Grid *g, int cols, int rows)
+static void check(Type *t, Grid *g, int cols, int rows, int scale)
 {
     FcmSurface *s = fcm_surface_create_layer(cols, rows, CELL_W, CELL_H);
     FcmTerminal *term = fcm_terminal_create(cols, rows, discard, NULL);
@@ -312,10 +312,39 @@ static void check(Type *t, Grid *g, int cols, int rows)
     grid_update(g, (GridInfo){.cols=cols, .rows=rows, .painted=count});
     const FcmSpan none = {0};
     Image pitch = frame(g, s, r, none);
-    for (int x = 0; x < cols*CELL_W; ++x)
-        assert(GetImageColor(pitch, r.x*SCALE+x, r.y*SCALE+3).r == x/CELL_W);
-    assert(rgb(GetImageColor(pitch, r.x*SCALE+cols*CELL_W, r.y*SCALE+3), ground));
+    int width = cols*CELL_W*scale/SCALE;
+    for (int x = 0; x < width; ++x) {
+        int stripe = (2*x+1)/(scale*CELL_W);
+        for (int y = 0; y < r.height*scale; ++y) {
+            Vector2 point = {r.x+(x+.5f)/scale, r.y+(y+.5f)/scale};
+            assert(GetImageColor(pitch, r.x*scale+x, r.y*scale+y).r == stripe);
+            assert(grid_cell(v,r,point) == (2*y+1)/(scale*CELL_H)*cols+stripe);
+        }
+    }
+    for (int i = 0; i < cols; ++i)
+        assert(grid_cell(v,r,(Vector2){r.x+i*(float)CELL_W/SCALE,r.y}) == i);
+    assert(grid_cell(v,r,(Vector2){r.x-.25f,r.y}) == -1);
+    assert(grid_cell(v,r,(Vector2){r.x,r.y-.25f}) == -1);
+    assert(grid_cell(v,r,(Vector2){r.x+cols*(float)CELL_W/SCALE,r.y}) == -1);
+    assert(grid_cell(v,r,(Vector2){r.x,r.y+r.height}) == -1);
+    assert(grid_cell(v,r,(Vector2){NAN,r.y}) == -1);
+    assert(rgb(GetImageColor(pitch, r.x*scale+width, r.y*scale+3), ground));
+    /* A one-cell highlight must tint precisely the same columns as the
+     * corresponding painted stripe at a half-point boundary. */
+    Image selection = frame(g, s, r, (FcmSpan){1,2});
+    for (int x = 0; x < width; ++x) {
+        int px = r.x*scale+x, py = r.y*scale+3;
+        Color a = GetImageColor(pitch,px,py), b = GetImageColor(selection,px,py);
+        assert((a.g != b.g) == (a.r == 1));
+    }
+    UnloadImage(selection);
     UnloadImage(pitch);
+    printf("PASS: %dx %dx%d pixel centers, selection edges and padding\n",scale,cols,rows);
+    if (scale == 1) {
+        fcm_surface_destroy(s);
+        fcm_terminal_destroy(term);
+        return;
+    }
     fcm_surface_invalidate(s);
     Image sky = frame(g, NULL, r, none);
     double ratio = contrast(sky, r, cols*CELL_W);
@@ -437,24 +466,29 @@ static void cache(Type *t)
     puts("PASS: zero warm uploads for 系電 and 2376-glyph sets across eviction");
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    int scale = argc == 2 && !strcmp(argv[1],"--1x") ? 1 : SCALE;
+    if (argc != 1 && scale != 1) return 2;
     layout();
     SetTraceLogLevel(LOG_WARNING);
-    SetConfigFlags(FLAG_WINDOW_HIGHDPI);
+    if (scale == SCALE) SetConfigFlags(FLAG_WINDOW_HIGHDPI);
     InitWindow(1280,800,"FCMCPUx / grid composition / no shell");
     assert(IsWindowReady());
+    assert(GetRenderWidth() == GetScreenWidth()*scale && GetRenderHeight() == GetScreenHeight()*scale);
     Type *t = type_create();
     Grid *g = grid_create(t);
     assert(t && g);
-    branding(g);
-    frames(t,g);
-    towers(g);
-    check(t,g,78,16);
-    check(t,g,99,20);
-    check(t,g,145,33);
-    check(t,g,145,14); /* shorter than the natural panorama height */
-    cache(t);
+    if (scale == SCALE) {
+        branding(g);
+        frames(t,g);
+        towers(g);
+    }
+    check(t,g,78,16,scale);
+    check(t,g,99,20,scale);
+    check(t,g,145,33,scale);
+    check(t,g,145,14,scale); /* shorter than the natural panorama height */
+    if (scale == SCALE) cache(t);
     grid_destroy(g);
     type_destroy(t);
     CloseWindow();

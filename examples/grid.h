@@ -31,6 +31,8 @@ void grid_update(Grid *g, GridInfo status);
 /* The directory owns names. Lots are in file order, starting at first. */
 void grid_city(Grid *g, const GridLot *lots, int first, int total);
 int grid_pick(const Grid *g, FcmRect area, int cols, Vector2 point);
+/* Logical points can fall on a half-point cell edge. Outside returns -1. */
+int grid_cell(const FcmTermView *v, FcmRect area, Vector2 point);
 bool grid_exposed(const FcmTermView *v, FcmSpan selected, FcmRect area, Vector2 point);
 float grid_height(GridLot lot);
 int grid_address(int index, int count);

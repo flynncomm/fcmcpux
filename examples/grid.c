@@ -403,13 +403,21 @@ static float roofline(float x, int design)
     }
 }
 
+int grid_cell(const FcmTermView *v, FcmRect area, Vector2 point)
+{
+    /* A 17-pixel cell is 8.5 points. Keep the fraction until after scaling,
+     * and exclude the half-point of padding on odd-width grids. */
+    float dx=(point.x-area.x)*SCALE, dy=(point.y-area.y)*SCALE;
+    if (!(dx>=0 && dy>=0 && dx<v->columns*CELL_W && dy<v->rows*CELL_H)) return -1;
+    return (int)dy/CELL_H*v->columns+(int)dx/CELL_W;
+}
+
 bool grid_exposed(const FcmTermView *v, FcmSpan selected, FcmRect area, Vector2 point)
 {
     if (!v) return true;
-    float dx=(point.x-area.x)*SCALE, dy=(point.y-area.y)*SCALE;
-    if (v->alternate || dx<0 || dy<0 || dx>=v->columns*CELL_W || dy>=v->rows*CELL_H)
-        return false;
-    size_t i=(size_t)((int)dy/CELL_H*v->columns+(int)dx/CELL_W);
+    int index=grid_cell(v,area,point);
+    if (v->alternate || index<0) return false;
+    size_t i=(size_t)index;
     const FcmCell *c=&v->cells[i];
     return (i<selected.first || i>=selected.end) && (c->style&FCM_DEFAULT_BG) &&
            c->cursor!=FCM_CURSOR_BLOCK;
@@ -1096,9 +1104,13 @@ void grid_present(Grid *g, FcmSurface *surface, FcmRect area, FcmSpan selected)
             float x=r.x+r.width*.5f;
             DrawTriangle((Vector2){x-10,r.y-16},(Vector2){x,r.y-5},(Vector2){x+10,r.y-16},copper);
         }
-        /* Block the city under the selection without changing cached glyphs. */
-        highlight(area, g->status.cols, selected, ground);
     }
+    /* At 1x a screen pixel center lands exactly on the boundary between
+     * two texels. A half-texel shift samples the right texel consistently,
+     * including on the half-point edges shared with grid_cell(). */
+    if (GetRenderWidth() == GetScreenWidth()) rlTranslatef(-.5f,0,0);
+    /* Block the city under the selection without changing cached glyphs. */
+    if (g->horizon && !g->sky_dirty) highlight(area, g->status.cols, selected, ground);
     fcm_surface_draw(surface, area.x*SCALE, area.y*SCALE);
     EndBlendMode();
     highlight(area, g->status.cols, selected, alpha(cyan,72));
