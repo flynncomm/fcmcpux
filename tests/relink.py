@@ -1,0 +1,98 @@
+"""Compare macOS sanitizer builds and repeat the final link without compiling.
+
+Use only on the private build matrix produced by tests/build.py. Do not
+replace any output or run a terminal. Retain every distinct link command.
+"""
+from collections import Counter
+from hashlib import sha256
+import os
+from pathlib import Path
+import struct
+import subprocess as sp
+import sys
+
+
+def digest(p):
+    return sha256(p.read_bytes()).hexdigest()
+
+
+def regions(data):
+    # arm64 little-endian Mach-O. Map file-backed bytes only.
+    assert struct.unpack_from("<I", data)[0] == 0xfeedfacf
+    n, size = struct.unpack_from("<II", data, 16)
+    result = [(0, 32 + size, "header")]
+    pos = 32
+    for _ in range(n):
+        cmd, step = struct.unpack_from("<II", data, pos)
+        if cmd == 0x19:
+            count, = struct.unpack_from("<I", data, pos + 64)
+            for i in range(count):
+                sect, seg, _, length, off = struct.unpack_from("<16s16sQQI", data, pos + 72 + 80*i)
+                if off:
+                    label = ",".join(s.rstrip(b"\0").decode() for s in (seg, sect))
+                    result.append((off, off + length, label))
+        elif cmd == 0x1d:
+            off, length = struct.unpack_from("<II", data, pos + 8)
+            result.append((off, off + length, "signature"))
+        pos += step
+    assert pos == 32 + size
+    return result
+
+
+def compare(a, b):
+    x, y = a.read_bytes(), b.read_bytes()
+    print("compare", a, b, len(x), len(y))
+    if x == y:
+        return
+    spans = regions(x)
+    counts = Counter()
+    for i, (u, v) in enumerate(zip(x, y)):
+        if u == v:
+            continue
+        label = next((name for start, end, name in spans if start <= i < end), "linkedit/padding")
+        if counts[label] == 0:
+            print(label, "first", hex(i), x[i:i+32].hex(), y[i:i+32].hex())
+        counts[label] += 1
+    print("differing bytes", counts, "length delta", len(y)-len(x))
+
+
+def main():
+    assert __debug__ and len(sys.argv) == 2
+    os.chdir(sys.argv[1])
+    for command in (["cc", "--version"], ["xcrun", "ld", "-v"], ["xcodebuild", "-version"]):
+        sp.run(command, check=True)
+    a, b = Path("sanitized"), Path("fresh-sanitized")
+    out = Path("relinks")
+    out.mkdir()
+    inputs = (a/"terminal.inputs").read_text().splitlines()
+    assert inputs == (b/"terminal.inputs").read_text().splitlines()
+    files = [Path(p).name for p in inputs if p.endswith((".a", ".o"))]
+    assert len(files) == 12
+    for name in files:
+        print("input", name, digest(a/name), digest(b/name), digest(Path("build")/name))
+    print("originals", digest(a/"terminal"), digest(b/"terminal"))
+    compare(a/"terminal", b/"terminal")
+    assert all(digest(a/f) == digest(b/f) == digest(Path("build")/f) for f in files)
+    flags = ["cc", "-O1", "-fno-omit-frame-pointer", "-fsanitize=address,undefined",
+             "-fno-sanitize-recover=all"]
+    frameworks = "OpenGL Cocoa IOKit CoreAudio CoreVideo QuartzCore CoreText CoreGraphics CoreFoundation"
+    libs = [x for framework in frameworks.split() for x in ("-framework", framework)]
+    for label, extra in (("default", []), ("stable", ["-Wl,-reproducible"])):
+        variants = {}
+        for i in range(12):
+            dest = out/f"{label}-{i}"/"terminal"
+            dest.parent.mkdir()
+            command = flags + extra + ["build/"+f for f in files] + libs + ["-o", str(dest)]
+            print("link", *command, flush=True)
+            sp.run(command, check=True)
+            sp.run(["codesign", "--verify", dest], check=True)
+            key = digest(dest)
+            if key not in variants:
+                compare(b/"terminal", dest)
+            variants.setdefault(key, []).append(i)
+        print("variants", label, variants)
+    assert digest(a/"terminal") == digest(b/"terminal")
+
+
+if __name__ == "__main__":
+    main()
