@@ -109,32 +109,29 @@ static void panels(FcmUi *ui)
             (grid.width-16)*SCALE/CELL_W,(grid.height-66)*SCALE/CELL_H);
     }
 }
-static void hosted_clipboard(Console *c, GLFWwindow *w)
+static void hosted_clipboard(void)
 {
-    /* This is a disposable GitHub-hosted Mac. Only read back our own text.
-     * The ordinary desktop tests continue to use the private clipboard. */
-    assert(!length && c->session.master==-1 && c->session.pid==getpid());
-    c->copy=SetClipboardText;
-    c->clipboard=GetClipboardText;
-    c->anchor=0;
-    c->end=2;
-    c->selected=true;
-    input_blur(c);
-    on_key(w,GLFW_KEY_C,0,GLFW_PRESS,GLFW_MOD_CONTROL|GLFW_MOD_SHIFT);
-    on_key(w,GLFW_KEY_C,0,GLFW_RELEASE,0);
-    assert(!c->warning && !strcmp(c->notice,"COPIED"));
+    /* The hosted Mac has no accelerated OpenGL pixel format. The pinned
+     * GLFW pasteboard APIs need glfwInit but ignore the window parameter. */
+    assert(glfwInit());
+    Console c={.session.master=-1,.copy=SetClipboardText,.clipboard=GetClipboardText,
+               .selected=true,.anchor=0,.end=2};
+    c.term=fcm_terminal_create(80,24,buffer,NULL);
+    const char start[]="\033[?2004h\033[H中e\u0301";
+    assert(c.term && fcm_terminal_feed(c.term,start,sizeof(start)-1));
+    console_action(&c,"COPY");
+    assert(!c.warning && !strcmp(c.notice,"COPIED"));
     const char *text=GetClipboardText();
     assert(text && !strcmp(text,"中e\u0301"));
-    on_key(w,GLFW_KEY_V,0,GLFW_PRESS,GLFW_MOD_CONTROL|GLFW_MOD_SHIFT);
-    on_key(w,GLFW_KEY_V,0,GLFW_RELEASE,0);
-    assert(!c->warning && !strcmp(c->notice,"PASTED"));
+    console_action(&c,"PASTE");
+    assert(!c.warning && !strcmp(c.notice,"PASTED"));
     assert(length==18 && !memcmp(data,"\033[200~中e\u0301\033[201~",18));
     length=0;
     SetClipboardText("reject\nmultiline");
-    console_action(c,"PASTE");
-    assert(!length && c->warning && !strcmp(c->notice,"PASTE REJECTED"));
-    c->copy=copy;
-    c->clipboard=clipboard;
+    console_action(&c,"PASTE");
+    assert(!length && c.warning && !strcmp(c.notice,"PASTE REJECTED"));
+    fcm_terminal_destroy(c.term);
+    glfwTerminate();
     puts("PASS: hosted system clipboard, UTF-8 copy, bracketed paste and multiline rejection");
 }
 int main(int argc, char **argv)
@@ -143,6 +140,8 @@ int main(int argc, char **argv)
     if (argc==2) {
         const char *host=getenv("RUNNER_ENVIRONMENT"), *ci=getenv("GITHUB_ACTIONS");
         if (!host || strcmp(host,"github-hosted") || !ci || strcmp(ci,"true")) return 2;
+        hosted_clipboard();
+        return 0;
     }
     SetTraceLogLevel(LOG_WARNING);
     SetConfigFlags(FLAG_WINDOW_HIGHDPI);
@@ -229,7 +228,6 @@ int main(int argc, char **argv)
     length=0;
     c.session.pending=0;
     c.copy=copy; c.clipboard=clipboard; c.action=console_action;
-    if (argc==2) hosted_clipboard(&c,w);
     const FcmTermView *view=fcm_terminal_view(c.term,true);
     assert(!selection(&c,view,rect,false).end);
     c.selected=true; c.anchor=0; c.end=0;
