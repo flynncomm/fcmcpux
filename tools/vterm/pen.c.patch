@@ -1,0 +1,54 @@
+--- a/src/pen.c
++++ b/src/pen.c
+@@ -170,6 +170,7 @@
+ INTERNAL void vterm_state_resetpen(VTermState *state)
+ {
+   state->pen.bold = 0;      setpenattr_bool(state, VTERM_ATTR_BOLD, 0);
++  state->pen.dim = 0;       setpenattr_bool(state, VTERM_ATTR_DIM, 0);
+   state->pen.underline = 0; setpenattr_int (state, VTERM_ATTR_UNDERLINE, 0);
+   state->pen.italic = 0;    setpenattr_bool(state, VTERM_ATTR_ITALIC, 0);
+   state->pen.blink = 0;     setpenattr_bool(state, VTERM_ATTR_BLINK, 0);
+@@ -193,6 +194,7 @@
+     state->pen = state->saved.pen;
+ 
+     setpenattr_bool(state, VTERM_ATTR_BOLD,      state->pen.bold);
++    setpenattr_bool(state, VTERM_ATTR_DIM,       state->pen.dim);
+     setpenattr_int (state, VTERM_ATTR_UNDERLINE, state->pen.underline);
+     setpenattr_bool(state, VTERM_ATTR_ITALIC,    state->pen.italic);
+     setpenattr_bool(state, VTERM_ATTR_BLINK,     state->pen.blink);
+@@ -359,7 +361,14 @@
+       setpenattr_int(state, VTERM_ATTR_UNDERLINE, state->pen.underline);
+       break;
+ 
+-    case 22: // Bold off
++    case 2: // Faint
++      state->pen.dim = 1;
++      setpenattr_bool(state, VTERM_ATTR_DIM, 1);
++      break;
++
++    case 22: // Normal intensity
++      state->pen.dim = 0;
++      setpenattr_bool(state, VTERM_ATTR_DIM, 0);
+       state->pen.bold = 0;
+       setpenattr_bool(state, VTERM_ATTR_BOLD, 0);
+       break;
+@@ -508,6 +517,9 @@
+   if(state->pen.bold)
+     args[argi++] = 1;
+ 
++  if(state->pen.dim)
++    args[argi++] = 2;
++
+   if(state->pen.italic)
+     args[argi++] = 3;
+ 
+@@ -551,6 +563,9 @@
+ int vterm_state_get_penattr(const VTermState *state, VTermAttr attr, VTermValue *val)
+ {
+   switch(attr) {
++  case VTERM_ATTR_DIM:
++    val->boolean = state->pen.dim;
++    return 1;
+   case VTERM_ATTR_BOLD:
+     val->boolean = state->pen.bold;
+     return 1;

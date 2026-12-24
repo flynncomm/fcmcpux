@@ -2,7 +2,6 @@
 #include <stdbool.h>
 #include <stdlib.h>
 
-#define CLAY_IMPLEMENTATION
 #include <clay.h>
 
 struct FcmUi {
@@ -45,35 +44,42 @@ void fcm_destroy(FcmUi *ui)
 static void panel(FcmPanel id, Clay_SizingAxis width)
 {
     CLAY(CLAY_IDI("panel", id), {
-        .layout.sizing = {width, CLAY_SIZING_GROW()}
+        .layout.sizing = {width, CLAY_SIZING_GROW(0)}
     }) {}
 }
 
 static void arrange(int width, int height)
 {
-    int gap = (width < height ? width : height) / 100;
+    uint16_t gap = (uint16_t)((width < height ? width : height) / 100);
+    /* Once the instruments and keys reach their working size, give additional
+     * space to the shell. Keep the original ratios on smaller displays. */
+    int available_w = width - 4 * gap, available_h = height - 3 * gap;
+    Clay_SizingAxis shell = CLAY_SIZING_PERCENT(0.65f);
+    Clay_SizingAxis upper = CLAY_SIZING_PERCENT(0.603f);
+    if (available_w * 0.175f > 280) shell = CLAY_SIZING_FIXED(available_w - 560);
+    if (available_h * 0.397f > 333) upper = CLAY_SIZING_FIXED(available_h - 333);
     Clay_SetLayoutDimensions((Clay_Dimensions){width, height});
     Clay_BeginLayout();
     CLAY(CLAY_ID("console"), {
         .layout = {
-            .sizing = {CLAY_SIZING_GROW(), CLAY_SIZING_GROW()},
+            .sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)},
             .padding = CLAY_PADDING_ALL(gap), .childGap = gap,
             .layoutDirection = CLAY_TOP_TO_BOTTOM
         }
     }) {
         CLAY(CLAY_ID("upper"), {
-            .layout = {.sizing = {CLAY_SIZING_GROW(), CLAY_SIZING_PERCENT(0.603f)},
+            .layout = {.sizing = {CLAY_SIZING_GROW(0), upper},
                        .childGap = gap}
         }) {
-            panel(FCM_SYSTEM, CLAY_SIZING_GROW());
-            panel(FCM_TERMINAL, CLAY_SIZING_PERCENT(0.65f));
-            panel(FCM_NETWORK, CLAY_SIZING_GROW());
+            panel(FCM_SYSTEM, CLAY_SIZING_GROW(0));
+            panel(FCM_TERMINAL, shell);
+            panel(FCM_NETWORK, CLAY_SIZING_GROW(0));
         }
         CLAY(CLAY_ID("lower"), {
-            .layout = {.sizing = {CLAY_SIZING_GROW(), CLAY_SIZING_GROW()},
+            .layout = {.sizing = {CLAY_SIZING_GROW(0), CLAY_SIZING_GROW(0)},
                        .childGap = gap}
         }) {
-            panel(FCM_FILES, CLAY_SIZING_GROW());
+            panel(FCM_FILES, CLAY_SIZING_GROW(0));
             panel(FCM_KEYBOARD, CLAY_SIZING_PERCENT(0.555f));
         }
     }

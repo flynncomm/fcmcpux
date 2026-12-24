@@ -1,31 +1,25 @@
 /* Native input and redraw preview. Text stays in this process. No PTY. */
-#include "fcmcpux.h"
-#include "fcmcpux_raylib.h"
-#include <raylib.h>
+#include "dashboard.h"
 #include <rlgl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
-enum { HEADER = 54, CW = 12, CH = 20, CURSOR = 256, HISTORY = 120 };
+enum { CURSOR = 256 };
 enum { PATTERN = 1000, SCROLL, CLEAR };
-static const Color bg = {5, 8, 13, 255}, panel = {9, 19, 25, 255};
-static const Color line = {41, 69, 77, 255}, dim = {112, 157, 165, 255};
-static const Color ink = {185, 225, 226, 255}, cyan = {91, 222, 223, 255};
-static const Color amber = {255, 187, 99, 255};
 
 typedef struct {
     FcmSurface *surface;
     uint32_t *ids;
-    int cols, rows, cursor, last_paint;
+    int cols, rows, cursor;
 } Pad;
 
 static int resize_pad(Pad *p, FcmRect area)
 {
-    int cols = (area.width - 24) / CW, rows = (area.height - 50) / CH;
+    int cols, rows;
+    grid_dimensions(area, &cols, &rows);
     if (cols == p->cols && rows == p->rows) return 1;
-    FcmSurface *next = fcm_surface_create(cols, rows, CW, CH);
+    FcmSurface *next = fcm_surface_create_layer(cols, rows, CELL_W, CELL_H);
     if (!next) return 0;
     uint32_t *ids = calloc((size_t)cols * rows, sizeof(*ids));
     if (!ids) {
@@ -51,6 +45,7 @@ static int resize_pad(Pad *p, FcmRect area)
 
 static void input(Pad *p, int key)
 {
+    if (!p->ids || p->cols < 1 || p->rows < 1) return;
     int n = p->cols * p->rows;
     if (key == CLEAR || key == PATTERN) {
         memset(p->ids, 0, n * sizeof(*p->ids));
@@ -77,67 +72,46 @@ static void input(Pad *p, int key)
 
 static void paint(void *user, FcmRect r, const uint32_t *ids, int length)
 {
-    (void)user;
-    Font font = GetFontDefault();
-    DrawRectangle(r.x, r.y, r.width, r.height, bg);
-    for (int i = 0; i < length; ++i) {
-        int x = r.x + i * CW;
-        int ch = ids[i] & 255;
-        if (ids[i] & CURSOR) DrawRectangle(x, r.y + 1, CW - 1, CH - 2, amber);
-        if (ch <= ' ') continue;
-        Rectangle src = font.recs[GetGlyphIndex(font, ch)];
-        int w = (int)(src.width * 2);
-        if (w > CW - 1) w = CW - 1;
-        Rectangle dst = {x + (CW - w) / 2, r.y + 1, w, CH - 2};
-        DrawTexturePro(font.texture, src, dst, (Vector2){0}, 0, ids[i] & CURSOR ? bg : ink);
+    /* Use the same glyph atlas as the console, without a VT engine. */
+    FcmCell cells[64];
+    FcmTermView view = {.cells = cells};
+    Painter painter = {user, &view};
+    while (length) {
+        int n = length < 64 ? length : 64;
+        for (int i = 0; i < n; ++i)
+            cells[i] = (FcmCell){.chars = {ids[i] & 255}, .width = 1,
+                .cursor = ids[i] & CURSOR ? FCM_CURSOR_BLOCK : FCM_CURSOR_OFF,
+                .fg = 0xaacfd1, .bg = 0x05080d, .style = FCM_DEFAULT_BG};
+        view.ids = ids;
+        r.width = n * CELL_W;
+        paint_cells(&painter, r, ids, n);
+        r.x += r.width;
+        ids += n;
+        length -= n;
     }
-}
-
-static FcmRect region(const FcmLayout *layout, FcmPanel id)
-{
-    FcmRect r = layout->panels[id];
-    r.y += HEADER;
-    return r;
-}
-
-static void frame(FcmRect r, const char *title)
-{
-    DrawRectangle(r.x, r.y, r.width, r.height, panel);
-    DrawRectangleLines(r.x, r.y, r.width, r.height, line);
-    DrawRectangle(r.x, r.y, 22, 2, cyan);
-    DrawText(title, r.x + 12, r.y + 10, 14, ink);
-    DrawRectangle(r.x + 1, r.y + 32, r.width - 2, 1, line);
-}
-
-static void heading(void)
-{
-    for (int i = 0; i < 3; ++i)
-        DrawRectangle(16, 18 + i * 8, 26 - i * 6, 5, cyan);
-    DrawText("FCMCPUx", 55, 14, 30, ink);
-    DrawText("FLYNNCOMM   /   INPUT LAB", 240, 22, 16, dim);
-    const char *status = "LOCAL ONLY    /    NO SHELL";
-    DrawText(status, GetScreenWidth() - MeasureText(status, 14) - 18, 23, 14, amber);
-    DrawRectangle(0, HEADER - 1, GetScreenWidth(), 1, line);
 }
 
 /* Build the clickable keys once per frame. Painting and picking use the
  * same rectangles, including the gaps between neighboring keys. */
 typedef struct { Rectangle rect; const char *label; int key; } Button;
 
-static int controls(const FcmLayout *l, Button *buttons)
+static int controls(const FcmLayout *l, Button *buttons, size_t capacity)
 {
-    static const char *actions[] = {"F1    Test pattern", "F2    Scroll one row", "F3    Clear"};
+    static const char *actions[] = {"Test pattern", "Scroll one row", "Clear buffer"};
     static const char *rows[] = {"1234567890", "QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"};
-    static const char *special[] = {"Backspace", "Space", "Enter"};
+    static const char *special[] = {"BACKSPACE", "SPACE", "ENTER"};
     static const int codes[] = {'\b', ' ', '\n'};
+    size_t required = sizeof(actions)/sizeof(*actions) + sizeof(special)/sizeof(*special);
+    for (size_t i = 0; i < sizeof(rows)/sizeof(*rows); ++i) required += strlen(rows[i]);
+    if (required > capacity) return 0;
     int n = 0;
-    FcmRect r = region(l, FCM_FILES);
+    FcmRect r = l->panels[FCM_FILES];
     int h = (r.height - 52) / 3;
     for (int i = 0; i < 3; ++i) {
         Rectangle b = {r.x + 10, r.y + 43 + h * i, r.width - 20, h - 5};
         buttons[n++] = (Button){b, actions[i], PATTERN + i};
     }
-    r = region(l, FCM_KEYBOARD);
+    r = l->panels[FCM_KEYBOARD];
     h = (r.height - 48) / 5;
     int w = (r.width - 16) / 10;
     for (int y = 0; y < 4; ++y) {
@@ -171,65 +145,49 @@ static bool check_controls(const FcmLayout *layout, const Button *buttons, int c
         Vector2 center = {r.x + r.width / 2, r.y + r.height / 2};
         FcmPanel id = buttons[i].key >= PATTERN ? FCM_FILES : FCM_KEYBOARD;
         if (button_at(buttons, count, center) != buttons[i].key ||
-            fcm_panel_at(layout, r.x, r.y - HEADER) != id ||
-            fcm_panel_at(layout, r.x + r.width - 1, r.y + r.height - 1 - HEADER) != id)
+            fcm_panel_at(layout, (int)r.x, (int)r.y) != id ||
+            fcm_panel_at(layout, (int)(r.x + r.width - 1), (int)(r.y + r.height - 1)) != id)
             return false;
     }
     return true;
 }
 
-static void draw_buttons(const Button *buttons, int count, int hover)
+static void draw_buttons(Type *t, const Button *buttons, int count, int hover)
 {
+    /* Submit all the glass before switching to the label textures. */
+    for (int i = 0; i < count; ++i) {
+        Rectangle r = buttons[i].rect;
+        int key = buttons[i].key;
+        FcmRect face = {(int)r.x,(int)r.y,(int)r.width,(int)r.height};
+        Color accent = key == '\n' || key == CLEAR ? amber : cyan;
+        if (key >= PATTERN) grid_action(face, key == hover, accent);
+        else grid_key(face, false, key == hover, accent);
+    }
     for (int i = 0; i < count; ++i) {
         Button b = buttons[i];
-        char ch[] = {(char)b.key, 0};
-        const char *label = b.label ? b.label : ch;
-        int size = b.label ? 15 : 18;
-        bool over = b.key == hover;
-        DrawRectangleRec(b.rect, over ? cyan : (Color){15, 34, 42, 255});
-        DrawRectangleLinesEx(b.rect, 1, over ? cyan : line);
-        DrawText(label, b.rect.x + (b.rect.width - MeasureText(label, size)) / 2,
-                 b.rect.y + (b.rect.height - size) / 2, size, over ? bg : ink);
+        int x = (int)b.rect.x, y = (int)b.rect.y, w = (int)b.rect.width, h = (int)b.rect.height;
+        Color accent = b.key == '\n' || b.key == CLEAR ? amber : cyan;
+        if (b.key >= PATTERN) {
+            int cy = y + h/2, end = x + w - 36;
+            label(t, TextFormat("F%d",b.key-PATTERN+1), x+23, cy-9, 18, accent);
+            shaped_label(t, b.label, x+72, cy-10, w-160, 20, ink, false);
+            if (b.key == PATTERN) {
+                for (int k = 0; k < 15; ++k)
+                    DrawRectangle(end-13+6*(k%5),cy-7+6*(k/5),3,3, k%2 ? wire : cyan);
+            } else if (b.key == SCROLL) {
+                grid_arrow(end,cy,0,-1,8,cyan);
+            } else {
+                DrawLineEx((Vector2){end-7,cy-7},(Vector2){end+7,cy+7},1.5f,amber);
+                DrawLineEx((Vector2){end-7,cy+7},(Vector2){end+7,cy-7},1.5f,amber);
+            }
+        } else {
+            char ch[] = {(char)b.key, 0};
+            const char *text = b.label ? b.label : ch;
+            int size = b.label ? 15 : 21;
+            label(t, text, x+(w-label_width(t,text,size))/2, y+(h-size)/2,
+                  size, b.label ? accent : ink);
+        }
     }
-}
-
-static void instruments(const FcmLayout *l, const Pad *p)
-{
-    FcmRect r = region(l, FCM_SYSTEM);
-    frame(r, "SYSTEM");
-    time_t now = time(NULL);
-    char clock[16];
-    strftime(clock, sizeof(clock), "%H:%M:%S", localtime(&now));
-    int x = r.x + 12, y = r.y + 52, big = r.width >= 190 ? 28 : 20;
-    DrawText("LOCAL TIME", x, y, 12, dim);
-    DrawText(clock, x, y + 23, big, cyan);
-    DrawText("GRID", x, y + 88, 12, dim);
-    DrawText(TextFormat("%d x %d", p->cols, p->rows), x, y + 111, big, ink);
-    DrawText("LAST REPAINT", x, y + 176, 12, dim);
-    DrawText(TextFormat("%d", p->last_paint), x, y + 199, big, ink);
-    DrawText("cells", x, y + 235, 13, dim);
-
-    static float values[HISTORY];
-    static int next;
-    float ms = GetFrameTime() * 1000;
-    values[next] = ms;
-    next = (next + 1) % HISTORY;
-    r = region(l, FCM_NETWORK);
-    frame(r, "FRAME TIME");
-    x = r.x + 12;
-    DrawText("LAST FRAME", x, y, 12, dim);
-    DrawText(TextFormat("%.1f ms", ms), x, y + 23, big, cyan);
-    int w = r.width - 24, top = y + 112, bottom = r.y + r.height - 36;
-    DrawText("33.3 ms", x, top - 19, 12, dim);
-    for (int i = 0; i <= 4; ++i)
-        DrawRectangle(x, top + i * (bottom - top) / 4, w, 1, line);
-    for (int i = 0; i < HISTORY; ++i) {
-        float t = values[(next + i) % HISTORY];
-        int h = (int)((t > 33.333f ? 1.0f : t * 0.03f) * (bottom - top));
-        DrawRectangle(x + i * w / HISTORY, bottom - h, 1 + w / (HISTORY * 2), h,
-                      t > 33.333f ? amber : cyan);
-    }
-    DrawText("120 FRAMES", x, bottom + 11, 12, dim);
 }
 
 int main(int argc, char **argv)
@@ -242,23 +200,34 @@ int main(int argc, char **argv)
     SetWindowMinSize(920, 620);
     SetTargetFPS(60);
     FcmUi *ui = fcm_create();
+    Type *type = type_create();
+    Grid *display = grid_create(type);
+    Directory *dir = directory_open();
+    if (!ui) fputs("Input Lab: cannot initialize Clay layout\n", stderr);
     Pad pad = {0};
     int result = 1;
-    for (int step = 0; ui; ++step) {
+    int capture_frames = 0;
+    for (int step = 0; ui && display && dir; ++step) {
         if (WindowShouldClose()) {
             if (!smoke) result = 0;
             break;
         }
-        const FcmLayout *layout = fcm_layout(ui, GetScreenWidth(), GetScreenHeight() - HEADER);
-        if (!layout) break;
-        FcmRect grid = region(layout, FCM_TERMINAL);
-        if (!resize_pad(&pad, grid)) break;
+        const FcmLayout *layout = fcm_layout(ui, GetScreenWidth(), GetScreenHeight());
+        if (!layout) { fputs("Input Lab: invalid window dimensions\n", stderr); break; }
+        FcmRect grid = layout->panels[FCM_TERMINAL];
+        bool deferred = !resize_pad(&pad, grid);
+        if (deferred && (!pad.surface || smoke)) {
+            fputs("Input Lab: cannot allocate cell grid or surface\n", stderr);
+            break;
+        }
         if (step == 0) {
-            const char *intro = "FCMCPUx  /  ASCII INPUT\n\nType here or click a key below.\n\n";
+            const char *intro = "FLYNNCOMM  /  Master Control Program User Experience\n\n"
+                                "Type here or click a key below. Text stays in this window.\n\n> ";
             while (*intro) input(&pad, *intro++);
         }
         Button buttons[42];
-        int count = controls(layout, buttons);
+        int count = controls(layout, buttons, sizeof(buttons)/sizeof(*buttons));
+        if (!count) { fputs("Input Lab control capacity exceeded\n", stderr); break; }
         Vector2 point = smoke ? (Vector2){0} : GetMousePosition();
         int hover = button_at(buttons, count, point);
         if (!smoke) {
@@ -284,20 +253,27 @@ int main(int argc, char **argv)
 
         int cells = pad.cols * pad.rows;
         pad.ids[pad.cursor] |= CURSOR;
-        int changed = fcm_surface_update(pad.surface, pad.ids, cells, paint, NULL);
+        int changed = fcm_surface_update(pad.surface, pad.ids, cells, paint, type);
         pad.ids[pad.cursor] &= ~CURSOR;
-        if (changed < 0) break;
-        if (changed) pad.last_paint = changed;
+        if (changed < 0) { fputs("Input Lab: surface update failed\n", stderr); break; }
+        FcmRect dest=grid_area(grid,pad.cols,pad.rows);
+        directory_update(dir,display,(FcmRect){0},dest,pad.cols,0,!smoke);
+        grid_update(display, (GridInfo){.cols = pad.cols, .rows = pad.rows,
+                                       .lab = true, .painted = changed,
+                                       .notice = deferred ? "RESIZE DEFERRED" : NULL,
+                                       .warning = deferred});
         BeginDrawing();
-        ClearBackground(bg);
-        heading();
-        instruments(layout, &pad);
-        frame(grid, "INPUT BUFFER");
-        frame(region(layout, FCM_FILES), "REDRAW TESTS");
-        frame(region(layout, FCM_KEYBOARD), "KEYBOARD");
-        fcm_surface_draw(pad.surface, grid.x + 12, grid.y + 40);
-        draw_buttons(buttons, count, hover);
-        if (smoke && step == 1 && argc == 3) {
+        ClearBackground(ground);
+        grid_panels(display, layout, !smoke);
+        grid_heading(type, layout->panels[FCM_FILES], "REDRAW TESTS", "F1  /  F2  /  F3");
+        grid_heading(type, layout->panels[FCM_KEYBOARD], "KEYBOARD", "ASCII");
+        if (deferred) BeginScissorMode(grid.x+1, grid.y+35, grid.width-2, grid.height-59);
+        grid_present(display, pad.surface, dest, (FcmSpan){0});
+        if (deferred) EndScissorMode();
+        draw_buttons(type, buttons, count, hover);
+        /* When saving a sample, let the real meters collect their history. */
+        bool capture = smoke && step == 1 && argc == 3;
+        if (capture && ++capture_frames == 120) {
             rlDrawRenderBatchActive();
             Image image = LoadImageFromScreen();
             bool saved = IsImageValid(image) && ExportImage(image, argv[2]);
@@ -306,6 +282,11 @@ int main(int argc, char **argv)
         }
         EndDrawing();
         if (smoke) {
+            if (capture && capture_frames < 120) {
+                if (changed) break;
+                --step;
+                continue;
+            }
             printf("step=%d grid=%dx%d painted=%d\n", step, pad.cols, pad.rows, changed);
             if ((step == 0 || step == 7) && changed != cells) break;
             if (step == 1 && changed != 0) break;
@@ -329,6 +310,9 @@ int main(int argc, char **argv)
     if (result) fprintf(stderr, "Preview could not complete the requested frame.\n");
     fcm_surface_destroy(pad.surface);
     free(pad.ids);
+    directory_close(dir);
+    grid_destroy(display);
+    type_destroy(type);
     fcm_destroy(ui);
     CloseWindow();
     return result;

@@ -22,7 +22,9 @@ typedef struct {
     FcmRect panels[FCM_PANEL_COUNT];
 } FcmLayout;
 
-/* Call on the UI thread. The library supplies the Clay implementation.
+/* Call on the UI thread. Clay is a separate archive member: a host supplying
+ * the same pinned implementation links its object before libfcmcpux.a.
+ * Do not force-load both implementations or mix Clay configurations.
  * The returned layout belongs to ui until its next resize or destruction.
  * Dimensions are logical pixels, from 320 x 200 through 32768 x 32768.
  * A NULL result leaves the last valid layout intact. */

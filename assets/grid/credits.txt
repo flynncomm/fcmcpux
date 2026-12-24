@@ -1,0 +1,8 @@
+Made with Natural Earth. The land mask derives from the public-domain
+Natural Earth 1:110m land polygons, v5.1.2, by Tom Patterson, Nathaniel
+Vaughn Kelso and contributors. https://www.naturalearthdata.com/
+See tools/land.py for the exact source revision and conversion.
+
+FCMCPUx's native globe is a new rendering of the world-view instrument
+from Gabriel "Squared" Saillard's eDEX-UI, which uses Robert Scanlon's
+globe and hexasphere work. This renderer uses its own geometry and shaders.

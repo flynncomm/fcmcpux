@@ -1,0 +1,33 @@
+name: Native checks
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      desktop:
+        description: Run serial window checks on the dedicated 2x Mac
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: make -j4 check strict desktop-tests
+      - run: python3 -B tests/build.py "$RUNNER_TEMP/FCMCPUx build"
+  desktop:
+    if: github.event_name == 'workflow_dispatch' && inputs.desktop && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, macOS, ARM64, fcmcpux-display]
+    concurrency: fcmcpux-display
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: make -j4 check-desktop
+      - run: make -j4 BUILD=build/san CFLAGS="-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all" check-desktop

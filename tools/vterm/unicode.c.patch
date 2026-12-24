@@ -1,0 +1,19 @@
+--- a/src/unicode.c
++++ b/src/unicode.c
+@@ -295,15 +295,9 @@
+ // ################################
+ // ### The rest added by Paul Evans
+ 
+-static const struct interval fullwidth[] = {
+-#include "fullwidth.inc"
+-};
+-
+ INTERNAL int vterm_unicode_width(uint32_t codepoint)
+ {
+-  if(bisearch(codepoint, fullwidth, sizeof(fullwidth) / sizeof(fullwidth[0]) - 1))
+-    return 2;
+-
++  /* Use the legacy width ranges for the reference's Unicode 6 profile. */
+   return mk_wcwidth(codepoint);
+ }
+ 

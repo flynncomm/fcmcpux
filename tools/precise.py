@@ -1,0 +1,52 @@
+"""Supplement GNU Make 3.81's second-resolution timestamps on macOS.
+
+Only existing build products matter. Normal Make rules handle missing
+files, new checkouts and edits crossing a second boundary. All project
+paths in the compiler depfiles are relative to the working directory.
+"""
+from pathlib import Path
+import shlex
+import sys
+
+build, clay, raylib, engine, *products = map(Path, sys.argv[1:])
+stale = set()
+
+
+def check(target, inputs):
+    if not target.is_file():
+        return
+    stamp = target.stat().st_mtime_ns
+    for path in inputs:
+        if path in stale or not path.is_file() or path.stat().st_mtime_ns > stamp:
+            stale.add(target)
+            break
+
+
+for path in (build / "vterm").glob("*"):
+    if path.suffix in (".c", ".h"):
+        parent = "include" if path.name == "vterm.h" else "src"
+        patch = Path("tools/vterm") / (path.name + ".patch")
+        check(path, [engine / parent / path.name] + ([patch] if patch.exists() else []))
+for path in Path("assets").glob("*/*"):
+    check(build / path.relative_to("assets"), [path])
+for name, source in (("libvterm.LICENSE", engine / "LICENSE"),
+                     ("clay.LICENSE", clay / "LICENSE.md"),
+                     ("raylib.LICENSE", raylib.parent / "LICENSE"),
+                     ("NOTICE.md", Path("NOTICE.md"))):
+    check(build / name, [source])
+for obj in products:  # Objects, then archives, then programs (dependency order).
+    link = obj.suffix != ".o"
+    dep = Path(str(obj) + ".inputs") if link else obj.with_suffix(".d")
+    if not dep.is_file():
+        if obj.is_file():
+            stale.add(obj)
+        continue
+    if link:
+        check(obj, map(Path, dep.read_text().splitlines()))
+        continue
+    first = dep.read_text().replace("\\\n", " ").partition("\n")[0]
+    files = [Path(p) for p in shlex.split(first.partition(":")[2])]
+    if obj.name in ("layout.o", "clay.o"):
+        files.append(clay / "clay.h")
+    check(obj, files)
+print(*sorted(stale))

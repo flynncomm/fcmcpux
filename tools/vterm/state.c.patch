@@ -1,0 +1,205 @@
+--- a/src/state.c
++++ b/src/state.c
+@@ -269,6 +269,37 @@
+     state->lineinfo[row] = info;
+ }
+ 
++/* Printing and REP advance by one complete glyph, including at a pending
++ * wrap. Keep the lead position so a following combining mark can find it. */
++static void print_glyph(VTermState *state, const uint32_t chars[], int width)
++{
++  if(state->at_phantom || state->pos.col + width > THISROWWIDTH(state)) {
++    linefeed(state);
++    state->pos.col = 0;
++    state->at_phantom = 0;
++    state->lineinfo[state->pos.row].continuation = 1;
++  }
++
++  if(state->mode.insert) {
++    VTermRect rect = {
++      .start_row = state->pos.row,
++      .end_row   = state->pos.row + 1,
++      .start_col = state->pos.col,
++      .end_col   = THISROWWIDTH(state),
++    };
++    scroll(state, rect, 0, -width);
++  }
++
++  putglyph(state, chars, width, state->pos);
++  state->combine_pos = state->pos;
++  if(state->pos.col + width >= THISROWWIDTH(state)) {
++    if(state->mode.autowrap)
++      state->at_phantom = 1;
++  }
++  else
++    state->pos.col += width;
++}
++
+ static int on_text(const char bytes[], size_t len, void *user)
+ {
+   VTermState *state = user;
+@@ -306,7 +337,9 @@
+    * glyph output */
+   if(vterm_unicode_is_combining(codepoints[i])) {
+     /* See if the cursor has moved since */
+-    if(state->pos.row == state->combine_pos.row && state->pos.col == state->combine_pos.col + state->combine_width) {
++    if(state->combine_width > 0 && state->pos.row == state->combine_pos.row &&
++       state->combine_pos.col + state->combine_width <= THISROWWIDTH(state) &&
++       state->pos.col == state->combine_pos.col + (state->at_phantom ? 0 : state->combine_width)) {
+ #ifdef DEBUG_GLYPH_COMBINE
+       int printpos;
+       printf("DEBUG: COMBINING SPLIT GLYPH of chars {");
+@@ -322,9 +355,11 @@
+ 
+       /* Add extra ones */
+       while(i < npoints && vterm_unicode_is_combining(codepoints[i])) {
+-        if(saved_i >= state->combine_chars_size)
+-          grow_combine_buffer(state);
+-        state->combine_chars[saved_i++] = codepoints[i++];
++        if(saved_i < VTERM_MAX_CHARS_PER_CELL)
++          state->combine_chars[saved_i++] = codepoints[i];
++        else
++          state->combine_chars[saved_i - 1] = 0xfffd;
++        i++;
+       }
+       if(saved_i >= state->combine_chars_size)
+         grow_combine_buffer(state);
+@@ -370,8 +405,10 @@
+       width += this_width;
+     }
+ 
+-    while(i < npoints && vterm_unicode_is_combining(codepoints[i]))
++    while(i < npoints && vterm_unicode_is_combining(codepoints[i])) {
++      chars[VTERM_MAX_CHARS_PER_CELL - 1] = 0xfffd;
+       i++;
++    }
+ 
+     chars[glyph_ends - glyph_starts] = 0;
+     i--;
+@@ -384,28 +421,9 @@
+     printf("}, onscreen width %d\n", width);
+ #endif
+ 
+-    if(state->at_phantom || state->pos.col + width > THISROWWIDTH(state)) {
+-      linefeed(state);
+-      state->pos.col = 0;
+-      state->at_phantom = 0;
+-      state->lineinfo[state->pos.row].continuation = 1;
+-    }
+-
+-    if(state->mode.insert) {
+-      /* TODO: This will be a little inefficient for large bodies of text, as
+-       * it'll have to 'ICH' effectively before every glyph. We should scan
+-       * ahead and ICH as many times as required
+-       */
+-      VTermRect rect = {
+-        .start_row = state->pos.row,
+-        .end_row   = state->pos.row + 1,
+-        .start_col = state->pos.col,
+-        .end_col   = THISROWWIDTH(state),
+-      };
+-      scroll(state, rect, 0, -1);
+-    }
+-
+-    putglyph(state, chars, width, state->pos);
++    if(width < 1)
++      continue;
++    print_glyph(state, chars, width);
+ 
+     if(i == npoints - 1) {
+       /* End of the buffer. Save the chars in case we have to combine with
+@@ -420,15 +438,6 @@
+         grow_combine_buffer(state);
+       state->combine_chars[save_i] = 0;
+       state->combine_width = width;
+-      state->combine_pos = state->pos;
+-    }
+-
+-    if(state->pos.col + width >= THISROWWIDTH(state)) {
+-      if(state->mode.autowrap)
+-        state->at_phantom = 1;
+-    }
+-    else {
+-      state->pos.col += width;
+     }
+   }
+ 
+@@ -1230,20 +1239,15 @@
+     break;
+ 
+   case 0x62: { // REP - ECMA-48 8.3.103
+-    const int row_width = THISROWWIDTH(state);
++    if(state->combine_width < 1 || !state->combine_chars[0])
++      break;
++    /* Bound work for a single control; the argument counts glyphs, not
++     * columns. With no preceding glyph the command is a no-op. */
+     count = CSI_ARG_COUNT(args[0]);
+-    col = state->pos.col + count;
+-    UBOUND(col, row_width);
+-    while (state->pos.col < col) {
+-      putglyph(state, state->combine_chars, state->combine_width, state->pos);
+-      state->pos.col += state->combine_width;
+-    }
+-    if (state->pos.col + state->combine_width >= row_width) {
+-      if (state->mode.autowrap) {
+-        state->at_phantom = 1;
+-        cancel_phantom = 0;
+-      }
+-    }
++    UBOUND(count, state->cols * state->rows);
++    for(int i = 0; i < count; ++i)
++      print_glyph(state, state->combine_chars, state->combine_width);
++    cancel_phantom = 0;
+     break;
+   }
+ 
+@@ -1829,7 +1833,7 @@
+   switch(tmp[0] | tmp[1]<<8 | tmp[2]<<16) {
+     case 'm': {
+       // Query SGR
+-      long args[20];
++      long args[32]; /* All SGR flags, dim and both RGB triples. */
+       int argc = vterm_state_getpen(state, args, sizeof(args)/sizeof(args[0]));
+       size_t cur = 0;
+ 
+@@ -1983,6 +1987,14 @@
+     UBOUND(state->scrollregion_bottom, state->rows);
+   if(state->scrollregion_right > -1)
+     UBOUND(state->scrollregion_right, state->cols);
++  if(state->scrollregion_top >= SCROLLREGION_BOTTOM(state) - 1) {
++    state->scrollregion_top = 0;
++    state->scrollregion_bottom = -1;
++  }
++  if(state->scrollregion_left >= SCROLLREGION_RIGHT(state) - 1) {
++    state->scrollregion_left = 0;
++    state->scrollregion_right = -1;
++  }
+ 
+   VTermStateFields fields = {
+     .pos       = state->pos,
+@@ -2024,9 +2036,14 @@
+ 
+   state->lineinfo = state->lineinfos[state->mode.alt_screen ? BUFIDX_ALTSCREEN : BUFIDX_PRIMARY];
+ 
+-  if(state->at_phantom && state->pos.col < cols-1) {
++  /* The old position is no longer valid; REP still needs the last glyph. */
++  state->combine_pos.row = -1;
++  if(state->saved.pos.row >= rows) state->saved.pos.row = rows - 1;
++  if(state->saved.pos.col >= cols) state->saved.pos.col = cols - 1;
++
++  if(state->at_phantom && state->pos.col + state->combine_width < cols) {
+     state->at_phantom = 0;
+-    state->pos.col++;
++    state->pos.col += state->combine_width;
+   }
+ 
+   if(state->pos.row < 0)
+@@ -2127,6 +2144,8 @@
+   settermprop_int (state, VTERM_PROP_CURSORSHAPE,   VTERM_PROP_CURSORSHAPE_BLOCK);
+ 
+   if(hard) {
++    state->combine_width = 0;
++    state->combine_chars[0] = 0;
+     state->pos.row = 0;
+     state->pos.col = 0;
+     state->at_phantom = 0;

@@ -1,0 +1,37 @@
+--- a/include/vterm.h
++++ b/include/vterm.h
+@@ -21,7 +21,7 @@
+ /* Any cell can contain at most one basic printing character and 5 combining
+  * characters. This number could be changed but will be ABI-incompatible if
+  * you do */
+-#define VTERM_MAX_CHARS_PER_CELL 6
++#define VTERM_MAX_CHARS_PER_CELL 8
+ 
+ typedef struct VTerm VTerm;
+ typedef struct VTermState VTermState;
+@@ -245,6 +245,7 @@
+   VTERM_ATTR_BACKGROUND, // color:  40-49 100-107
+   VTERM_ATTR_SMALL,      // bool:   73, 74, 75
+   VTERM_ATTR_BASELINE,   // number: 73, 74, 75
++  VTERM_ATTR_DIM,        // bool:   2, 22
+ 
+   VTERM_N_ATTRS
+ } VTermAttr;
+@@ -498,6 +499,7 @@
+ 
+ typedef struct {
+     unsigned int bold      : 1;
++    unsigned int dim       : 1;
+     unsigned int underline : 2;
+     unsigned int italic    : 1;
+     unsigned int blink     : 1;
+@@ -590,7 +592,8 @@
+   VTERM_ATTR_SMALL_MASK      = 1 << 10,
+   VTERM_ATTR_BASELINE_MASK   = 1 << 11,
+ 
+-  VTERM_ALL_ATTRS_MASK = (1 << 12) - 1
++  VTERM_ATTR_DIM_MASK        = 1 << 12,
++  VTERM_ALL_ATTRS_MASK = (1 << 13) - 1
+ } VTermAttrMask;
+ 
+ int vterm_screen_get_attrs_extent(const VTermScreen *screen, VTermRect *extent, VTermPos pos, VTermAttrMask attrs);

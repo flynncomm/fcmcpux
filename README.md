@@ -10,16 +10,49 @@ and a file browser and touch keyboard below.
 The goal is to keep typing responsive while output scrolls, charts update,
 and the FLYNNCOMM Globe turns, all at the original animation cadence.
 
-**Status: native prototype.** The library lays out five panels and caches a
-grid of cells on the GPU. The Input Lab preview accepts printable ASCII
-and shows the last repaint size and frame times. It opens no shell or PTY
-and never executes typed text. The console below is the longer-term goal.
+**Status: native prototype.** Two examples share the five-panel layout
+and GPU grid cache. Input Lab is a scratch pad. The optional macOS terminal
+runs one interactive Bash shell and displays its output in the Tron palette.
+
+![FCMCPUx Input Lab with cyan glass panels, the FLYNNCOMM logo, live instruments, skyline, globe and keyboard](assets/input-lab.png)
+
+The five panels share stepped cyan rails and angled highlights. A faint grid
+sits behind the instruments and files.
+Amber chevrons flag warnings such as **PASTE REJECTED**; cyan notices confirm
+actions such as **COPIED**. The frames, reflections and key faces are drawn
+from geometry at the current window size.
+
+On macOS both examples use **Share Tech** for instruments, headings and keys,
+**Share** for action labels and file names, and **Share Tech Mono** for the
+terminal grid. Core Text loads the bundled files directly. No system font
+installation is needed. The custom clock numerals keep their fixed spacing.
+
+The **GRID** skyline maps the current directory. Each tower represents one
+immediate subfolder. Its lot number links it to the file panel. Taller towers
+contain more items by default. Hover over a tower to see its name and count.
+Input Lab maps the launch directory; the live terminal follows Bash.
+
+The city stays anchored to the bottom of the text area. Output scrolls over
+it in both examples. The city stays in place through scrollback,
+cursor changes and alternate-screen programs. Only the default background is
+transparent. Explicit colors, inverse video, block cursors and selections
+cover the city wherever they appear. Click **GRID** in the center header
+to switch to a plain background or bring the skyline back.
+[See a full screen of synthetic terminal output.](assets/grid-output.png)
+
+The left panel shows the [FLYNNCOMM logo](assets/grid/flynn-logo.png),
+local time, per-CPU load, wired memory, process count and frame intervals. Both examples
+load the logo from disk at startup. The globe uses a local land mask and makes one turn every 45
+seconds. Its meridian readout follows the center of the view. No location
+lookup or network request is involved. **LINK RX** and **LINK TX** show
+the combined receive and send rates on active Ethernet-type interfaces,
+including Wi-Fi on macOS. The readings use local OS counters.
 
 ## Build and try Input Lab
 
-Tested on Apple silicon with macOS, Xcode Command Line Tools, Git and GNU
-Make. The first build fetches the Clay and raylib revisions pinned in the
-[Makefile](Makefile) into `.deps/`. Build products stay in `build/`.
+Tested on Apple silicon with macOS, Xcode Command Line Tools, Git, Python 3
+and GNU Make. The first build fetches the Clay and raylib revisions pinned
+in the [Makefile](Makefile) into `.deps/`. Build products stay in `build/`.
 
 ```sh
 make -j4
@@ -28,18 +61,188 @@ make run
 
 Type or click the on-screen keys. **F1** fills the grid with a test pattern,
 **F2** scrolls one row, **F3** clears the buffer, and **Esc** exits. Resizing
-can crop text. The preview is a scratch space with no persistent history.
+can crop text. Input Lab accepts printable ASCII, opens no shell or PTY,
+and never executes typed text.
+
+The terminal and model tests also fetch libvterm. Each dependency must
+match its pinned Git revision. A failed download stays in a separate
+`.attempt.*` directory; retry the command to start a fresh attempt. If a
+checkout has local edits, preserve it under another name outside `.deps/`
+before retrying. The build does not reset dependency checkouts.
+
+Changing build flags retires previous objects and binaries under
+`build/previous.*`. Use separate `BUILD` directories for concurrent
+configurations. Project paths can contain spaces; use a relative `BUILD`
+value without spaces. On Apple's GNU Make 3.81, Python checks for edits
+within the same second as the preceding compilation.
+
+## Run the live terminal on macOS
+
+```sh
+make -j4 build/terminal  # Build without starting a shell
+make terminal           # Start the console
+```
+
+**This runs real commands as your user.** The console draws a frame, waits
+for keyboard focus and checks that macOS reports at least part of the
+window visible. It then starts `/bin/bash --login -i` in one native PTY.
+Normal Bash startup files apply. The shell inherits the launch directory.
+Covering the window later keeps the session alive. Type `exit` or close
+the window to end it.
+
+- Use the physical keyboard or click the on-screen keys. Escape goes to
+  the program. On-screen Shift, Ctrl and Alt apply to the next key.
+- Scroll over the terminal or press Shift+Page Up / Page Down to browse
+  up to 1,500 lines. Typing returns to the prompt. Resize updates the same
+  PTY. Long lines may be cropped when the grid narrows.
+- The read-only file panel and skyline follow `cd`. Click a folder or
+  **Up** to explore independently, or right-click a tower to browse its
+  folder. No file action writes to the PTY. [How to read the city](#reading-the-grid-city).
+- The bottom strip shows the shell PID, grid dimensions, history position
+  and last nonzero repaint. The right panel plots bytes from Bash in cyan
+  and bytes sent to Bash in amber. Each direction has its own scale.
+- Drag across cells to select. **Ctrl+Shift+C** copies a selection; with
+  nothing selected it shows **NO SELECTION**. **Ctrl+C** still sends the
+  terminal interrupt. Typing, scrolling, new output and resizing clear the selection.
+- **Ctrl+Shift+V** sends a single line of UTF-8. Control characters, line
+  separators, malformed text and pastes above 65,524 bytes are rejected.
+  Bracketed paste follows the foreground program's mode. Check what you
+  paste: interactive programs can act on a single character. **INPUT FULL**
+  means an action or reply did not fit the 65,536-byte queue.
+- **Ctrl+Shift+P** hides on-screen key hints. It has no effect on terminal
+  echo, clipboard contents or saved output. **F11** toggles the window
+  size. Unimplemented app shortcuts show **UNAVAILABLE**.
+
+This version targets a 2× display and an EN-US keyboard. Automated tests
+exercise GLFW callbacks and on-screen presses with a private clipboard
+fixture. Physical keyboards, IMEs, the system clipboard, other display
+scales and theme-by-theme rendering still need validation. Terminal mouse
+reporting, ligatures, full Unicode shaping and theme switching remain open.
+
+## Reading the GRID city
+
+![The examples tower selected above its matching folder and measured item count](assets/grid-city.png)
+
+Hover over either a folder or a building to highlight the pair. The header
+and file footer show the measurement. Long names scroll in the footer.
+The header shows the current range when there are more than 32 folders.
+Scroll the file panel or point at a folder to switch pages. Each page has
+32 numbered lots, running left to right across the central avenue. New
+pages start in file order. On a refresh, folders that remain on the same
+page keep their positions even if their neighbors change. Tower widths
+adapt to empty lots. The browser remembers 16 pages in memory. Crossing
+a page boundary, evicting a page or restarting can change the assignment.
+Files, symbolic links and **Up** have no towers. A folder with no visible
+subfolders leaves the horizon clear.
+
+| Control | What it measures |
+| --- | --- |
+| **ITEMS** | Number of immediate entries in each folder, including hidden children. Uses macOS directory metadata. Unavailable counts are marked in amber. |
+| **TREE BYTES** | Sum of logical lengths of regular files under each folder, including hidden descendants. Each hard-linked name counts separately. Symbolic links are skipped. |
+| **REFRESH** | Rescan the displayed directory in the current mode. Use this after changing a file deeper in a tree. |
+| **STOP** | Cancel a pending scan and keep the previous listing. An in-progress filesystem call can still finish in the background. |
+| **FOLLOW BASH** | Return the browser to the last verified Bash directory. This only changes the browser. |
+
+Each unit uses a fixed scale. Empty folders get a small base. The first
+half of the rise covers 0–16 items or 0–1 MiB. The second half reaches
+the largest 32-bit count or 64-bit byte total. Both halves use the logarithm
+of one plus the measurement. This keeps the same value at the same height
+as its neighbors change. Use the exact number for small differences.
+A folder's name determines its facade. **PARTIAL** marks a byte count
+when access fails, a device boundary
+or the 48-level depth limit stops traversal, or the sum would overflow.
+Byte totals describe the names encountered during the walk. They can
+change while files are being written and differ from allocated disk space.
+
+**Ctrl+Shift+H** toggles hidden entries and returns to **ITEMS**.
+**Ctrl+Shift+L** switches between icons and a list. Folder navigation
+returns to **ITEMS**. The terminal checks Bash's working directory, listing
+changes and displayed item counts in the background every 500 ms. Manual
+browsing lasts until the next observed shell directory change. An amber
+**BROWSING** strip shows Bash's path separately when the browser is
+elsewhere. If the shell path is unavailable, the strip says so and hides
+**FOLLOW BASH**. Right-click browsing only works within a tower's outline
+through transparent cells on the main screen. Left-drag selects text.
+
+**TREE BYTES** is a snapshot. A change to the listed directory marks it
+**STALE**. Changes deeper inside a tree can go undetected. Recursive
+measurement always needs an explicit request. While a scan runs or if it
+fails, the previous successful listing stays visible.
+
+## Checks
 
 | Command | Check |
 | --- | --- |
+| `make -j4 check strict desktop-tests` | Run headless tests and strict Apple Clang checks; build the window tests without launching them. |
+| `make -j4 check-desktop` | Run the headless and window suites in sequence on a 2× Mac. Keep each window focused. The fault tests deliberately log initialization errors. |
+| `make smoke-input` | Check 201 reference key cases, 32 foreground colors, clipboard fixtures, directory navigation, measurement, refresh and labels. No shell. |
+| `make smoke-live` | Follow Bash into `assets` and back on one PTY, verify alternate resize, Copy and interrupt, then test setup failure in a new window after cleanup. |
 | `make test` | Layout, hit testing, and changed cells in both default and portable builds. No window required. |
 | `make smoke` | Opens two short-lived windows in sequence to compare partial and full redraws, exercise controls, and resize the preview. |
+| `make smoke-grid` | On macOS at 2×, checks the logo, cut corners, warnings, file scrolling, 17-pixel cells, tower picking and heights, fixed skyline, contrast, solid backgrounds, selections and cached versus full redraws. Opens a window without a shell. |
+| `make test-terminal` | Checks UTF-8 and VT parsing, key encoding, color, cursor, alternate screen, scrolling and resize. No window or PTY. |
+| `make smoke-terminal` | Opens two windows in sequence on macOS. Each runs one interactive Bash with startup files and history disabled. Tests PTY ownership, resize, 12,000 numbered colored lines, typed edits, pixels, exit and close. Keep the test window focused. |
+| `make smoke-wide` | Repeats the isolated Bash resize and output check at 1,856 × 1,130 logical pixels, with a 145 × 33 shell. Requires room for the window and focus. |
 | `make benchmark` | Times cell comparisons on a 145 × 33 grid. Excludes drawing, shell I/O, and display latency. |
+
+For the sanitizer suite on the same desktop:
+
+```sh
+make -j4 BUILD=build/san CFLAGS="-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all" check-desktop
+```
+
+After fetching the three dependencies, `python3 -B tests/build.py
+"build/Configuration checks"` runs the file-only fetch and build matrix
+in a new directory. It keeps all controls; use a fresh name on each run.
+The [CI workflow](.github/workflows/check.yml) reserves window tests for
+a manually selected, dedicated Mac.
+
+### Preserving local research
+
+The private research directory lives under `.git/research`. A Git clone,
+push or bundle of the project alone omits that directory. Keep the original
+checkout. Do not publish the trial profiles, local paths or captures.
+
+On the research Mac, `python3 -B tools/research.py` prints the entry count,
+logical bytes and free space. After closing all experiments, use
+`--copy /Volumes/NAME/NEW-DIRECTORY` with a new private directory on a
+separate external physical disk. Use `--verify` with the same path for a
+fresh comparison. The tool checks SHA-256 on read-back, file lengths,
+permissions and empty directories. It refuses same-volume copies, links,
+disk images and ambiguous physical storage. A successful local rebuild
+provides no protection against loss of the SSD.
+
+## Embedding
 
 The static library is `build/libfcmcpux.a`. [fcmcpux.h](include/fcmcpux.h)
 provides layout, picking, and changed spans. [fcmcpux_raylib.h](include/fcmcpux_raylib.h)
 adds the render texture and a callback for painting a span. See the
 [preview](examples/preview.c) for the lifecycle of both.
+`fcm_surface_create` expects an opaque fill in every changed span.
+`fcm_surface_create_layer` clears changed spans to transparent, accepts
+ordinary straight-alpha drawing commands and stores premultiplied pixels.
+Both skip unchanged rows.
+
+Use one UI thread. Clay lives in its own archive member. A host supplying
+the same pinned Clay configuration links its implementation object before
+`libfcmcpux.a`; avoid force-loading both. [Consumer checks](tests/consumer.c)
+cover bundled and host-supplied Clay, with no graphics runtime.
+
+The optional [terminal API](include/fcmcpux_terminal.h) is in
+`build/libfcmcpux_terminal.a`. Link it with `build/libvterm.a`. Its write
+callback carries encoded input and terminal replies. The [console](examples/console.c)
+owns the [PTY](examples/session.c) and draws the current view.
+The model owns no process, descriptor or graphics context. Copy callback
+bytes immediately and do not re-enter the model from the callback. A view
+is borrowed until the next model call. On a failed operation, destroy the
+model if `fcm_terminal_failed()` is true. Failed models emit no more bytes.
+Replacing a view can fail recoverably. The example reserves the right to
+wait for its child; it is unsuitable for a host with another child reaper.
+
+The model accepts 2–2,048 columns and 2–1,024 rows. The example also clamps
+each backing dimension to 16,384 pixels before allocating. A smaller driver
+limit or resource exhaustion can defer resizing. The previous surface stays
+visible if the old model is usable.
 
 ## The first console
 
@@ -65,32 +268,299 @@ representing its appearance. The renderer finds the first and last change
 in each row and repaints just that span. If every cell matches, it reuses
 the texture without switching framebuffers.
 
-We still need to choose a terminal engine to interpret escape sequences,
-maintain scrollback, and encode input for the shell. Wide characters,
-ligatures, and selections also need a full text renderer.
+The prototype uses a provisional [libvterm 0.3.3](https://www.leonerd.org.uk/code/libvterm/)
+to parse escape sequences, maintain the screen and encode input. FCMCPUx
+keeps the scrollback ring and changes the ID at each grid position when its
+glyph, style, colors or cursor change. The renderer caches glyph masks in
+a gray-alpha texture so one mask can serve multiple text colors. The
+2,560 terminal slots use chained lookup and FIFO replacement. Adjacent
+new masks share a texture upload. `FCM_DEFAULT_BG` in `FcmCell.style`
+distinguishes the default from an explicit `#05080d`, even on erased cells.
+The painter fills each run of matching solid backgrounds once and leaves
+the rest transparent. The skyline and selection are composed separately,
+so toggling **GRID** or extending a selection requires no glyph repaint.
+
+[Local patches](tools/vterm/) apply only to build copies. Use the matching
+engine archive: the private cell and pen layouts differ from upstream.
+The model uses legacy width ranges for the tested xterm.js Unicode 6
+profile. Core Text shapes each cell independently, including fallback and
+combining marks. The renderer uses canonical composition (NFC) for
+multi-code-point glyphs and file labels. Terminal data, copied text and
+filesystem names keep their original encoding. Cells hold eight code points; excess combining marks
+replace the last slot with U+FFFD. Width changes crop active rows without
+paragraph reflow. History retains its stored width until restored, and
+an incomplete wide glyph is blanked at the edge. Erase Saved Lines frees
+the history rows; it provides no secure-erasure guarantee. The repeat
+character command (REP) is limited to one screen's cell count per command.
+
+The Tron profile resolves inverse video first, then maps bold displayed
+ANSI foregrounds 0–7 to 8–15. Faint text uses
+128/255 opacity. Blink is retained as metadata; the cursor animates.
+Bold and italic are synthesized. Underlines may be single, double or curly.
+
+The [directory browser](examples/dashboard.c) uses at most four reusable
+workers per process: two scanners, one metadata observer and one Bash path
+observer. Each queue holds one waiting request. New navigation supersedes
+pending scans. If both scanners block, the newest request waits for a free
+scanner. The window can still close and the independent observer can still
+report a new shell path. The [instrument panel](examples/grid.c) rebuilds the
+cached [skyline](assets/grid/horizon.fs) only when its visible towers
+change. The shader softens bright reflections to keep the default text
+legible. Application colors and faint text can have lower contrast.
+The panel redraws the [globe](assets/grid/globe.fs) on 50 ms boundaries.
+It samples macOS CPU tick counters every 500 ms and memory statistics
+every 1.5 seconds. It reads 64-bit link counters every second and counts
+processes every two seconds. A missing sample, counter reset or change to
+the active interface list leaves the rate unavailable until the next valid
+interval. Input Lab charts cell updates in place of PTY traffic. Per-process
+rankings and individual network interface details remain open.
+
+The live console sets a deadline for each frame on a 60 Hz clock. Between
+frames, GLFW dispatches events until that deadline. If drawing overruns,
+the clock starts again from the current time. After a completed 1–8 byte
+write, the console checks the PTY for a reply with `poll` and a 1 ms
+timeout. When several input chunks share a write, the first read can
+arrive before the last reply. If the PTY runs dry after that read, the
+console can use the remainder of the millisecond for one `pselect` call.
+It skips that second wait when the terminal has a reply to send. The OS
+can resume the process after the timeout. Idle frames, larger writes and
+interrupted or partial writes skip both waits. Input Lab keeps raylib's
+frame limiter.
 
 On AArch64 with **Arm NEON**, the row comparison skips matching blocks of
 16 cells. A portable C implementation handles other targets. Each optimized
 routine must match the portable implementation and demonstrate a repeatable
 speed improvement on real hardware.
 
-## How we'll measure speed
+## GRID rendering measurements
+
+On an Apple M4 at 2×, the default foreground had a measured minimum of **5.344750:1**
+contrast against the skyline across four tested grids, from 78 × 16 to
+145 × 33, including a short 145 × 14 grid. With the tower locator active,
+the lowest ratio in the 1-, 2-, 7- and 32-folder fixtures was **5.208814:1**.
+Cached updates matched full redraws in 100,389,828 pixel comparisons.
+Across six scenes, 6,360,297 background samples stayed fixed while the
+text changed. A separate grid of `M` glyphs had zero changes in 144,540
+solid foreground pixels. These checks cover the default foreground;
+programs can choose lower-contrast colors.
+
+### Directory measurements and drawing
+
+In a 300-frame window test with seven folders, `directory_update` took
+a median **1.084 µs** on 290 ordinary frames and **6.500 µs** on nine
+frames that scheduled a metadata check. The first update included a skyline
+rebuild and took **3.119 ms**. The globe updated 101 times with no missed
+50 ms intervals. All 120 retained chart samples matched the inputs. The
+median frame time including the pacing wait was 16.666 ms; the longest
+was 65.952 ms. This test used synthetic output and no shell.
+
+Worker times below cover enumeration, measurement and sorting, excluding
+thread creation, handoff and drawing. Each cell is the median of 25 scans
+on local storage. The large fixture contained 1,024 regular files with
+2,197,504 logical bytes.
+
+| Directory | ITEMS | TREE BYTES |
+| --- | ---: | ---: |
+| Project with 7 visible folders | 21.625 µs | 1,762.208 µs |
+| Fixture with 4,096 folders | 5,168.667 µs | 54,584.167 µs |
+
+The cache drew 240 changed panoramas and skipped all 240,000 unchanged
+calls. With **GRID** off, 100 changes required one redraw when re-enabled.
+Median time per cache hit was 13.125 ns for seven towers and 34.209 ns
+for 32, timed in groups of 1,000. A changed panorama took 687.854 µs and
+657.521 µs respectively through GPU completion.
+
+### Revised city versus the first directory skyline
+
+Twelve alternating pairs of offscreen runs compared the two city designs
+on a 99 × 20 terminal. Each run warmed up for 20 frames per case and
+measured 100. Across 7,200 measured frames the two versions repainted
+the same number of cells on each corresponding frame.
+
+| Screen | Submission, µs | Process CPU, µs | Through `glFinish`, µs | Faster completion |
+| --- | ---: | ---: | ---: | ---: |
+| Prompt | 14.688 → 15.562 | 15.000 → 16.000 | 664.073 → 662.343 | 6/12 |
+| Full, unchanged | 13.990 → 14.500 | 14.500 → 15.000 | 638.438 → 653.250 | 8/12 |
+| Scrolling | 124.510 → 128.677 | 131.500 → 134.000 | 828.395 → 854.302 | 3/12 |
+
+These are medians of run medians. The last column compares each pair
+directly. **Scrolling regressed:** the median within-pair change through
+`glFinish` was +6.646 µs. Both panoramas were cached. The test includes
+terminal updates and composition, and excludes directory scans, parsing,
+PTY traffic, instruments, frame pacing and display presentation.
+
+### Earlier directory comparison
+
+We alternated the fixed procedural skyline and the directory skyline in
+12 pairs of 99 × 20 offscreen runs. Times are medians of run medians in
+microseconds, with 20 warmup and 100 measured frames per case. Submission
+includes the text cache update and drawing commands. Completion includes
+`glFinish`. Both panoramas were already cached.
+
+| Screen | Submission, procedural → directory | Completion, procedural → directory |
+| --- | ---: | ---: |
+| Prompt | 14.573 → 14.563 | 693.792 → 614.770 |
+| Full, unchanged | 12.781 → 11.552 | 641.427 → 607.344 |
+| Scrolling | 114.760 → 114.333 | 811.782 → 813.500 |
+
+Scrolling completion improved in six pairs and regressed in six.
+These results show no consistent scrolling speedup. The comparisons
+exclude directory work, parsing, PTY traffic, instruments, frame pacing
+and display presentation.
+
+### Earlier fixed-background comparison
+
+An earlier 12-pair run measured the change from hiding the procedural
+skyline during output to keeping it fixed. It used the same grid size
+and sampling procedure.
+
+| Screen | Submission, previous → fixed | Completion, previous → fixed |
+| --- | ---: | ---: |
+| Prompt | 72.313 → 18.354 | 824.573 → 753.510 |
+| Full, unchanged | 16.927 → 18.156 | 581.854 → 721.604 |
+| Scrolling | 163.781 → 145.969 | 926.917 → 954.697 |
+
+The previous renderer hid the city on full and scrolling screens. Keeping
+it visible increased completion time in 9 of 12 pairs for each of those
+cases. These measurements exclude parsing, PTY traffic, instruments, frame
+pacing and display presentation.
+
+## Application measurements
 
 **No guessing. No estimating. Measure, always.**
 
-We'll alternate runs of FCMCPUx and [eDEX-UI at `3f3586f`][reference] on
-the same machine with the same display settings, Tron theme, and live
-dashboard. In each 12-second run, the shell will print 12,000 colored lines
-in a visible 145 × 33 terminal while the test sends 60 timed keystrokes.
+### Native controls
 
-For each keystroke, we'll time how long it takes the renderer to submit
-the shell's reply for drawing. We'll report the median and 95th percentile
-alongside frame intervals and total application CPU time. Measuring when the
-pixels appear on the display is a separate test.
+Three separate experiments used four alternating pairs each on the M4.
+Each run sent 60 timed characters during 12 seconds of colored output,
+using a visible Bash and the native console's input and drawing paths.
+Times below are medians of the run medians, or of the run 95th percentiles
+where marked. The first draw is the submission that includes the numbered
+reply. Composition includes drawing the terminal layer onto the window.
 
-A speedup counts only if we preserve terminal output, appearance, input
-behavior, and update cadence. We'll retain the source, build settings,
-workloads, and results for every experiment, including failed attempts.
+| Change | Measurement | Before | After | Improved pairs |
+| --- | --- | ---: | ---: | ---: |
+| Short-write poll | Callback to first draw | 17.340 ms | 0.369 ms | 4/4 |
+| Short-write poll | Callback to first draw, p95 | 34.458 ms | 17.293 ms | 4/4 |
+| Short-write poll | Scheduled key to composition | 35.341 ms | 16.891 ms | 4/4 |
+| Frame deadlines | Frames in 12 s | 705 | 720 | 4/4 |
+| Frame deadlines | Scheduled key to first draw | 12.699 ms | 11.569 ms | 4/4 |
+| Frame deadlines | Scheduled key to first draw, p95 | 32.392 ms | 28.917 ms | 4/4 |
+| Frame deadlines | Scheduled key to composition | 20.001 ms | 17.949 ms | 3/4 |
+| Frame deadlines | Frame interval, p95 | 17.254 ms | 17.483 ms | 2/4 |
+| Second read for joined input | Callback to first draw, p95 | 16.619 ms | 1.397 ms | 4/4 |
+| Second read for joined input | Scheduled key to first draw | 12.504 ms | 8.817 ms | 4/4 |
+| Second read for joined input | Scheduled key to first draw, p95 | 29.915 ms | 16.138 ms | 4/4 |
+| Second read for joined input | Scheduled key to composition | 20.148 ms | 15.598 ms | 3/4 |
+| Second read for joined input | Frame interval, p95 | 17.754 ms | 17.771 ms | 1/4 |
+
+The three experiments used different revisions. Their changes cannot be
+added together. In the deadline trials, 54 of 84 characters sent alongside
+a batch request took over 10 ms from callback to first draw. None of 156
+characters sent alone did. In the third experiment, 60 of 87 concurrent
+requests exceeded 10 ms with a single poll. With the second read, zero
+of 81 did. The second wait found more data 47 times. This is a fixed-rate
+workload. A separate correctness test checks every line in batches of 1,000.
+
+The second read has a cost when the first read already contains the whole
+reply. Four alternating socket pairs covered 960 exchanges. For two queued
+chunks with the reply already available, median pump time rose from
+0.001146 to 1.257406 ms. The median paired increase was **1.256052 ms**.
+With a silent foreground Bash, the final pump took medians of 0.002813,
+1.143792, 1.143604 and 0.008459 ms for 0, 1, 8 and 9 bytes respectively
+(30 samples each).
+
+### Matched application workload
+
+We alternated which application launched first in six pairs. Each launch
+ran one visible Bash with the same fixed script, 240 numbered batches of
+50 lines, one warmup reply and 60 measured replies. The test used a
+1,920 × 1,173 logical viewport at 2× and Share Tech Mono at size 15.
+Both terminals measured 145 × 33 cells, or 2,465 × 1,386 device pixels.
+The [optimized eDEX-UI renderer][reference] ran in Electron with its
+live dashboard. The native harness used the production terminal, PTY,
+window timing and dashboard code. It injected test characters directly
+into the character callback at frame starts. Electron received trusted
+Chromium DevTools key events and used a renderer timer for batch requests.
+Neither test measures physical keyboard or display latency.
+
+#### Final six pairs: joined input and window visibility checks
+
+Both applications checked focus and macOS window visibility before
+starting Bash. The native harness also checked its window every frame;
+Electron checked at every accounting sample. All 720 timed replies and
+2,880 batches completed. The table reports medians across launches and
+how often the native value was lower.
+
+| Measurement | Electron | Native | Native lower |
+| --- | ---: | ---: | ---: |
+| CPU, percent of one core | 35.177 | 13.046 | 6/6 |
+| Physical footprint, MiB | 664.655 | 403.775 | 6/6 |
+| Scheduled key to callback | 1.500 ms | 8.350 ms | 0/6 |
+| Callback to reply parsed | 0.400 ms | 0.146 ms | 6/6 |
+| Callback to reply draw | 10.325 ms | 0.202 ms | 6/6 |
+| Callback to reply draw, p95 | 27.400 ms | 1.246 ms | 6/6 |
+| Scheduled key to reply draw | 11.875 ms | 9.046 ms | 6/6 |
+| Scheduled key to reply draw, p95 | 28.650 ms | 16.023 ms | 6/6 |
+| Batch request to parsed marker | 0.800 ms | 0.658 ms | 6/6 |
+| Frame interval, p95 | 18.200 ms | 18.117 ms | 5/6 |
+
+The native harness waited longer before delivering each scheduled key.
+Its draw measurement ends when it submits the terminal texture update.
+Drawing that layer onto the window took the native median from 9.046 to
+13.174 ms after schedule, with p95 at 20.432 ms. The Electron measurement
+ends at the xterm WebGL glyph draw. There is no equivalent Electron
+composition timestamp in these trials.
+
+The machine was busy. One-minute load averages at launch ranged from
+19.48 to 55.31 on the ten-core M4. The host CPU counters recorded zero
+idle ticks during all six Electron intervals. Only Electron recorded
+those host counters. Each application logged 720–721 frames per run
+with no gap over 25 ms, 240–241 globe ticks and 24 CPU, 8 memory,
+12 network and 6 process samples.
+
+Four earlier attempts stopped when macOS reported the Electron window
+occluded. Two stopped before opening a PTY. We retained the interrupted
+trials and their unmatched launches separately. None enter either table.
+
+#### Earlier six pairs: first read and frame deadlines
+
+This series predates the second read and the additional native visibility
+check. It also completed 720 timed replies and 2,880 batches. Host CPU
+usage during the Electron intervals ranged from 24.23% to 34.48%.
+The different host conditions prevent isolating the effect of a change
+by comparing these two tables. See [Native controls](#native-controls)
+for the paired experiments on individual changes.
+
+| Measurement | Electron | Native | Native lower |
+| --- | ---: | ---: | ---: |
+| CPU, percent of one core | 51.692 | 29.586 | 6/6 |
+| Physical footprint, MiB | 664.952 | 403.868 | 6/6 |
+| Scheduled key to callback | 1.750 ms | 8.255 ms | 0/6 |
+| Callback to reply parsed | 0.700 ms | 0.254 ms | 6/6 |
+| Callback to reply draw | 11.575 ms | 0.523 ms | 6/6 |
+| Callback to reply draw, p95 | 24.950 ms | 16.983 ms | 6/6 |
+| Scheduled key to reply draw | 13.725 ms | 12.227 ms | 5/6 |
+| Scheduled key to reply draw, p95 | 26.100 ms | 29.612 ms | 2/6 |
+| Batch request to parsed marker | 1.150 ms | 0.976 ms | 6/6 |
+| Frame interval, p95 | 18.550 ms | 17.645 ms | 6/6 |
+
+The native median to terminal-layer composition was 8.187 ms from callback
+and 19.514 ms from schedule.
+The two applications each recorded 720–721 frame starts or animation
+callbacks, 240–241 globe ticks and no frame intervals over 25 ms per run.
+Each completed 24 CPU, 8 memory, 12 network and 6 process samples.
+
+#### Scope of both comparisons
+
+CPU is the change in process-tree CPU time divided by wall time between
+clean samples. It includes reaped children and excludes the measurement
+helpers. Physical footprint sums the tracked processes at each sample.
+Each run recorded 49 samples. The dashboards do different work: Electron
+also queries battery, chassis, system, temperature and interface details.
+Input delivery, animation callbacks and the measurement code differ.
+These results describe the workload above. General application speed
+and feature parity remain open.
 
 ## Origins and licensing
 
@@ -100,6 +570,22 @@ The FLYNNCOMM Globe builds on Robert Scanlon's [globe and hexasphere work][globe
 eDEX-UI is licensed under [GPLv3][gpl]. FCMCPUx has no declared license yet.
 Any reused code, fonts, artwork, or audio must retain the applicable
 licenses and credits.
+
+The three supplied regular faces retain their SIL Open Font Licenses:
+[Share](assets/fonts/Share-OFL.txt), [Share Tech](assets/fonts/ShareTech-OFL.txt)
+and [Share Tech Mono](assets/fonts/ShareTechMono-OFL.txt). The terminal also
+loads `fira_mono.woff2` from the [reference] for missing glyphs, including
+private-use symbols. See the [font credits](assets/fonts/fonts.txt)
+and [fallback license](assets/fonts/OFL.txt). The 16 ANSI colors
+come from the reference's resolved Tron palette. Paul Evans's libvterm
+is [MIT licensed](https://github.com/neovim/libvterm/blob/0a15c6e983b0db7ef8276e0792414a805d01bdaf/LICENSE).
+The build stages the relevant notices alongside each example. See the
+[component inventory](NOTICE.md) for revisions, credits and the terms
+that still need review before distribution.
+
+The globe uses public-domain [Natural Earth](https://www.naturalearthdata.com/)
+land polygons. The [map converter](tools/land.py) pins the source revision
+and checks its hash. See the [map credits](assets/grid/credits.txt).
 
 [reference]: https://github.com/anjaustin/edex-ui/tree/3f3586fe1654073bbfd511137d1c9ba958590e8b
 [globe]: https://github.com/anjaustin/edex-ui/blob/3f3586fe1654073bbfd511137d1c9ba958590e8b/src/assets/licenses/globe.txt
