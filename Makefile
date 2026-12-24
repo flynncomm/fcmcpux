@@ -32,7 +32,7 @@ FONTS := $(addsuffix -Regular.ttf,$(FACES)) $(addsuffix -OFL.txt,$(FACES)) \
 GRID := $(BUILD)/grid.o $(BUILD)/type.o \
          $(addprefix $(BUILD)/grid/,globe.fs horizon.fs land.png flynn-logo.png credits.txt) \
          $(addprefix $(BUILD)/fonts/,$(FONTS)) \
-         $(addprefix $(BUILD)/,NOTICE.md clay.LICENSE raylib.LICENSE)
+         $(addprefix $(BUILD)/,NOTICE.md clay.LICENSE raylib.LICENSE glfw.LICENSE)
 
 ifeq ($(shell uname -s),Darwin)
     PLATFORM_LIBS := -framework OpenGL -framework Cocoa -framework IOKit \
@@ -90,7 +90,7 @@ verify-vterm:
 	sh tools/fetch.sh neovim/libvterm $(VTERM_REV) $(VTERM)
 $(CLAY)/clay.h $(CLAY)/LICENSE.md: | verify-clay
 	@test -f $@
-$(RAYLIB)/../LICENSE: $(RAYLIB)/raylib.h
+$(RAYLIB)/../LICENSE $(RAYLIB)/external/glfw/LICENSE.md: $(RAYLIB)/raylib.h
 	@test -f $@
 $(RAYLIB)/raylib.h $(addprefix $(RAYLIB)/,rcore.c rshapes.c rtextures.c rtext.c rglfw.c rmodels.c raudio.c): | verify-raylib
 	@test -f $@
@@ -260,6 +260,8 @@ $(BUILD)/libvterm.LICENSE: $(VTERM)/LICENSE | $(BUILD)
 $(BUILD)/clay.LICENSE: $(CLAY)/LICENSE.md | $(BUILD)
 	cp $< $@
 $(BUILD)/raylib.LICENSE: $(RAYLIB)/../LICENSE | $(BUILD)
+	cp $< $@
+$(BUILD)/glfw.LICENSE: $(RAYLIB)/external/glfw/LICENSE.md | $(BUILD)
 	cp $< $@
 $(BUILD)/NOTICE.md: NOTICE.md | $(BUILD)
 	cp $< $@

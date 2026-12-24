@@ -65,6 +65,7 @@ def trial(name, flags):
     assert ("libclang_rt.asan" in run("otool", "-L", "build/terminal")) == ("-fsanitize" in flags)
     for src, target in ((paths[0] / "LICENSE.md", "clay.LICENSE"),
                         (paths[1] / "LICENSE", "raylib.LICENSE"),
+                        (paths[1] / "src/external/glfw/LICENSE.md", "glfw.LICENSE"),
                         (paths[2] / "LICENSE", "libvterm.LICENSE")):
         assert sha(work / src) == sha(build / target)
     for face in (work / "assets/fonts").iterdir():
@@ -99,6 +100,7 @@ for path, target in ((ray / "src/rcore.c", "ray-rcore.o"),
                       (Path("tools/glfw/cocoa_window.m.patch"), "ray-rglfw.o"),
                      (vt / "LICENSE", "libvterm.LICENSE"),
                      (ray / "LICENSE", "raylib.LICENSE"),
+                     (ray / "src/external/glfw/LICENSE.md", "glfw.LICENSE"),
                      (clay / "LICENSE.md", "clay.LICENSE"),
                      (Path("assets/grid/flynn-logo.png"), "grid/flynn-logo.png"),
                      (Path("assets/fonts/Share-Regular.ttf"), "fonts/Share-Regular.ttf"),

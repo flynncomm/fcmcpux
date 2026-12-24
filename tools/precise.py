@@ -36,6 +36,7 @@ for path in Path("assets").glob("*/*"):
 for name, source in (("libvterm.LICENSE", engine / "LICENSE"),
                      ("clay.LICENSE", clay / "LICENSE.md"),
                      ("raylib.LICENSE", raylib.parent / "LICENSE"),
+                     ("glfw.LICENSE", raylib / "external/glfw/LICENSE.md"),
                      ("NOTICE.md", Path("NOTICE.md"))):
     check(build / name, [source])
 for obj in products:  # Objects, then archives, then programs (dependency order).
