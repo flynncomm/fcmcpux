@@ -6,6 +6,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import org.json.JSONException;
 
 /** Offline host checks. No Android lifecycle, network or device required. */
@@ -37,6 +39,32 @@ public final class WeatherTest {
         if (contacts.pending() || contacts.sample() < 0) throw new AssertionError("Stuck press");
         System.out.println("PASS: Android short taps, cancellation and bounded input queue");
         Path root = Paths.get(args[0]);
+        Places pair = Places.coordinates("  +34.1182, -118.3003  ");
+        if (pair == null || pair.lat != 34.1182 || pair.lon != -118.3003 ||
+                Places.coordinates("−90 180") == null || Places.coordinates("-.5,+.5") == null)
+            throw new AssertionError("Latitude/longitude parser");
+        for (String bad : new String[]{"91,1", "+0,-181", "null", "12", "1,2,3", "1e1,1", "NaN 0"})
+            if (Places.coordinates(bad) != null) throw new AssertionError("Accepted invalid coordinates");
+        List<Places> matches = Places.results(read(root.resolve("places.json")));
+        if (matches.size() != 2 || matches.get(0).lat != 34.1182187 ||
+                matches.get(0).lon != -118.3002933 || !matches.get(0).label.equals(
+                "Griffith Observatory, 2800 East Observatory Road, Los Angeles, California") ||
+                !matches.get(1).label.equals("Pole, Antarctica") || matches.get(1).lon != 180 ||
+                matches.get(1).lat != -90 || !Places.results("{\"features\":[]}").isEmpty())
+            throw new AssertionError("Invalid GeoJSON points or address labels");
+        String point = "{\"geometry\":{\"type\":\"Point\",\"coordinates\":[0,0]},"
+                + "\"properties\":{\"name\":\"Café\"}}";
+        List<Places> many = Places.results("{\"features\":["
+                + String.join(",", Collections.nCopies(6, point)) + "]}");
+        if (many.size() != 4 || !many.get(0).toString().equals("Café\n0.000000, 0.000000"))
+            throw new AssertionError("Place result limit or coordinates");
+        try {
+            Places.results("{\"features\":{}}");
+            throw new AssertionError("Accepted a malformed place list");
+        } catch (JSONException expected) {
+            // Non-array provider response.
+        }
+        System.out.println("PASS: Android offline coordinate parsing and address matches");
         for (int i = 0; i < 6; ++i) {
             byte[] packet = WeatherFeeds.decode(i, read(root.resolve(i + ".txt")));
             if (!Arrays.equals(packet, Files.readAllBytes(root.resolve(i + ".bin"))))

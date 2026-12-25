@@ -67,7 +67,7 @@ final class WeatherFeeds {
             pool.execute(() -> {
                 byte[] packet = null;
                 try {
-                    packet = decode(kind, fetch(URLS[kind]));
+                    packet = decode(kind, fetch(URLS[kind], 2000000));
                 } catch (IOException | JSONException | RuntimeException e) {
                     Log.w("Observatory", "Weather product " + kind + ": " + e);
                 }
@@ -85,12 +85,13 @@ final class WeatherFeeds {
 
     void close() { pool.shutdownNow(); }
 
-    private static String fetch(String url) throws IOException {
+    static String fetch(String url, int limit) throws IOException {
         HttpsURLConnection c = (HttpsURLConnection)new URL(url).openConnection();
         c.setConnectTimeout(10000);
         c.setReadTimeout(10000);
         c.setUseCaches(false);
         c.setInstanceFollowRedirects(false);
+        c.setRequestProperty("Cache-Control", "no-store");
         c.setRequestProperty("User-Agent", "FCMCPUx-Observatory/0.3 (flynncomm.com)");
         try {
             if (c.getResponseCode() != 200) throw new IOException("HTTP " + c.getResponseCode());
@@ -103,7 +104,7 @@ final class WeatherFeeds {
                     byte[] block = new byte[16384];
                     int n;
                     while ((n = in.read(block)) != -1) {
-                        if (bytes.size()+n > 2000000) throw new IOException("Oversize NOAA product");
+                        if (bytes.size()+n > limit) throw new IOException("Oversize response");
                         bytes.write(block,0,n);
                     }
                     return bytes.toString("UTF-8");

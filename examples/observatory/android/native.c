@@ -104,8 +104,21 @@ JNIEXPORT jboolean METHOD(update)(JNIEnv *env, jclass cls, jlong handle, jint ut
     return ok;
 }
 
-JNIEXPORT jint METHOD(draw)(JNIEnv *env, jclass cls, jlong handle, jobject surface,
-                            jfloat seconds, jint touch, jint utc, jint failed)
+JNIEXPORT void METHOD(place)(JNIEnv *env, jclass cls, jlong handle, jint ticket, jdouble lat, jdouble lon)
+{
+    (void)env;
+    (void)cls;
+    View *v = (View *)(uintptr_t)handle;
+    if (!v || !v->weather || !v->weather->place_prompt) return;
+    int prompt = v->weather->place_prompt;
+    if (ticket != prompt && ticket != -prompt) return;
+    v->weather->place_reply = ticket;
+    v->weather->place_lat = lat;
+    v->weather->place_lon = lon;
+}
+
+JNIEXPORT jlong METHOD(draw)(JNIEnv *env, jclass cls, jlong handle, jobject surface,
+                             jfloat seconds, jint touch, jint utc, jint failed)
 {
     (void)cls;
     View *v = (View *)(uintptr_t)handle;
@@ -122,13 +135,21 @@ JNIEXPORT jint METHOD(draw)(JNIEnv *env, jclass cls, jlong handle, jobject surfa
         v->weather->failed = (unsigned)failed;
         v->weather->request = 0;
     }
+    int prompt = v->weather ? v->weather->place_prompt : 0;
     fcm_app.frame(&v->stage, v->state, v->weather);
     fcm_end(&v->stage);
     if (!v->stage.reused) v->posted = present(env, surface, v->pixels);
     v->stage.retained = v->posted && !v->stage.inspecting;
-    /* Low bits request products; bit 16 lets the UI throttle idle scenes. */
-    unsigned request = v->posted && v->weather ? v->weather->request : 0;
-    return (jint)(request | (v->stage.reused ? 1u<<16 : 0));
+    /* Low word: product mask and redraw flag. High word: ticket for a new
+     * dialog. Retained frames can repeat the prompt while the user types. */
+    jlong request = v->posted && v->weather ? v->weather->request : 0;
+    if (v->weather) {
+        v->weather->place_reply = 0;
+        v->weather->place_lat = v->weather->place_lon = 0;
+        if (v->weather->place_prompt > 0 && v->weather->place_prompt != prompt)
+            request |= (jlong)v->weather->place_prompt << 32;
+    }
+    return request | (v->stage.reused ? 1u<<16 : 0);
 }
 
 JNIEXPORT jboolean METHOD(receive)(JNIEnv *env, jclass cls, jlong handle, jobject surface,

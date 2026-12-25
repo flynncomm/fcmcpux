@@ -22,6 +22,19 @@ extern const int sky_count;
 typedef struct { float x, y, z; } SkyVector;
 typedef struct { SkyVector east, north, sight; } SkyBasis;
 typedef struct { float x, y; } SkyPoint;
+typedef struct { double lat, lon; bool active; } Site;
+/* Horizontal frame in catalog coordinates. The sight vector is the zenith.
+ * Meridian points to the equator at the upper transit. */
+typedef struct {
+    SkyBasis axes;
+    SkyVector meridian, pole, sun;
+    Site site;
+    unsigned utc; /* Unix minutes */
+} Horizon;
+typedef struct {
+    float alt, az; /* geometric degrees; azimuth clockwise from true north or NaN */
+    int rise, transit, set; /* minutes until next event, -1 if none */
+} SkyLook;
 enum { MILKY_WAY, ECLIPTIC, SOLAR_EQUATOR, SKY_PLANES };
 enum { ALL_SKY, STARS, NEBULAE, CLUSTERS, GALAXIES, DISKS, SKY_FILTERS };
 enum { SKY_RESULTS=6 };
@@ -36,18 +49,20 @@ bool sky_project(SkyBasis view, SkyVector ray, float scale, SkyPoint *point);
 SkyPoint sky_axis(SkyBasis view, const SkyObject *object);
 bool sky_matches(const SkyObject *object, int filter);
 int sky_find(const char *query, int offset, int results[SKY_RESULTS]);
+Horizon sky_horizon(Site site, unsigned utc);
+SkyLook sky_look(const Horizon *h, SkyVector ray);
 
 typedef struct { int x, y, w, index; } SkyCaption;
 typedef struct {
     float ra, dec, yaw, pitch;
     int selected, zoom, filter, press_x, press_y, offset;
-    bool compare, flip, moved, panned, search, guide, hidden[SKY_PLANES];
+    bool compare, flip, moved, panned, search, guide, catalog, hidden[SKY_PLANES];
     char query[28];
     SkyCaption captions[10];
     int caption_count;
 } SkyView;
 
 void sky_reset(SkyView *view);
-void sky_view(FcmStage *stage, SkyView *view, const FcmTheme *theme);
+void sky_view(FcmStage *stage, SkyView *view, const FcmTheme *theme, const Horizon *local);
 
 #endif

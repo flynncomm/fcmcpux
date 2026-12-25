@@ -13,10 +13,10 @@ and the portable rendering libraries contain no sky catalog.
 
 ## What the chart shows
 
-This is a fixed J2000 equatorial atlas. It covers the celestial sphere by
-panning. It has no observing location, horizon, precession, proper-motion
-correction or current planet positions. Directions are stereographically
-projected with north up and east left at the chart center. The field width
+The fixed J2000 equatorial atlas covers the celestial sphere by panning.
+Choose **Location** in Sky or Weather to add a time-dependent horizon
+and Sun. Directions are stereographically projected
+with celestial north up and east left at the chart center. The field width
 is in degrees. Faint lines mark right ascension and declination. A position
 angle (PA) runs from local north through east, modulo 180°. The chart
 transforms that local direction with the differential of its projection.
@@ -26,6 +26,7 @@ transforms that local direction with the differential of its projection.
 | Cyan band | Galactic equator, normal at RA 192.85948°, Dec +27.12825° ([ICRS Galactic pole](https://github.com/liberfa/erfa/blob/master/src/icrs2g.c)). The glow is a visual guide. |
 | Gold line | J2000 mean ecliptic (Earth's orbital plane), obliquity 23°26′21.448″, pole RA 270°, Dec +66.560709° ([JPL reference frames](https://naif.jpl.nasa.gov/pub/naif/toolkit_docs/C/req/frames.html)). |
 | Dashed pink line | Direction of the Sun's equatorial plane, pole RA 286.13°, Dec +63.87° ([IAU Sun, JPL planetary constants](https://naif.jpl.nasa.gov/pub/naif/generic_kernels/pck/pck00011.tpc)). It is tilted about 7.25° to the ecliptic. |
+| Violet line and shading | Local geometric horizon and the part of the sky below it. **Zenith** is the point directly overhead. Compass labels mark bearings on the horizon. |
 | Stars, gold circles, pink crosses | Stars, clusters and nebulae. Stellar brightness and color are stylized from apparent magnitude and B−V where available. |
 | Cyan axis | Projected major axis. The magnified diagram uses the apparent axis ratio when available. An elliptical image alone cannot establish a disk tilt. |
 | Mint grid | A circular disk model, foreshortened by cos(inclination). Zero is face-on, 90° is edge-on. Zoom or use **Disks** to see the orientations in a crowded field. |
@@ -40,8 +41,36 @@ inclination `i`, the two candidate normals are
 near side or direction of rotation. **Flip tilt** swaps these solutions;
 they coincide as planes for face-on and edge-on entries. **Earth view**
 looks along the selected sight line. If a disk is unavailable the diagram
-compares just the three reference planes. **Plane offset** on the card
+omits it. **Plane offset** on the catalog card
 is the absolute angular distance from a sight line to each great circle.
+
+## Local horizon and event times
+
+`observer.c` takes a site in decimal degrees (north and east positive)
+and a UTC Unix minute from the adapter. It adds longitude to Greenwich
+mean sidereal time to build east, north and zenith vectors of date, then
+applies inverse [IAU 1976 precession](https://github.com/liberfa/erfa/blob/master/src/prec76.c)
+to put them in the J2000 catalog frame. Projecting a sight line onto
+these axes gives geometric altitude and true azimuth. Azimuth is undefined
+at the zenith, nadir and geographic poles. The Sun uses the same approximate
+solar ephemeris as the Weather terminator. The plane comparison reports
+the acute angle between the zenith and each plane normal, treating opposite
+normal directions as equivalent.
+
+For latitude `φ`, declination of date `δ` and hour angle `H`, the daily
+arc follows `sin(alt) = sin(φ) sin(δ) + cos(φ) cos(δ) cos(H)`. Solve for
+the two zero-altitude crossings and upper transit (`H = 0`) at a sidereal
+rate of 360.985647° per mean solar day. Each event is the next one, rounded
+to the nearest minute; `+` marks a change of UTC day. A tangent gives
+no crossing. A fixed altitude gives no unique peak. The graph samples
+every ten minutes. Daylight starts with the Sun's center above 0°;
+twilight boundaries are −6°, −12° and −18°.
+
+These are estimates for planning a view. UTC approximates UT1. The model
+omits nutation, aberration, parallax, stellar proper motion, observer
+height, terrain and refraction. It includes no Moon or planet ephemerides.
+Azimuth near the zenith and event times near a grazing horizon are
+particularly sensitive to small errors.
 
 ## Sources and transformations
 
@@ -156,4 +185,5 @@ velocity alone. Add a source flag, credits, unit conversions and cross-match rul
 generator, then update the validation counts and the Observatory state
 schema if IDs change order. `catalog.c` provides the read-only objects,
 filters, search and projections. `sky.c` contains the chart, gestures,
-data card and plane diagram. None of these files is needed by firmware.
+data cards and plane diagram. `observer.c` handles the location editor
+and local geometry. None of these files is needed by firmware.

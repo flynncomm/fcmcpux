@@ -3,6 +3,7 @@ import argparse
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, ExitStack
+from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -20,6 +21,7 @@ import webbrowser
 
 import runtime as rt
 import project
+import places
 import weather
 
 PACKAGE = "com.flynncomm.fcmcpux.observatory"
@@ -173,10 +175,20 @@ class Preview:
         self.info = b""
         self.delta = bytes(rt.MAP)
         self.screen = rt.Screen()
+        self.place_prompt = 0
+        self.next_search = 0
 
     def update(self, info, delta):
         with self.mutex:
             self.seq += 1
+            self.place_prompt = info.get("place_prompt", 0)
+            # A response can arrive while this frame is rendering. Never
+            # reopen its ticket to a second tab, or record a superseded reply.
+            if "place" in self.pending:
+                if self.pending["place"][0] == self.place_prompt:
+                    self.place_prompt = 0
+                else:
+                    del self.pending["place"]
             self.screen.update(delta)
             self.delta = delta
             self.history.append(int.from_bytes(delta[:rt.MAP], "little"))
@@ -212,6 +224,22 @@ class Preview:
         if self.browser is not None and now >= self.expires:
             self.cancel_browser()
 
+    def search(self, values):
+        if not isinstance(values, dict):
+            raise ValueError
+        query = values.get("query")
+        if (type(values.get("ticket")) is not int or not isinstance(query, str) or
+                not 2 <= len(query.strip()) <= 160):
+            raise ValueError
+        with self.mutex:
+            now = time.monotonic()
+            if (not self.place_prompt or values.get("ticket") != self.place_prompt or
+                    now < self.next_search):
+                raise ValueError
+            self.next_search = now + 1
+        # Run on the HTTP request thread, without holding the render lock.
+        return places.search(query.strip())
+
     def control(self, values, client=""):
         if not isinstance(values, dict) or not values:
             raise ValueError
@@ -219,6 +247,12 @@ class Preview:
         with self.mutex:
             now = time.monotonic()
             self.expire(now)
+            if set(values) == {"place"}:
+                if not rt.valid_place(values["place"]) or values["place"][0] != self.place_prompt:
+                    raise ValueError
+                self.pending.update(values)
+                self.place_prompt = 0
+                return
             if values == {"hold": 1} or values == {"cancel": 1}:
                 if self.browser == client:
                     if "cancel" in values:
@@ -331,11 +365,22 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= 512:
+            if not 0 < length <= (1024 if self.path == "/places" else 512):
                 self.close_connection = True
                 raise ValueError
             data = self.rfile.read(length)
-            if self.path != "/control" or not self.allowed():
+            if not self.allowed():
+                raise ValueError
+            if self.path == "/places" and not self.server.offline:
+                try:
+                    matches = self.server.preview.search(json.loads(data))
+                except (OSError, HTTPException, ValueError, KeyError, TypeError, RecursionError):
+                    # Never echo a query URL or provider exception into logs.
+                    self.reply(status=503)
+                    return
+                self.reply(json.dumps(matches).encode(), "application/json")
+                return
+            if self.path != "/control":
                 raise ValueError
             client = self.headers.get("X-FCM-Client", "")
             if len(client) > 64:
@@ -436,6 +481,7 @@ def dev(args, program):
         trace = stack.enter_context(args.record.open("x")) if args.record else None
         server = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", args.port), Handler))
         server.preview = preview = Preview()
+        server.offline = args.offline
         threading.Thread(target=server.serve_forever, daemon=True).start()
         stack.callback(server.shutdown)
         device = Device(stack, args)
@@ -462,6 +508,8 @@ def dev(args, program):
                 values.extend(feeds.inputs(meta.get("weather", 0)))
             else:
                 feeds = None
+            if "place" in controls:
+                values.append(controls.pop("place"))
             last = now
             result = builds.draw(values)
             if result:
@@ -488,7 +536,8 @@ def dev(args, program):
                 fps = round((frames-previous)/(now-period), 1)
                 mb = round((device.sent-latest)/(now-period)/1e6, 2)
                 previous, latest, period = frames, device.sent, now
-            meta.update(fps=fps, mb=mb, usb=bool(device.peer), ack=device.count, recording=bool(trace))
+            meta.update(fps=fps, mb=mb, usb=bool(device.peer), ack=device.count,
+                        recording=bool(trace), offline=args.offline)
             preview.update(meta, delta)
             device.send(delta, preview.screen)
             deadline = max(now, deadline + 1/args.fps)
@@ -524,7 +573,7 @@ def main():
             p.add_argument("--fps", type=positive, default=30, help="frame cap (1–120)")
             p.add_argument("--port", type=int, default=0, help="Studio HTTP port (default: automatic)")
             p.add_argument("--no-open", action="store_true", help="print URL without opening a browser")
-            p.add_argument("--offline", action="store_true", help="disable Observatory weather requests")
+            p.add_argument("--offline", action="store_true", help="disable weather and address requests")
             p.add_argument("--record", type=Path, help="save inputs and frame checksums to a new JSONL file")
         if name == "test":
             mode = p.add_mutually_exclusive_group()

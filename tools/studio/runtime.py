@@ -29,6 +29,14 @@ KEYS = ("theme", "speed", "scale", "paused", "inspect")
 DEFAULTS = dict(zip(KEYS, (0, 1, 1, 0, 0)))
 
 
+def valid_place(value):
+    """A ticket alone dismisses the dialog. A selection adds latitude, longitude."""
+    return (isinstance(value, list) and len(value) in (1, 3) and
+            type(value[0]) is int and 0 < value[0] < 2**31 and
+            all(type(v) in (float, int) and -limit <= v <= limit
+                for v, limit in zip(value[1:], (90, 180))))
+
+
 def sources(app):
     paths = [app, SCENE / "app.h", SCENE / "tiles.h", SCENE / "weather.h", *(ROOT / s for s in SOURCES)]
     descriptor = app.with_name("fcm.json")
@@ -131,6 +139,13 @@ class Worker:
         return json.loads(line)
 
     def frame(self, values):
+        place = [0, 0, 0]
+        if isinstance(values[-1], list):
+            values, place = values[:-1], values[-1]
+            if not valid_place(place):
+                raise ValueError("Invalid location response")
+            if len(place) == 1:
+                place = [-place[0], 0, 0]
         utc, failed = values[13:15] if len(values)>13 else (0, 0)
         if not self.app["weather"]:
             values = values[:13]
@@ -145,7 +160,7 @@ class Worker:
         if self.sync and utc:
             updates = self.products  # the new renderer has no local cache yet
             self.sync = False
-        header = [*values[:13], utc, failed, len(updates)]
+        header = [*values[:13], utc, failed, len(updates), *place]
         self.held = values[3] == 1
         if self.wait_for_lift:
             self.wait_for_lift = self.held
@@ -239,17 +254,21 @@ def replay(file):
     with file.open() as stream:
         for n, line in enumerate(stream, 1):
             item = json.loads(line)
-            if not (isinstance(item, list) and len(item) == 2 and isinstance(item[0], list)
-                    and (len(item[0]) == len(limits) or
-                         (15 <= len(item[0]) <= 15+len(URLS) and type(item[0][13]) is int and
-                          0 < item[0][13] < 2**31 and type(item[0][14]) is int and
-                          0 <= item[0][14] < 1 << len(URLS) and
-                          all(isinstance(p, str) and len(p) <= 4*((MAX_PACKET+2)//3)
-                              for p in item[0][15:])))
+            if not (isinstance(item, list) and len(item)==2 and isinstance(item[0], list)):
+                raise ValueError(f"Invalid recording at frame {n}")
+            values = item[0]
+            if values and valid_place(values[-1]):
+                values = values[:-1]
+            products = (15 <= len(values) <= 15+len(URLS) and type(values[13]) is int and
+                        0 < values[13] < 2**31 and type(values[14]) is int and
+                        0 <= values[14] < 1 << len(URLS) and
+                        all(isinstance(p, str) and len(p) <= 4*((MAX_PACKET+2)//3)
+                            for p in values[15:]))
+            if not ((len(values) == len(limits) or products)
                     and type(item[1]) is int
                     and all(type(v) in (int, float) and lo <= v <= hi
-                            for v, (lo, hi) in zip(item[0], limits))
-                    and all(type(item[0][k]) is int for k in (1, 2, 3, 4, 5, 8, 11, 12))):
+                            for v, (lo, hi) in zip(values, limits))
+                    and all(type(values[k]) is int for k in (1, 2, 3, 4, 5, 8, 11, 12))):
                 raise ValueError(f"Invalid recording at frame {n}")
             yield item
 

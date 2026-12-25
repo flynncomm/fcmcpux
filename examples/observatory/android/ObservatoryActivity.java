@@ -1,9 +1,14 @@
 package com.flynncomm.fcmcpux.observatory;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.graphics.PixelFormat;
 import android.os.Bundle;
+import android.os.SystemClock;
+import android.text.InputFilter;
+import android.text.InputType;
 import android.view.Choreographer;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -12,6 +17,9 @@ import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
+import android.widget.ArrayAdapter;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.Toast;
 import java.io.DataInputStream;
@@ -19,8 +27,10 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.util.List;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
+import org.json.JSONException;
 
 /** Local native rendering plus a one-frame-at-a-time, loopback-only Studio link. */
 public final class ObservatoryActivity extends Activity implements
@@ -30,8 +40,9 @@ public final class ObservatoryActivity extends Activity implements
     private static native long create();
     private static native void destroy(long handle);
     private static native void invalidate(long handle);
-    private static native int draw(long handle, Surface surface, float seconds, int touch, int utc, int failed);
+    private static native long draw(long handle, Surface surface, float seconds, int touch, int utc, int failed);
     private static native boolean update(long handle, int utc, byte[] packet);
+    private static native void place(long handle, int ticket, double lat, double lon);
     private static native boolean receive(long handle, Surface surface, byte[] data, int size, boolean first);
 
     private static final int W = 1200, H = 540, REUSED = 1 << 16;
@@ -43,6 +54,9 @@ public final class ObservatoryActivity extends Activity implements
     private final Contacts contacts = new Contacts();
     private final WeatherFeeds weather = (options() & 1) != 0 ? new WeatherFeeds() : null;
     private final boolean usbButton = (options() & 2) != 0;
+    private AlertDialog picker;
+    private long nextSearch;
+    private boolean searching;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -100,6 +114,7 @@ public final class ObservatoryActivity extends Activity implements
     }
 
     private void stopLink() {
+        if (picker != null) picker.dismiss();
         if (link != null) link.cancel();
         link = null;
         last = 0;
@@ -154,12 +169,104 @@ public final class ObservatoryActivity extends Activity implements
                     weather.complete(result, update(handle, utc, result.packet));
                 failed = weather.failed;
             }
-            int status = draw(handle, panel.getHolder().getSurface(), dt, contacts.sample(), utc, failed);
-            int request = status & ~REUSED;
+            long status = draw(handle, panel.getHolder().getSurface(), dt, contacts.sample(), utc, failed);
+            int request = (int)status & ~REUSED;
             if (weather != null && request != 0) weather.request(request);
+            int ticket = (int)(status >>> 32);
+            if (ticket != 0) address(ticket);
             if ((status & REUSED) == 0) activeUntil = now+750000000L;
         }
         schedule();
+    }
+
+    private void showPicker(AlertDialog dialog, int ticket) {
+        picker = dialog;
+        dialog.setOnDismissListener(d -> {
+            if (picker == d) {
+                picker = null;
+                place(handle, -ticket, 0, 0);
+                last = 0;
+            }
+        });
+        dialog.show();
+    }
+
+    private void choose(DialogInterface dialog, int ticket, Places match) {
+        if (picker != dialog || !running) return;
+        picker = null;
+        dialog.dismiss();
+        place(handle, ticket, match.lat, match.lon);
+        last = 0;
+    }
+
+    private void address(int ticket) {
+        cancelGesture();
+        EditText input = new EditText(this);
+        input.setSingleLine();
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        input.setImeOptions(EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING |
+                EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_ACTION_DONE);
+        input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(160)});
+        input.setHint("Address, city or 34.1182, -118.3003");
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Observer location")
+                .setMessage("Coordinates work offline. Search online sends your text to Photon.\n"
+                        + "© OpenStreetMap contributors · openstreetmap.org/copyright")
+                .setView(input).setNegativeButton("Cancel", null)
+                .setNeutralButton("Use coordinates", null).setPositiveButton("Search online", null)
+                .create();
+        showPicker(dialog, ticket);
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+            Places match = Places.coordinates(input.getText().toString());
+            if (match != null) choose(dialog, ticket, match);
+            else input.setError("Latitude −90 to 90, longitude −180 to 180");
+        });
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String query = input.getText().toString().trim();
+            if (query.matches("[\\d\\s.,+−-]+") && !query.matches("\\d+")) {
+                dialog.getButton(AlertDialog.BUTTON_NEUTRAL).performClick();
+                return;
+            }
+            if (query.length()<2) { input.setError("Enter a place or address"); return; }
+            if (searching || SystemClock.elapsedRealtime()<nextSearch) {
+                input.setError("Please wait before another search");
+                return;
+            }
+            searching = true;
+            nextSearch = SystemClock.elapsedRealtime()+1000;
+            v.setEnabled(false);
+            dialog.setTitle("Searching…");
+            new Thread(() -> {
+                List<Places> matches = null;
+                try {
+                    matches = Places.search(query);
+                } catch (IOException | JSONException | RuntimeException ignored) {
+                    // Query URLs and provider responses must stay out of logs.
+                }
+                final List<Places> found = matches;
+                runOnUiThread(() -> {
+                    searching = false;
+                    if (picker != dialog || !dialog.isShowing() || !running) return;
+                    v.setEnabled(true);
+                    dialog.setTitle("Observer location");
+                    if (!query.equals(input.getText().toString().trim())) return;
+                    if (found == null || found.isEmpty()) {
+                        input.setError(found == null ? "Search unavailable. Try coordinates."
+                                : "No matches. Add a city or country.");
+                        return;
+                    }
+                    picker = null;
+                    dialog.dismiss();
+                    // Let long addresses wrap and keep the coordinates visible.
+                    ArrayAdapter<Places> rows = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, found);
+                    showPicker(new AlertDialog.Builder(this)
+                            .setTitle("Preview a match · © OpenStreetMap contributors")
+                            .setAdapter(rows, (d,i) -> choose(d, ticket, found.get(i)))
+                            .setNegativeButton("Cancel", null).create(), ticket);
+                });
+            }, "Address lookup").start();
+        });
     }
 
     private void cancelGesture() {

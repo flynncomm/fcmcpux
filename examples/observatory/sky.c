@@ -1,5 +1,6 @@
 /* Interactive J2000 chart and common-center plane comparison. */
 #include "sky.h"
+#include "weather.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -9,9 +10,12 @@
 #define ROSE 0xff739e
 #define CYAN 0x53e5ff
 #define MINT 0x83ffbe
+#define VIOLET 0xc699ff
 enum { LEFT=384, TOP=116, WIDTH=772, HEIGHT=304, CX=LEFT+WIDTH/2, CY=TOP+HEIGHT/2 };
 static const uint32_t colors[] = {CYAN,GOLD,ROSE,MINT};
 static const char *const planes[] = {"Milky Way","Ecliptic","Solar equator"};
+static const char *const compass[] = {"N","NNE","NE","ENE","E","ESE","SE","SSE",
+                                      "S","SSW","SW","WSW","W","WNW","NW","NNW"};
 static const char *const filters[] = {"All","Stars","Nebulae","Clusters","Galaxies","Disks"};
 static const float fields[] = {166,90,45,20,8,3,1,.25f};
 enum { LAST_ZOOM=sizeof fields/sizeof *fields-1 };
@@ -103,14 +107,137 @@ static void designation(const SkyObject *o, char *s, size_t size)
     else snprintf(s,size,"%s",o->id);
 }
 
-static void data_card(FcmCanvas *c, const SkyObject *o, const FcmTheme *t)
+static float dot3(SkyVector a, SkyVector b)
 {
+    return a.x*b.x+a.y*b.y+a.z*b.z;
+}
+
+static const char *bearing(float az)
+{
+    return isfinite(az) ? compass[(int)roundf(az/22.5f)%16] : "--";
+}
+
+static void dial(FcmCanvas *c, const FcmTheme *t, SkyLook target, SkyLook sun)
+{
+    const int x=126, y=245;
+    uint32_t ink=target.alt>=0 ? MINT : VIOLET;
+    dot(c,x,y,27,t->panel,.75f);
+    fcm_circle(c,x,y,54,1,t->muted,.6f);
+    fcm_circle(c,x,y,32,1,t->muted,.25f);
+    for (int i=0; i<72; ++i) {
+        float dx=sinf(i*5*RAD), dy=-cosf(i*5*RAD), r=i%9?50:42;
+        fcm_line(c,x+dx*r,y+dy*r,x+dx*54,y+dy*54,i%9?1:2,t->muted,.8f);
+        if (i%18==0) center(c,(int)(x+dx*65), (int)(y+dy*65)-5,10,t->text,compass[i/9*2]);
+    }
+    if (isfinite(sun.az)) {
+        float dx=sinf(sun.az*RAD), dy=-cosf(sun.az*RAD);
+        fcm_circle(c,x+dx*54,y+dy*54,4,sun.alt<0?1.4f:8,GOLD,1);
+    }
+    if (isfinite(target.az)) {
+        float dx=sinf(target.az*RAD), dy=-cosf(target.az*RAD);
+        fcm_line(c,x-dx*23,y-dy*23,x+dx*46,y+dy*46,8,ink,.12f);
+        fcm_line(c,x-dx*23,y-dy*23,x+dx*46,y+dy*46,2,ink,1);
+        for (int i=-1; i<=1; i+=2)
+            fcm_line(c,x+dx*46,y+dy*46,x+dx*31+i*dy*7,y+dy*31-i*dx*7,2,ink,1);
+    }
+    star(c,x,y,3,ink);
+}
+
+/* The next 24 hours, starting at the left edge. Use the same sidereal
+ * rotation for the curve and event times. Gold shading follows the Sun. */
+static void path(FcmCanvas *c, const FcmTheme *t, const Horizon *h, SkyVector ray, SkyLook look)
+{
+    char buf[64];
+    if (look.rise<0) label(c,60,343,12,look.alt>=0?MINT:VIOLET,
+                           look.alt>=0 ? "ALWAYS ABOVE" : "ALWAYS BELOW");
+    const int events[]={look.rise,look.set,look.transit};
+    static const char *const names[]={"RISE","SET","PEAK"};
+    static const int columns[]={60,166,263};
+    for (int i=0; i<3; ++i) {
+        if (events[i]<0) continue;
+        unsigned at=h->utc+(unsigned)events[i];
+        snprintf(buf,sizeof buf,"%s %02u:%02u",names[i],at/60%24,at%60);
+        label(c,columns[i],344,10,t->text,buf);
+        if (at/1440!=h->utc/1440)
+            label(c,columns[i]+fcm_text_width(buf,10,1)+3,341,9,t->accent,"+");
+    }
+    float lat=(float)h->site.lat*RAD;
+    float a=sinf(lat)*dot3(ray,h->pole), b=cosf(lat)*dot3(ray,h->meridian);
+    float d=cosf(lat)*dot3(ray,h->axes.east);
+    float last=0;
+    for (int i=0; i<=144; ++i) {
+        float u=i*(360.98565f*RAD/144);
+        float z=a+b*cosf(u)+d*sinf(u);
+        float y=398-31*asinf(fminf(1,fmaxf(-1,z)))/(90*RAD);
+        int x=61+2*i;
+        float lon,decl;
+        subsolar(h->utc+(unsigned)i*10,&lon,&decl);
+        float day=sinf(lat)*sinf(decl)+cosf(lat)*cosf(decl)*cosf((float)h->site.lon*RAD-lon);
+        fcm_line(c,x,368,x,427,2,day>0?GOLD:t->secondary,day>0?.13f:.08f);
+        if (i) fcm_line(c,x-2,last,x,y,1.9f,z>=0?MINT:VIOLET,1);
+        else star(c,x,y,2,z>=0?MINT:VIOLET);
+        last=y;
+    }
+    fcm_line(c,60,398,351,398,1,t->muted,.55f);
+    for (int x=133; x<349; x+=72) fcm_line(c,x,394,x,402,1,t->muted,.8f);
+    label(c,60,445,10,t->muted,"NOW / 24H     GOLD = DAYLIGHT");
+}
+
+static void local_card(FcmCanvas *c, const SkyView *v, const SkyObject *o,
+                       const FcmTheme *t, const Horizon *h)
+{
+    char buf[64];
+    char time[16]="--:-- UTC";
+    if (h->utc) snprintf(time,sizeof time,"%02u:%02u UTC",h->utc/60%24,h->utc%60);
+    snprintf(buf,sizeof buf,"%.4f %c  %.4f %c   %s",fabs(h->site.lat),h->site.lat<0?'S':'N',
+             fabs(h->site.lon),h->site.lon<0?'W':'E',time);
+    fit(c,60,146,305,10,t->accent,buf);
+    if (!h->utc) {
+        label(c,60,214,13,t->muted,"UTC CLOCK UNAVAILABLE");
+        return;
+    }
+    SkyVector ray=sky_basis(o->ra,o->dec).sight;
+    SkyLook look=sky_look(h,ray), sun=sky_look(h,h->sun);
+    dial(c,t,look,sun);
+    uint32_t ink=look.alt>=0 ? MINT : VIOLET;
+    label(c,209,183,11,ink,look.alt>=0?"ABOVE HORIZON":"BELOW HORIZON");
+    snprintf(buf,sizeof buf,"ALT %+.1f DEG",(double)look.alt);
+    label(c,209,212,13,t->text,buf);
+    if (isfinite(look.az)) snprintf(buf,sizeof buf,"AZ %.1f  %s",fmod(round((double)look.az*10)/10,360),bearing(look.az));
+    else snprintf(buf,sizeof buf,"AZ --");
+    label(c,209,241,13,t->text,buf);
+    snprintf(buf,sizeof buf,"SUN %+.1f DEG",(double)sun.alt);
+    label(c,209,275,11,GOLD,buf);
+    label(c,209,299,10,t->muted,sun.alt>=0?"DAYLIGHT":sun.alt>=-6?"CIVIL TWILIGHT":
+          sun.alt>=-12?"NAUTICAL TWILIGHT":sun.alt>=-18?"ASTRO TWILIGHT":"NIGHT");
+    fcm_line(c,60,327,354,327,1,t->muted,.38f);
+    if (!v->compare) path(c,t,h,ray,look);
+    else {
+        label(c,60,345,11,VIOLET,"ANGLES TO LOCAL HORIZON");
+        for (int i=0; i<(sky_matches(o,DISKS)?4:3); ++i) {
+            SkyVector pole=i<3?sky_pole(i):sky_disk(o,v->flip);
+            int x=60+(i%2)*155, y=374+(i/2)*43;
+            label(c,x,y,10,colors[i],i<3?planes[i]:"Disk");
+            snprintf(buf,sizeof buf,"%.1f DEG",(double)sky_angle(pole,h->axes.sight));
+            label(c,x,y+19,11,t->text,buf);
+        }
+    }
+    label(c,333,445,11,t->accent,"?>");
+}
+
+static void data_card(FcmCanvas *c, const SkyView *v, const FcmTheme *t, const Horizon *h)
+{
+    const SkyObject *o=&sky_objects[v->selected];
     char a[64], b[64], buf[96];
     designation(o,a,sizeof a);
     if (o->messier) snprintf(buf,sizeof buf,"%s / %s   %s",a,o->id,o->constellation);
     else snprintf(buf,sizeof buf,"%s   %s",a,o->constellation);
-    fit(c,60,80,306,12,t->accent,buf);
-    fit(c,60,106,304,24,t->text,*o->name ? o->name : a);
+    fit(c,60,80,h?182:306,12,t->accent,buf);
+    fit(c,60,h?112:106,304,h?21:24,t->text,*o->name ? o->name : a);
+    if (h && !v->catalog) {
+        local_card(c,v,o,t,h);
+        return;
+    }
     snprintf(buf,sizeof buf,"%s  %s",description(o),o->subtype);
     fit(c,60,146,306,12,t->muted,buf);
     fcm_line(c,60,173,354,173,1,t->muted,.42f);
@@ -243,17 +370,18 @@ static void grid(FcmCanvas *c, const SkyView *v, SkyBasis view, float k)
     }
 }
 
-static void guides(FcmCanvas *c, const SkyView *v, SkyBasis view, float k)
+static void guides(FcmCanvas *c, const SkyView *v, SkyBasis view, float k, const Horizon *h)
 {
-    for (int i=0; i<SKY_PLANES; ++i) {
-        if (v->hidden[i]) continue;
-        SkyBasis b=plane_basis(sky_pole(i));
+    for (int i=0; i<SKY_PLANES+(h!=NULL); ++i) {
+        bool horizon=i==SKY_PLANES;
+        if (!horizon && v->hidden[i]) continue;
+        SkyBasis b=horizon?h->axes:plane_basis(sky_pole(i));
+        uint32_t ink=horizon?VIOLET:colors[i];
         SkyPoint p={0};
         bool last=false;
         /* Sample the visible arc near the point closest to the view. Keep
          * the dash lengths and curvature smooth even at maximum zoom. */
-        float a=atan2f(b.north.x*view.sight.x+b.north.y*view.sight.y+b.north.z*view.sight.z,
-                       b.east.x*view.sight.x+b.east.y*view.sight.y);
+        float a=atan2f(dot3(b.north,view.sight),dot3(b.east,view.sight));
         float step=fminf(RAD,8/k);
         int n=(int)ceilf(fminf(180*RAD,1040/k)/step);
         for (int j=-n; j<=n; ++j) {
@@ -264,12 +392,52 @@ static void guides(FcmCanvas *c, const SkyView *v, SkyBasis view, float k)
                     fcm_line(c,p.x,p.y,q.x,q.y,38,CYAN,.028f);
                     fcm_line(c,p.x,p.y,q.x,q.y,19,CYAN,.05f);
                 }
-                fcm_line(c,p.x,p.y,q.x,q.y,6,colors[i],.12f);
-                fcm_line(c,p.x,p.y,q.x,q.y,1.35f,colors[i],.95f);
+                fcm_line(c,p.x,p.y,q.x,q.y,6,ink,.12f);
+                fcm_line(c,p.x,p.y,q.x,q.y,horizon?2:1.35f,ink,.95f);
             }
             if (ok) p=q;
             last=ok;
         }
+    }
+}
+
+/* Sign of the zenith dot product after inverse stereographic projection.
+ * Dim complete spans so the ground follows the horizon at every zoom. */
+static void ground(FcmCanvas *c, SkyBasis view, float k, const Horizon *h)
+{
+    SkyVector up=h->axes.sight;
+    float a=dot3(up,view.sight), b=-2*dot3(up,view.east), d=-2*dot3(up,view.north);
+    for (int y=TOP; y<TOP+HEIGHT; ++y) {
+        float v=(y-CY)/k, base=a*(1-v*v)+d*v;
+        int start=-1;
+        for (int x=LEFT; x<=LEFT+WIDTH; ++x) {
+            float u=(x-CX)/k;
+            if (x<LEFT+WIDTH && base+u*(b-a*u)<0) {
+                if (start<0) start=x;
+            } else if (start>=0) {
+                fcm_box(c,start,y,x-start,1,0,0x221636,0x221636,.65f);
+                start=-1;
+            }
+        }
+    }
+    if (fabs(h->site.lat)<90) for (int i=0; i<8; ++i) {
+        SkyPoint p;
+        SkyVector ray=span(h->axes.north,h->axes.east,45*RAD*i);
+        if (project(view,ray,k,&p) && inside(p)) {
+            int x=(int)p.x,y=(int)p.y;
+            fcm_box(c,x-14,y-10,28,21,5,0x281c40,0x281c40,1);
+            center(c,x,y-5,11,VIOLET,compass[i*2]);
+        }
+    }
+    SkyPoint p;
+    if (project(view,up,k,&p) && inside(p)) {
+        fcm_circle(c,p.x,p.y,8,1.5f,VIOLET,1);
+        dot(c,p.x,p.y,2,VIOLET,1);
+        center(c,(int)p.x,(int)p.y+13,10,VIOLET,"ZENITH");
+    }
+    if (project(view,h->sun,k,&p) && inside(p)) {
+        star(c,p.x,p.y,5,GOLD);
+        center(c,(int)p.x,(int)p.y+17,10,GOLD,"SUN");
     }
 }
 
@@ -362,14 +530,14 @@ static void extent(FcmCanvas *c, const SkyObject *o, SkyBasis view, float k)
     }
 }
 
-static void chart(FcmStage *s, SkyView *v, const FcmTheme *t)
+static void chart(FcmStage *s, SkyView *v, const FcmTheme *t, const Horizon *h)
 {
     FcmCanvas *c=&s->canvas;
     float k=scale(v);
     SkyBasis view=sky_basis(v->ra,v->dec);
     fcm_profile(s,"Reference circles");
     grid(c,v,view,k);
-    guides(c,v,view,k);
+    guides(c,v,view,k,h);
     fcm_profile(s,"Catalog objects");
     SkyPoint target={0};
     const SkyObject *o=&sky_objects[v->selected];
@@ -384,6 +552,10 @@ static void chart(FcmStage *s, SkyView *v, const FcmTheme *t)
             !project(view,sky_basis(p->ra,p->dec).sight,k,&q) || !inside(q)) continue;
         marker(c,p,view,q,v);
     }
+    if (h) {
+        fcm_profile(s,"Local horizon");
+        ground(c,view,k,h);
+    }
     fcm_profile(s,"Chart labels");
     for (int i=0; i<sky_count && v->caption_count<10; ++i) {
         const SkyObject *p=&sky_objects[i];
@@ -395,7 +567,7 @@ static void chart(FcmStage *s, SkyView *v, const FcmTheme *t)
         const char *name=p->source&HYG && *p->name ? p->name : tag;
         int x=(int)q.x+8, y=(int)q.y-5, w=(int)fcm_text_width(name,10,1);
         if (x+w>LEFT+WIDTH-6 || y<TOP+9 || y>TOP+HEIGHT-20 ||
-            (y>TOP+HEIGHT-42 && x<LEFT+240) ||
+            (y>TOP+HEIGHT-42 && (x<LEFT+240 || (h && x+w>LEFT+WIDTH-228))) ||
             (visible && fabsf(q.y-target.y)<58 && x+w>target.x-105 && x<target.x+105)) continue;
         bool fits=true;
         for (int j=0; j<v->caption_count; ++j) {
@@ -432,11 +604,10 @@ static void chart(FcmStage *s, SkyView *v, const FcmTheme *t)
         fcm_box(c,LEFT+6,TOP+HEIGHT-28,234,23,5,t->background,t->background,.87f);
         label(c,LEFT+14,TOP+HEIGHT-21,10,t->muted,text);
     }
-}
-
-static float dot3(SkyVector a, SkyVector b)
-{
-    return a.x*b.x+a.y*b.y+a.z*b.z;
+    if (h && (!visible || target.x<LEFT+WIDTH-259 || target.y<TOP+HEIGHT-74)) {
+        fcm_box(c,LEFT+WIDTH-218,TOP+HEIGHT-28,212,23,5,t->background,t->background,.87f);
+        label(c,LEFT+WIDTH-208,TOP+HEIGHT-21,10,VIOLET,"HORIZON / DIM BELOW");
+    }
 }
 
 static SkyPoint ortho(SkyBasis view, SkyVector p)
@@ -475,7 +646,7 @@ static void plane(FcmCanvas *c, SkyBasis view, SkyVector normal, float r, uint32
     }
 }
 
-static void compare(FcmCanvas *c, SkyView *v, const FcmTheme *t)
+static void compare(FcmCanvas *c, SkyView *v, const FcmTheme *t, const Horizon *h)
 {
     const SkyObject *o=&sky_objects[v->selected];
     bool tilted=sky_matches(o,DISKS);
@@ -483,6 +654,7 @@ static void compare(FcmCanvas *c, SkyView *v, const FcmTheme *t)
     SkyVector poles[4]={sky_pole(0),sky_pole(1),sky_pole(2),{0}};
     if (tilted) poles[3]=sky_disk(o,v->flip);
     for (int i=0; i<2; ++i) {
+        if (h) plane(c,view,h->axes.sight,139,VIOLET,i!=0);
         for (int p=0; p<(tilted?4:3); ++p) {
             if (p<3 && v->hidden[p]) continue;
             plane(c,view,poles[p],p==3?125:146,colors[p],i!=0);
@@ -490,6 +662,7 @@ static void compare(FcmCanvas *c, SkyView *v, const FcmTheme *t)
     }
     star(c,673,CY,3,0xf4fdff);
     label(c,402,132,10,t->muted,"COMMON CENTER");
+    if (h) label(c,402,158,10,VIOLET,"HORIZON");
     label(c,402,397,10,t->text,"DRAG TO ROTATE");
     char buf[64], name[32];
     designation(o,name,sizeof name);
@@ -566,7 +739,7 @@ static void gesture(FcmStage *s, SkyView *v)
     }
 }
 
-static void search(FcmStage *s, SkyView *v, const FcmTheme *t)
+static void search(FcmStage *s, SkyView *v, const FcmTheme *t, const Horizon *h)
 {
     FcmCanvas *c=&s->canvas;
     static const char keys[][11]={"1234567890","QWERTYUIOP","ASDFGHJKL","ZXCVBNM"};
@@ -615,7 +788,18 @@ static void search(FcmStage *s, SkyView *v, const FcmTheme *t)
                  *o->name?o->name:description(o));
         int y=139+i*52;
         fcm_box(c,59,y+3,441,46,7,t->panel,t->panel,1);
-        fit(c,72,y+19,400,13,t->text,buf);
+        /* Reserve a separate column for local coordinates even on long names. */
+        if (h && fcm_text_width(buf,9,1)>294) {
+            size_t len=strlen(buf);
+            while (len && fcm_text_width(buf,9,1)>269) buf[--len]=0;
+            strcat(buf,"...");
+        }
+        fit(c,72,y+19,h?294:400,13,t->text,buf);
+        if (h) {
+            SkyLook look=sky_look(h,sky_basis(o->ra,o->dec).sight);
+            snprintf(buf,sizeof buf,"%+.1f %s",(double)look.alt,bearing(look.az));
+            fit(c,377,y+20,93,11,look.alt>=0?MINT:VIOLET,buf);
+        }
         label(c,476,y+20,11,t->accent,">");
         if (i==hit) {
             select_object(v,results[i]);
@@ -625,10 +809,11 @@ static void search(FcmStage *s, SkyView *v, const FcmTheme *t)
         }
     }
     if (!count) label(c,65,185,13,t->muted,"TRY M31 / NGC224 / SIRIUS");
-    label(c,480,499,11,t->muted,"SEARCH ALL CLASSES / TAP A RESULT");
+    label(c,480,499,11,t->muted,h?"ALTITUDE AND BEARING / TAP A RESULT":
+          "SEARCH ALL CLASSES / TAP A RESULT");
 }
 
-static void guide(FcmCanvas *c, const FcmTheme *t)
+static void guide(FcmCanvas *c, const FcmTheme *t, bool local)
 {
     label(c,62,88,20,t->text,"READING THE SKY");
     label(c,62,132,12,t->accent,"J2000 / NORTH UP AND EAST LEFT AT CENTER");
@@ -653,6 +838,20 @@ static void guide(FcmCanvas *c, const FcmTheme *t)
     label(c,62,390,11,t->text,"GOLD RINGS / CLUSTERS    PINK + / NEBULAE");
     label(c,62,426,11,t->muted,"MARKERS ARE ENLARGED FOR SELECTION");
     fcm_line(c,589,85,589,446,1,t->muted,.4f);
+    if (local) {
+        label(c,625,88,20,t->text,"YOUR LOCAL SKY");
+        label(c,625,132,12,VIOLET,"VIOLET LINE / GEOMETRIC HORIZON");
+        label(c,625,171,11,t->text,"ALT   Degrees above or below the horizon");
+        label(c,625,201,11,t->text,"AZ    Clockwise from true north / 90 east");
+        label(c,625,231,11,GOLD,"SUN   Gold dot on compass / hollow at night");
+        label(c,625,272,11,t->text,"Next rise / set / peak in UTC");
+        label(c,625,302,11,t->text,"+ means next UTC day / ticks every 6 hours");
+        label(c,625,332,11,t->text,"Peak is the highest point of the daily arc");
+        label(c,625,375,10,t->muted,"IGNORES TERRAIN / REFRACTION / CLOUDS");
+        label(c,625,410,10,t->accent,"CATALOG SHOWS MEASUREMENTS AND SOURCES");
+        label(c,480,499,10,t->muted,"LOCATION / CHANGE OR CLEAR THE OBSERVER");
+        return;
+    }
     label(c,625,88,20,t->text,"CATALOG NOTES");
     label(c,625,132,12,t->accent,"OFFLINE / MISSING VALUES SHOWN AS --");
     static const char *const notes[]={
@@ -670,7 +869,7 @@ static void guide(FcmCanvas *c, const FcmTheme *t)
     label(c,480,499,10,t->muted,"CREATIVECOMMONS.ORG/LICENSES/BY-SA/4.0/");
 }
 
-void sky_view(FcmStage *s, SkyView *v, const FcmTheme *t)
+void sky_view(FcmStage *s, SkyView *v, const FcmTheme *t, const Horizon *local)
 {
     FcmCanvas *c=&s->canvas;
     if ((unsigned)v->selected>=(unsigned)sky_count) sky_reset(v);
@@ -678,12 +877,15 @@ void sky_view(FcmStage *s, SkyView *v, const FcmTheme *t)
         v->guide=true;
     if (v->guide) {
         if (fcm_button(s,"Close",1041,14,108,35)) v->guide=false;
-        guide(c,t);
+        guide(c,t,local && !v->catalog);
         return;
     }
     if (fcm_button(s,v->search?"Close":"Find",923,14,106,35)) v->search=!v->search;
     if (fcm_button(s,"Reset",1041,14,108,35)) sky_reset(v);
-    if (v->search) { search(s,v,t); return; }
+    if (v->search) { search(s,v,t,local && local->utc ? local : NULL); return; }
+    if (local && fcm_button(s,v->catalog?"Local sky":"Catalog",245,68,116,36))
+        v->catalog=!v->catalog;
+    const Horizon *h=local && local->utc && !v->catalog ? local : NULL;
     if (fcm_button(s,v->compare?"Star chart":"Compare planes",949,72,206,37))
         v->compare=!v->compare;
     for (int i=0; i<SKY_PLANES; ++i) {
@@ -726,12 +928,12 @@ void sky_view(FcmStage *s, SkyView *v, const FcmTheme *t)
     }
     gesture(s,v);
     fcm_profile(s,"Object details");
-    data_card(c,&sky_objects[v->selected],t);
+    data_card(c,v,t,local);
     fcm_clip(c,LEFT,TOP,WIDTH,HEIGHT);
     fcm_box(c,LEFT,TOP,WIDTH,HEIGHT,0,0x020813,0x0a1729,1);
     if (v->compare) {
         fcm_profile(s,"Disk comparison");
-        compare(c,v,t);
-    } else chart(s,v,t);
+        compare(c,v,t,h);
+    } else chart(s,v,t,h);
     fcm_clip(c,0,0,VIEW_W,VIEW_H);
 }

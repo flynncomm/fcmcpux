@@ -2,6 +2,7 @@
 from http.client import HTTPConnection
 from contextlib import ExitStack
 import base64
+import io
 import json
 import os
 from pathlib import Path
@@ -12,16 +13,18 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from types import SimpleNamespace
 from unittest.mock import patch
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools/studio"))
 import studio
 import runtime as rt
 import weather
+import places
 import project
 
 FCM = [sys.executable, "-B", ROOT / "fcm"]
@@ -155,6 +158,104 @@ def run(*args, fails=False):
     return result.stderr if fails else result.stdout
 
 
+def place_fixture():
+    def point(xy, **props):
+        return {"geometry": {"type": "Point", "coordinates": xy}, "properties": props}
+
+    features = [None, {}, point([0, 0]), point([0, False], name="Bool"),
+                point([0, "12"], name="Text"), point([90, 105], name="Swapped"),
+                point([181, 0], name="Out of range"), point([1], name="Incomplete"),
+                point([-118.3002933, 34.1182187], name="Griffith   Observatory", housenumber="2800",
+                      street="East Observatory Road", city="Los Angeles", state="California"),
+                point([180, -90], name="Pole", city="Pole", country="Antarctica")]
+    return json.dumps({"features": features})
+
+
+def place_controls():
+    matches = places.results(place_fixture())
+    assert matches == [["Griffith Observatory, 2800 East Observatory Road, Los Angeles, California",
+                        34.1182187, -118.3002933], ["Pole, Antarctica", -90, 180]]
+    assert places.results('{"features":[]}') == []
+    assert len(places.results(json.dumps({"features": json.loads(place_fixture())["features"]*3}))) == 4
+    view = studio.Preview()
+    query = {"ticket": 4, "query": "Griffith Observatory"}
+
+    def reject(action, data):
+        try:
+            action(data)
+        except ValueError:
+            return
+        raise AssertionError(f"Accepted invalid location input: {data}")
+
+    with patch.object(places, "search", return_value=matches) as lookup, \
+         patch.object(studio.time, "monotonic", return_value=1):
+        reject(view.search, query)
+        view.update({"place_prompt": 4}, bytes(rt.MAP))
+        for bad in (None, {}, dict(query, ticket=3), dict(query, query=" "), dict(query, query="a"*161)):
+            reject(view.search, bad)
+        for bad in ([4, 0], [4, 91, 0], [4, 0, -181], [4, True, 0], [4, 0, float("nan")],
+                    [3, 1, 2], [4, 0, "text"], [True], [4, 0, 0, "text"]):
+            reject(view.control, {"place": bad})
+        lookup.assert_not_called()
+        assert view.search(query) == matches
+        reject(view.search, query)  # too soon
+        lookup.assert_called_once_with(query["query"])
+        reply = [4, *matches[0][1:]]
+        view.control({"place": reply})
+        reject(view.control, {"place": [4]})  # Two tabs share the same dialog.
+        view.update({"place_prompt": 4}, bytes(rt.MAP))  # Previous draw still in flight.
+        reject(view.control, {"place": [4, 0, 0]})
+        controls = {}
+        view.input(controls, studio.IDLE)
+        assert controls == {"place": reply}
+        controls.clear()
+        view.input(controls, studio.IDLE)
+        assert not controls
+        view.update({"place_prompt": 0}, bytes(rt.MAP))
+        reject(view.control, {"place": reply})
+        view.update({"place_prompt": 5}, bytes(rt.MAP))
+        view.control({"place": [5, 0, 0]})
+        view.update({"place_prompt": 6}, bytes(rt.MAP))
+        view.input(controls, studio.IDLE)
+        assert not controls  # A newer editor prompt superseded that selection.
+    # Exercise the browser endpoint with a real loopback request and stub only
+    # the provider. Never contact Photon from the test suite.
+    with ExitStack() as stack:
+        server = stack.enter_context(studio.ThreadingHTTPServer(("127.0.0.1", 0), studio.Handler))
+        server.preview = studio.Preview()
+        server.preview.update({"place_prompt": 4}, bytes(rt.MAP))
+        server.offline = True
+        thread = threading.Thread(target=server.serve_forever, args=(.02,), daemon=True)
+        thread.start()
+        stack.callback(thread.join)
+        stack.callback(server.shutdown)
+        http = HTTPConnection(*server.server_address, timeout=5)
+        stack.callback(http.close)
+        opener = stack.enter_context(patch.object(places.urllib.request, "build_opener"))
+        download = opener.return_value.open
+
+        def request(status, headers=None):
+            http.request("POST", "/places", json.dumps(query), {"X-FCM": "studio"} if headers is None else headers)
+            reply = http.getresponse()
+            assert reply.status == status and reply.getheader("Cache-Control") == "no-store"
+            return reply.read()
+
+        request(400)
+        server.offline = False
+        request(400, {})
+        download.assert_not_called()
+        download.return_value = io.BytesIO(place_fixture().encode())
+        query["query"] = "Café & Park"
+        assert json.loads(request(200)) == matches
+        url = urlsplit(download.call_args.args[0].full_url)
+        assert (url.scheme, url.netloc, url.path) == ("https", "photon.komoot.io", "/api/")
+        assert parse_qs(url.query) == {"q": [query["query"]], "limit": ["4"], "lang": ["en"]}
+        server.preview.next_search = 0
+        download.side_effect = OSError(query["query"])
+        assert not request(503)
+    print("PASS: GeoJSON, explicit search, offline refusal, lookup failure and one-frame site selection")
+
+
 def weather_packets(java_jar=None):
     """Build the six NOAA shapes locally, with deliberate gaps and bad records."""
     stamp = "2026-12-25T02:35:00Z"
@@ -207,12 +308,14 @@ def check_android(jar, feeds, invalid, packets):
     java = Path(os.environ["JAVA_HOME"]) / "bin"
     with tempfile.TemporaryDirectory(prefix="Weather test ") as folder:
         work = Path(folder)
+        (work / "places.json").write_text(place_fixture())
         for kind, text in enumerate(feeds):
             (work / f"{kind}.txt").write_text(text)
             (work / f"{kind}.bad").write_text(invalid[kind])
             (work / f"{kind}.bin").write_bytes(packets[kind])
         subprocess.run([java / "javac", "--release", "8", "-cp", os.pathsep.join((jar, str(sdk))),
                         "-d", work, ROOT / "examples/observatory/android/WeatherFeeds.java",
+                        ROOT / "examples/observatory/android/Places.java",
                         ROOT / "examples/observatory/android/Contacts.java",
                         ROOT / "tests/WeatherTest.java"], check=True)
         subprocess.run([java / "java", "-cp", os.pathsep.join((jar, folder)),
@@ -237,7 +340,8 @@ def weather_session(root):
         assert threads.call_count == 2
     with patch.object(weather, "fetch", side_effect=AssertionError("unexpected network call")) as fetch:
         offline = weather.Client(offline=True)
-        assert not offline.inputs(0)
+        with patch.object(weather.time, "time", return_value=utc*60):
+            assert offline.inputs(0) == [utc, 0]  # Sky has a clock before Weather opens.
         assert offline.inputs(25)[1:] == [25]
         client = weather.Client()
         client.due = [float("inf")]*len(packets)
@@ -257,7 +361,7 @@ def weather_session(root):
 
     program, trace = root / "wx", root / "wx.jsonl"
     # Replay below uses a clean one-shot build. The live build should
-    # reuse all seven translation units, including the large catalog.
+    # reuse all translation units, including the large catalog.
     cache = {}
     rt.compile_app(rt.DEFAULT_APP, program, cache)
     objects = {obj: obj.stat().st_mtime_ns for obj in cache}
@@ -332,15 +436,81 @@ def weather_session(root):
         resumed, tiles = sky.frame(rt.frame_input(.05, (0,0,0), False, False, controls)+[utc+17,0])
         assert tiles[:rt.MAP] == rt.FULL and not resumed["weather"]
         assert any(r["id"] == "Star chart" for r in resumed["regions"])
+        def tap(x, y):
+            frame(x,y,1,[utc+17,0])
+            return frame(x,y,0,[utc+17,0])[0]
+
+        def regions(meta):
+            return {r["id"] for r in meta["regions"]}
+
+        assert "Apply" not in regions(tap(410,500))
+        ticket = tap(180,376)["place_prompt"]
+        assert ticket and frame(0,0,0,[utc+17,0])[0]["place_prompt"] == ticket
+        assert not frame(0,0,0,[utc+17,0,[ticket]])[0]["place_prompt"]
+        new_ticket = tap(180,376)["place_prompt"]
+        assert new_ticket > ticket
+        stale = frame(0,0,0,[utc+17,0,[ticket,0,0]])[0]
+        assert stale["place_prompt"] == new_ticket and "Apply" not in regions(stale)
+        filled = frame(0,0,0,[utc+17,0,[new_ticket,38.1,-85]])[0]
+        assert not filled["place_prompt"] and "Apply" in regions(filled)
+        controls.update(paused=1, speed=4)
+        local = tap(1100,410)
+        assert {"Local horizon", "Catalog"} <= regions(local) and not local["weather"]
+        assert frame(0,0,0,[utc+17,0])[0]["reused"]
+        meta, delta = frame(0,0,0,[utc+18,0])
+        assert not meta["reused"] and len(delta)>rt.MAP and not meta["weather"]
+        assert "Local horizon" not in regions(tap(295,82))
+        assert "Local horizon" in regions(tap(295,82))
+        assert "Plane model" in regions(tap(1060,90))
+        assert "Search results" in regions(tap(963,30))
+        tap(963,30)
         assert frame(850,30,1,[utc+17,0])[0]["weather"] == 25
         frame(850,30,0,[utc+17,0])
+        surface = tap(325,130)
+        assert "My site" in regions(surface) and surface["weather"] == 28
+        # Pin at 38.1 N, 85 W. Check the readout separately from dots on
+        # the globe. Both boundary stations project within the 12 px aim
+        # radius; only the first is within 250 km of this site.
+        def station(name, lat, at=utc):
+            return struct.pack(">4sIHHBBBB", name, at, 9000+round(lat*100), 9500, 105, 3, 255, 1)
+
+        def readout_changed(*reports):
+            packet = packets[2][:5] + b"".join(reports)
+            _, data = frame(0,0,0,[utc+17,0,base64.b64encode(packet).decode("ascii")])
+            mask = int.from_bytes(data[:rt.MAP], "little")
+            return any(mask & (1 << (y*60+x)) for y in range(18,23) for x in range(3,19))
+
+        near = packets[2][5:]
+        expired = station(b"OLD1",38.1,utc-74)
+        inside, outside = station(b"EDGE",40.34), station(b"AWAY",40.35)
+        assert not readout_changed(inside, expired, near)
+        assert readout_changed(inside, expired)
+        assert readout_changed(outside)
+        assert not readout_changed(expired, station(b"FAR1",-12))
+        assert readout_changed(near)
+        tap(510,500)
+        tap(830,500)
+        tap(1085,30)
         new = rt.Worker(program, worker)
         stack.callback(new.close)
         assert new.restored
         meta, _ = new.frame(rt.frame_input(.05, (0,0,0), False, False, controls)+[utc+16,0])
-        assert meta["updated"] == [utc]*6 and meta["weather"] == 25
+        assert meta["updated"] == [utc]*6 and meta["weather"] == 25 and "My site" in regions(meta)
+        assert "Clear site" in regions(tap(410,500))
+        assert "My site" not in regions(tap(125,432))
+        assert "Catalog" not in regions(tap(358,30))
     assert "PASS: Observatory" in run("test", "--replay", trace)
-    print("PASS: offline weather products, refresh failures, six feeds, Sky controls, reload and replay")
+    assert [values[-1] for values, _ in rt.replay(trace) if isinstance(values[-1], list)] == [
+        [ticket], [ticket,0,0], [new_ticket,38.1,-85]]
+    malformed = root / "invalid-site.jsonl"
+    values = rt.frame_input(.05, studio.IDLE, False, False, rt.DEFAULTS) + [utc, 0, [1, 91, 0]]
+    malformed.write_text(json.dumps([values, 0]) + "\n")
+    try:
+        list(rt.replay(malformed))
+        raise AssertionError("Accepted invalid coordinates in recording")
+    except ValueError as error:
+        assert "frame 1" in str(error)
+    print("PASS: offline weather, six feeds, local sky clock, site controls, reload and replay")
 
 
 def session(app, trace):
@@ -464,6 +634,7 @@ if len(sys.argv) == 3 and sys.argv[1] == "--weather-java":
 if len(sys.argv) != 1:
     sys.exit("Usage: tests/studio.py [--weather-java PATH_TO_ANDROID_JSON_JAR]")
 preview_input()
+place_controls()
 device_link()
 with tempfile.TemporaryDirectory(prefix="Studio test ") as tmp:
     weather_session(Path(tmp))

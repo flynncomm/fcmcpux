@@ -1,6 +1,6 @@
 #include "tiles.h"
 #include "weather.h"
-#include "sky.h"
+#include "observer.h"
 #include "require_assert.h"
 #include <limits.h>
 #include <math.h>
@@ -337,11 +337,130 @@ static void astronomy(void)
     assert(fabsf(u.x-(q.x-p.x)/len)<.002f && fabsf(u.y-(q.y-p.y)/len)<.002f);
 }
 
+static void observer_geometry(void)
+{
+    /* Independent PyEphem fixed-J2000 references, 2026-12-25 02:35 UTC.
+     * Observer pressure and elevation zero; no atmospheric refraction. */
+    static const struct {
+        Site site;
+        float alt, az, sun;
+        int rise, transit, set;
+    } cases[]={
+        {{34.1182187,-118.3002933,true},82.3169f,342.7929f,-21.1651f,919,1424,493},
+        {{0,0,true},-22.9440f,315.9253f,-45.6770f,593,952,1311},
+        {{-33.86,151.21,true},-19.9434f,52.8369f,76.3600f,135,349,563}
+    };
+    SkyVector m31=sky_basis(10.6847917f,41.2690556f).sight;
+    for (size_t i=0; i<sizeof cases/sizeof *cases; ++i) {
+        Horizon h=sky_horizon(cases[i].site,29969435);
+        SkyLook l=sky_look(&h,m31);
+        assert(fabsf(l.alt-cases[i].alt)<.02f && fabsf(l.az-cases[i].az)<.1f);
+        assert(abs(l.rise-cases[i].rise)<=1 && abs(l.transit-cases[i].transit)<=1 &&
+               abs(l.set-cases[i].set)<=1);
+        assert(fabsf(sky_look(&h,h.sun).alt-cases[i].sun)<.03f);
+        l=sky_look(&h,h.axes.sight);
+        assert(l.alt>89.999f && isnan(l.az));
+        l=sky_look(&h,h.axes.east);
+        assert(fabsf(l.alt)<.001f && fabsf(l.az-90)<.001f && abs(l.transit-359)<=1);
+        l=sky_look(&h,h.pole);
+        assert(fabs((double)l.alt-h.site.lat)<.001 && l.transit==-1 && l.rise==-1 && l.set==-1);
+    }
+    for (int sign=-1; sign<=1; sign+=2) {
+        Horizon h=sky_horizon((Site){64*sign,-85,true},29969435);
+        SkyLook l=sky_look(&h,m31);
+        assert(l.alt*sign>0 && l.rise==-1 && l.set==-1 && l.transit>=0);
+        h=sky_horizon((Site){90*sign,180,true},29969435);
+        l=sky_look(&h,m31);
+        assert(isnan(l.az) && l.alt*sign>41 && l.transit==-1 && l.rise==-1 && l.set==-1);
+    }
+    /* Tangency at J2000 and the same site on either side of the date line. */
+    Horizon h=sky_horizon((Site){45,180,true},15778800);
+    assert(sky_look(&h,sky_basis(80,45).sight).rise==-1);
+    assert(sky_look(&h,sky_basis(80,44.99f).sight).rise>=0);
+    Horizon west=sky_horizon((Site){45,-180,true},15778800);
+    assert(fabsf(sky_look(&h,m31).alt-sky_look(&west,m31).alt)<.001f);
+    Station p={.lat=0,.lon=179.9f};
+    assert(fabsf(weather_distance(&p,-179.9f,0)-22.24f)<.01f);
+    assert(weather_distance(&p,p.lon,p.lat)==0);
+    p.lat=90;
+    assert(weather_distance(&p,0,90)<.01f && weather_distance(&p,0,-90)>20000);
+}
+
+/* Press a named key in a fresh stage. Only the persistent editor state
+ * should affect the result, even after reloading the renderer. */
+static bool enter(SiteEditor *edit, Site *site, Site *preview, const char *key)
+{
+    FcmStage s={0};
+    FcmInput input={0};
+    Site aim={-33.86,151.21,true};
+    for (int pass=0; pass<2; ++pass) {
+        assert(fcm_begin(&s,view_frame(a),input));
+        bool changed=site_editor(&s,edit,site,aim,&weather,preview);
+        fcm_end(&s);
+        assert(!s.overflow);
+        if (!key || pass) return changed;
+        for (int i=0; i<s.count; ++i) {
+            const FcmRegion *r=&s.regions[i];
+            if (!strcmp(r->id,key))
+                input.touch=(FcmTouch){(uint16_t)(r->x+r->w/2),(uint16_t)(r->y+r->h/2),true};
+        }
+        assert(input.touch.pressed);
+    }
+    return false;
+}
+
+static void site_controls(void)
+{
+    SiteEditor edit={0};
+    Site site={0}, draft={0};
+    site_open(&edit,site);
+    const char *keys[]={"9","1","Lon","1","8","0",".",".","0","0","0","0","0","1","9","+/-"};
+    for (size_t i=0; i<sizeof keys/sizeof *keys; ++i)
+        assert(!enter(&edit,&site,&draft,keys[i]) && !draft.active && !site.active);
+    assert(!strcmp(edit.number[1],"-180.000001"));
+    assert(!enter(&edit,&site,&draft,"Delete") && !draft.active);
+    assert(!enter(&edit,&site,&draft,"Latitude"));
+    assert(!enter(&edit,&site,&draft,"9") && draft.active && draft.lat==9);
+    assert(!enter(&edit,&site,&draft,"0") && draft.active && draft.lon==-180);
+    assert(enter(&edit,&site,&draft,"Apply") && site.active && site.lat==90 && !edit.open);
+    site_open(&edit,site);
+    assert(!enter(&edit,&site,&draft,"Use map aim") && draft.lat==-33.86 && draft.lon==151.21);
+    assert(!enter(&edit,&site,&draft,"Cancel") && !edit.open && site.lat==90);
+    site_open(&edit,site);
+    assert(!enter(&edit,&site,&draft,"Clear") && !draft.active);
+    assert(!enter(&edit,&site,&draft,"Address / paste"));
+    int first=weather.place_prompt;
+    assert(first>0 && edit.pending);
+    weather.place_reply=-first;
+    assert(!enter(&edit,&site,&draft,NULL) && !edit.pending && !weather.place_prompt);
+    assert(!enter(&edit,&site,&draft,"Address / paste") && weather.place_prompt!=first);
+    weather.place_reply=first;
+    assert(!enter(&edit,&site,&draft,NULL) && !draft.active && edit.pending);
+    weather.place_reply=edit.ticket;
+    weather.place_lat=(double)NAN;
+    assert(!enter(&edit,&site,&draft,NULL) && !draft.active);
+    weather.place_lat=34.1182187;
+    weather.place_lon=-181;
+    assert(!enter(&edit,&site,&draft,NULL) && !draft.active);
+    weather.place_lon=-118.3002933;
+    assert(!enter(&edit,&site,&draft,NULL) && draft.active && !edit.pending && site.lat==90);
+    assert(!strcmp(edit.number[0],"34.118219") && !strcmp(edit.number[1],"-118.300293"));
+    weather.place_reply=0;
+    assert(!enter(&edit,&site,&draft,"Address / paste"));
+    assert(!enter(&edit,&site,&draft,"Longitude") && !edit.pending);
+    weather.place_reply=edit.ticket;
+    weather.place_lon=0;
+    assert(!enter(&edit,&site,&draft,NULL) && draft.lon==-118.300293);
+    assert(enter(&edit,&site,&draft,"Clear site") && !site.active && !edit.open);
+    memset(&weather,0,sizeof weather);
+    puts("PASS: observer geometry, UTC events, polar limits, station distances, keypad and dialog replies");
+}
+
 static void sky_touch(FcmStage *s, SkyView *v, int x, int y, bool down)
 {
     FcmInput in={.touch={(uint16_t)x,(uint16_t)y,down}};
     assert(fcm_begin(s,view_frame(a),in));
-    sky_view(s,v,fcm_theme(0));
+    sky_view(s,v,fcm_theme(0),NULL);
     fcm_end(s);
     assert(!s->overflow && s->canvas.right==VIEW_W && s->canvas.bottom==VIEW_H);
 }
@@ -574,6 +693,8 @@ int main(void)
     products();
     tiles();
     astronomy();
+    observer_geometry();
+    site_controls();
     sky_controls();
     scene();
     puts("PASS: canvas, clipping, input, inspection, tile deltas, weather grids and Observatory");

@@ -43,6 +43,7 @@ def display_kit(work, version):
     run("tar", "-xzf", name, cwd=work)
     kit = work / "fcmcpux-display"
     run("shasum", "-a", "256", "-c", "SHA256SUMS", cwd=kit)
+    assert "](examples/observatory/README.md#observer-location)" in (kit / "README.md").read_text()
     meta = json.loads((kit / "manifest.json").read_text())
     assert meta["version"] == version and meta["protocol"] == 1 and meta["packet_bytes"] == 64
     for path in ("nucleo/main.c", "nucleo/Makefile", "nucleo/memory.ld", "p4/main/panel.c", "p4/main/batch.h",
@@ -68,6 +69,8 @@ def display_kit(work, version):
     assert "PASS: Android" in run("make", "check", cwd=android)
     assert "apk.py observatory" in run("make", "-n", "observatory", cwd=android)
     for item in ("examples/observatory/android/WeatherFeeds.java", "examples/observatory/android/Contacts.java",
+                 "examples/observatory/android/Places.java", "tools/studio/places.py",
+                 "examples/observatory/observer.c", "examples/observatory/observer.h",
                  "examples/observatory/fcm.json", "tests/WeatherTest.java", "include/fcmcpux_app.h",
                  "examples/observatory/catalog.inc", "tools/sky.py", meta["catalog"]["notice"]):
         assert (kit / item).is_file()

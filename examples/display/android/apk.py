@@ -105,7 +105,8 @@ def build(version=None, checksum=None, *, application=None):
         sources = ["-O3", "-flto", f"-fmacro-prefix-map={application.parent}=app",
                    *config.flags(), "-I", scene, resources / "native.c", application, *config.sources,
                    "../../../src/canvas.c", "../../../src/stage.c", "../../../src/display.c"]
-        java = [resources / "ObservatoryActivity.java", resources / "WeatherFeeds.java", resources / "Contacts.java"]
+        java = [resources / name for name in
+                ("ObservatoryActivity.java", "WeatherFeeds.java", "Contacts.java", "Places.java")]
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         stage = Path(tmp)
         lib = stage / "libfcmcpux.so"

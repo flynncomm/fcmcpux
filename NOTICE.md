@@ -23,6 +23,11 @@ Observatory's optional Weather view uses runtime data from NOAA's
 screenshot shows NOAA data rendered by Observatory. No live data cache
 is packaged.
 
+Optional address search uses [Photon](https://photon.komoot.io/) and
+data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright)
+under the Open Database License. Results are fetched on request. The kit
+does not include a geocoding database.
+
 Observatory's [Sky catalog and credits](examples/observatory/SKY.md)
 cover the separately licensed `catalog.inc` in the display kit and
 Observatory APK. The adapted data is [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/):

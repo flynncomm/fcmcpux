@@ -70,7 +70,8 @@ static void quote(FILE *out, const char *p)
 
 static void report(FILE *out, const FcmStage *s, uint64_t elapsed, size_t bytes, const Weather *w)
 {
-    fprintf(out, "{\"weather\":%u,\"failed\":%u,\"updated\":[", w ? w->request : 0, w ? w->failed : 0);
+    fprintf(out, "{\"place_prompt\":%d,\"weather\":%u,\"failed\":%u,\"updated\":[",
+            w ? w->place_prompt : 0, w ? w->request : 0, w ? w->failed : 0);
     for (int i=0; w && i<PRODUCTS; ++i) fprintf(out, "%s%u", i ? "," : "", w->at[i]);
     fprintf(out, "],\"bytes\":%zu,\"ns\":%" PRIu64 ",\"calls\":%u,\"selected\":%d,\"reused\":%d,"
             "\"overflow\":%d,\"cpu\":%.9g,\"ram\":%.9g,\"theme\":%u,\"speed\":%.9g,"
@@ -114,14 +115,20 @@ static int render(FILE *in, FILE *out, void *state)
         FcmInput input = {0};
         int down, remote, studio, paused, inspect;
         unsigned utc, failed, count;
-        if (sscanf(line, "%f %hu %hu %d %d %d %f %f %u %f %f %d %d %u %u %u", &input.seconds,
+        int ticket;
+        double lat, lon;
+        if (sscanf(line, "%f %hu %hu %d %d %d %f %f %u %f %f %d %d %u %u %u %d %lf %lf", &input.seconds,
                    &input.touch.x, &input.touch.y, &down, &remote, &studio, &input.cpu,
                    &input.ram, &s.theme, &s.speed, &s.scale, &paused, &inspect,
-                   &utc, &failed, &count) != 16 || count > PRODUCTS || (count && !weather)) return 1;
+                   &utc, &failed, &count, &ticket, &lat, &lon) != 19 ||
+            count > PRODUCTS || (count && !weather)) return 1;
         if (weather) {
             weather->now = utc;
             weather->failed = failed;
             weather->request = 0;
+            weather->place_reply = ticket;
+            weather->place_lat = lat;
+            weather->place_lon = lon;
         }
         for (unsigned i=0; i<count; ++i) {
             if (fread(tiles,1,4,in) != 4) return 1;

@@ -18,13 +18,13 @@ HEADERS = ("fcmcpux.h", "fcmcpux_terminal.h", "fcmcpux_raylib.h", "fcmcpux_displ
 STUDIO = ("fcm", "include/fcmcpux_canvas.h", "include/fcmcpux_stage.h", "include/fcmcpux_app.h", "src/canvas.c",
           "src/stage.c", "tools/studio/worker.c", "tools/studio/starter.c",
           "tools/studio/runtime.py", "tools/studio/studio.py", "tools/studio/weather.py",
-          "tools/studio/index.html", "tools/studio/project.py", "tools/sky.py",
+          "tools/studio/index.html", "tools/studio/project.py", "tools/studio/places.py", "tools/sky.py",
           "tests/canvas.c", "tests/studio.py", "tests/WeatherTest.java", "tests/require_assert.h")
 OBSERVATORY = ("README.md", "app.c", "app.h", "fcm.json", "land.inc", "tiles.h", "weather.h",
-               "sky.h", "sky.c", "catalog.c", "catalog.inc", "SKY.md",
+               "sky.h", "sky.c", "catalog.c", "catalog.inc", "SKY.md", "observer.c", "observer.h",
                "android/AndroidManifest.xml", "android/native.c",
                "android/ObservatoryActivity.java", "android/WeatherFeeds.java", "android/Contacts.java",
-               "android/res/drawable/orbit.xml")
+               "android/Places.java", "android/res/drawable/orbit.xml")
 DISPLAY = ("demo.c", "pattern.h", "nucleo/.gitignore", "nucleo/Makefile",
            "nucleo/main.c", "nucleo/memory.ld", "p4/.gitignore", "p4/CMakeLists.txt",
            "p4/sdkconfig.defaults", "p4/dependencies.lock", "p4/main/CMakeLists.txt",
@@ -161,7 +161,7 @@ def display_kit(version):
     files = {name: Path(name).read_bytes() for name in (
         "LICENSE", "include/fcmcpux_display.h", "src/display.c", "tests/display.c", *STUDIO)}
     files["README.md"] = Path("examples/display/README.md").read_bytes().replace(
-        b"](../observatory/README.md)", b"](examples/observatory/README.md)")
+        b"](../observatory/", b"](examples/observatory/")
     for item in DISPLAY:
         path = Path("examples/display") / item
         files[path.as_posix()] = path.read_bytes()

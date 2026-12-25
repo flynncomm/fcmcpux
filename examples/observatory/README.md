@@ -42,7 +42,62 @@ ID using the touch keyboard. Try `M31`, `M51`, `NGC4565`, `M42`, `LMC` or `Siriu
 - Tap the source line below the object card for a legend. Read
   [Sky data and credits](SKY.md) for units, conventions, catalog limits,
   licensing and how to regenerate or extend the table. The C code is MIT;
-  the adapted data is CC BY-SA 4.0. Sky needs no location or network.
+  the adapted data is CC BY-SA 4.0. The atlas works without a location or
+  a network connection.
+
+## Observer location
+
+Tap **Location** in **Sky** or **Weather**. Try Griffith Observatory in
+Los Angeles: `34.118219, -118.300293`. Choose one way to place the pin:
+
+- **Keypad:** Enter latitude (−90 to 90), then tap **Lon** and enter
+  longitude (−180 to 180). Use **+/−** for south or west. Tap a field to
+  replace it, **Delete** to trim one digit, or **Clear** to empty that field.
+- **Address / paste:** Paste two decimal numbers in latitude, longitude
+  order and choose **Use coordinates**. A space also works as a separator.
+  For an address, city or landmark, choose **Search online**, then pick
+  one of up to four matches. Include the city and country to narrow the
+  results. The dialog appears on standalone Android or in the Studio
+  browser, including when the phone is a USB preview.
+- **Use map aim:** First tap or drag the Weather globe to put the crosshair
+  where you want to observe. Open **Location** and copy that point.
+
+Check the coordinates and globe preview, then **Apply** to use the same
+site in both tabs. **Cancel** leaves the previous site alone. **Clear site**
+removes it. The site lives in the current activity or Studio session and
+survives a compatible Studio reload. No GPS permission is needed.
+
+**Privacy:** The keypad, map and coordinate paste work offline. Only
+**Search online** sends the search text to [Photon](https://photon.komoot.io/)
+over HTTPS. Results use © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
+The public server is for occasional searches and may be unavailable.
+Studio and Android pass only the selected coordinates to the C scene.
+The NOAA requests use global products and contain no site coordinates.
+Studio recordings include selected coordinates and touches, even if you
+cancel before applying the pin. Keep recordings private when needed.
+
+### Reading the local sky
+
+Select an object or open **Find** to see its current altitude and bearing.
+The arrow on the compass points toward the object, measured clockwise
+from true north. The gold dot points toward the Sun and becomes a ring
+when the Sun is below the horizon. The violet line on the atlas marks
+your horizon; the dim side lies below it. The chart keeps its celestial
+orientation as the horizon moves.
+
+The altitude curve runs from now to 24 hours ahead, with ticks every six
+hours. Mint marks the part above the horizon; gold shading marks daylight.
+**Rise**, **Set** and **Peak** (upper transit) give the next occurrence
+of each event in UTC. A trailing **+** means the next UTC day. **Always
+above** and **Always below** indicate no horizon crossing. Tap **?>**
+for the legend. **Compare planes** shows angles to your horizon, including
+the selected disk tilt when available. Switch between **Catalog** and
+**Local sky** to compare the original measurements with your view.
+
+Sky uses the current UTC minute even when the simulation is paused or
+sped up. The [calculation notes](SKY.md#local-horizon-and-event-times)
+explain geometric limits. Terrain, cloud, atmospheric refraction and
+sky brightness can all affect what you see.
 
 ## Earth and solar weather
 
@@ -50,9 +105,14 @@ Tap **Weather** in Studio or the standalone Android app. Drag to rotate
 the map, or tap a point to center it under the crosshair. **North** and
 **South** put a pole at the center. **Day** centers the point where the Sun
 is directly overhead. The gold line is the current day/night boundary,
-computed from the device or host UTC clock. **Reset** returns to the
-northern aurora view. The simulation speed and Hold controls have no
-effect on weather.
+computed from the device or host UTC clock. The simulation speed and Hold
+controls have no effect on weather.
+
+With an observer location, **Site** labels the crosshair and changing
+layers keeps it centered there. Moving the globe switches the label to
+**Aim** and leaves the site marked in violet when it faces you. Tap
+**My site** to return. **Reset** opens Aurora at your site or, without
+one, over northern Canada.
 
 | Layer | How to read it |
 | --- | --- |
@@ -62,10 +122,12 @@ effect on weather.
 
 The aurora and radio readouts interpolate between adjacent grid points.
 The surface layer draws individual reports received in the latest station
-cache, excluding observations over 90 minutes old. The station under the
-crosshair is the nearest within 12 logical pixels. **Newest** refers to
-the latest observation anywhere in the cache. Check **Report** for the
-selected station's actual observation time.
+cache, excluding observations over 90 minutes old. At **Site** it shows
+the closest reporting station within 250 km and its approximate distance.
+Conditions at your site can differ from the station's. In **Aim** mode
+the crosshair selects the closest report within 12 logical pixels.
+**Newest** refers to the latest observation anywhere in the cache. Check
+**Report** for the selected station's actual observation time.
 
 **Aurora** and **Surface** chart the last six hours of NOAA's
 [estimated planetary Kp](https://services.swpc.noaa.gov/json/planetary_k_index_1m.json)
@@ -96,8 +158,8 @@ the initial downloads. Source timestamps are UTC and publication can lag.
   reading retained after a failed refresh. **Stale** hides readings after
   15 minutes (30 for the newest METAR) or when an aurora forecast expires.
   The base globe and calculated sunlight remain usable.
-- `./fcm dev --offline` disables weather requests. Tests and recording
-  replay never contact NOAA. Standalone Android keeps the last successful
+- `./fcm dev --offline` disables weather and address requests. Tests and
+  replay never contact NOAA or Photon. Standalone Android keeps the last successful
   products in memory for the life of the activity.
 - After the tab animation settles, Observatory reuses the rendered globe
   until an input, a display setting, a product update or the UTC minute
@@ -206,6 +268,8 @@ sibling `dial.c` and add it to the project:
 `sources` lists additional C filenames in that directory. The host and
 Android build use the same list. Add `"host_stats"` to `services` for Mac
 CPU and RAM samples, or `"weather"` to enable the Observatory adapter.
+That adapter provides the UTC minute for Sky, handles explicit address
+lookups and fetches the NOAA products the scene requests.
 An empty list skips both services and the weather cache. Projects without
 `fcm.json` keep the original defaults: both services and the USB button
 are enabled. Disabling `usb_button` frees the lower-right touch area on
@@ -272,9 +336,11 @@ python3 -B tests/studio.py
 ```
 
 Recordings store per-frame input, settings, sampled Mac statistics and
-CRC-32 of the encoded tile update. Weather sessions also record UTC minutes,
-feed status and normalized product updates for offline replay. The samples
-are included only when they arrive. A recording starts with a fresh app
+CRC-32 of the encoded tile update. With the weather service enabled they
+also record UTC minutes, feed status and normalized product updates.
+The location dialog records a ticket on dismissal or a ticket and selected
+coordinate pair on confirmation. Search text and result labels stay out
+of the recording. A recording starts with a fresh app
 and ends at the first successful reload or session exit. Use a new path
 and replay with the same app, compiler and machine. A different floating
 point implementation can change pixel rounding. Replay reports the first
@@ -284,8 +350,8 @@ For an optional cross-platform check, set `JAVA_HOME` and `ANDROID_HOME`
 as above and run `python3 -B tests/studio.py --weather-java /path/to/android-json.jar`.
 CI uses `com.vaadin.external.google:android-json:0.0.20131108.vaadin1` from
 Maven Central for the host JVM only. This check compares all six normalized
-products byte for byte and exercises retries, a long absence from Weather
-and Android touch cancellation.
+products byte for byte and exercises retries, a long absence from Weather,
+Android touch cancellation, coordinate parsing and place results.
 
 The globe uses Natural Earth 5.1.2 public-domain 1:110m land data. The
 source checkout can regenerate `land.inc` with `python3 -B tools/earth.py`.

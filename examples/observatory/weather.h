@@ -20,6 +20,10 @@ typedef struct {
 
 typedef struct Weather {
     unsigned now, request, failed, at[PRODUCTS], forecast, generation;
+    /* Observer editor ↔ adapter. Only a chosen coordinate pair crosses this
+     * boundary. Echo the prompt for one frame, negated on dismissal. */
+    int place_prompt, place_reply;
+    double place_lat, place_lon;
     uint8_t oval[181*360], kp[360], scales[3];
     uint16_t radio[90*90]; /* tenths of MHz */
     unsigned max_radio;
@@ -27,6 +31,15 @@ typedef struct Weather {
     Station stations[STATIONS];
     int count;
 } Weather;
+
+/* Great-circle distance in km. All coordinates are degrees, east positive. */
+static inline float weather_distance(const Station *p, float lon, float lat)
+{
+    const float rad=.017453292519943295f;
+    float a=sinf((p->lat-lat)*rad*.5f), b=sinf((p->lon-lon)*rad*.5f);
+    float h=a*a+cosf(lat*rad)*cosf(p->lat*rad)*b*b;
+    return 12742*asinf(sqrtf(fminf(1,fmaxf(0,h))));
+}
 
 static inline unsigned weather_u16(const uint8_t *p)
 {

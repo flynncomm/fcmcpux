@@ -180,10 +180,10 @@ class Client:
         self.finished.put((kind, stamp, packet, time.monotonic()))
 
     def inputs(self, request):
-        """Only new packets enter the wire stream and the replay log."""
-        if not request and not any(self.due) and not self.failed:
-            return []
+        """Local sky always needs UTC. Only new weather packets enter the replay log."""
         now, utc = time.monotonic(), int(time.time() // 60)
+        if not request and not any(self.due) and not self.failed:
+            return [utc, 0]
         updates = []
         # Leaving Weather stops new requests. Completed downloads still belong
         # in the cache and replay stream, including after sleep or a long pause.

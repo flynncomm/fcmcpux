@@ -29,9 +29,11 @@ Its **Sky** tab includes an offline chart and a rotatable comparison of
 galactic and solar planes. See `examples/observatory/SKY.md` for catalog
 credits and the separate CC BY-SA 4.0 data license.
 Its **Weather** tab fetches NOAA aurora, radio absorption, space weather
-and surface station data on demand. `./fcm dev --offline` disables those
-requests in Studio. The portable display and graphics libraries do no
-networking.
+and surface station data on demand. Both tabs share an optional
+[observer location](../observatory/README.md#observer-location). Enter
+coordinates offline or explicitly search for an address with Photon.
+`./fcm dev --offline` disables weather and address requests in Studio.
+The portable display and graphics libraries do no networking.
 
 The optional graphics sources are `src/canvas.c` and `src/stage.c`.
 They use C math functions and caller-owned storage. Include

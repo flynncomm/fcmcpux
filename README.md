@@ -30,9 +30,15 @@ rotate the diagram and see both possible tilts for Andromeda.
 [Controls](examples/observatory/README.md#sky-and-galaxy-planes) ·
 [Catalog sources and CC BY-SA 4.0 credits](examples/observatory/SKY.md)
 
-![Observatory Sky with the galactic equator, ecliptic and solar equator on a J2000 star chart](assets/sky.png)
+![Observatory Sky showing the Triangulum Galaxy above the local horizon at Griffith Observatory](assets/sky.png)
 
-![Andromeda’s modeled disk compared with three reference planes at a common center](assets/planes.png)
+Choose **Location** in Sky or Weather. Enter decimal latitude and longitude
+offline, use the Weather crosshair, or search online for an address or
+landmark. Check the globe and tap **Apply**. Sky shows where to look, the
+next rise, peak and set in UTC, and a 24-hour altitude plot. **Compare
+planes** adds the local horizon in violet. [Location and privacy](examples/observatory/README.md#observer-location)
+
+![Andromeda’s modeled disk compared with the local horizon and three reference planes at a common center](assets/planes.png)
 
 Open **Weather** for NOAA's aurora forecast, modeled HF radio absorption,
 and observed weather at reporting stations. Tap the globe to inspect a
