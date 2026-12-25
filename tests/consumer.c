@@ -1,6 +1,7 @@
-/* Link the three headers from a host using the documented C contract.
+/* Link the public headers from a host using the documented C contract.
  * No raylib or libvterm header in the host. No window, shell or PTY. */
 #include "fcmcpux.h"
+#include "fcmcpux_display.h"
 #include "fcmcpux_raylib.h"
 #include "fcmcpux_terminal.h"
 #include <stdlib.h>
@@ -9,6 +10,10 @@
 static void emit(const char *bytes,size_t count,void *user)
 {
     if(count==1 && *bytes=='x') ++*(int*)user;
+}
+static bool feed(const uint8_t *bytes,size_t count,void *user)
+{
+    return fcm_terminal_feed((FcmTerminal *)user,(const char *)bytes,count);
 }
 int main(void)
 {
@@ -21,11 +26,16 @@ int main(void)
     assert(fcm_panel_at(l,l->panels[FCM_TERMINAL].x,l->panels[FCM_TERMINAL].y)==FCM_TERMINAL);
     assert(fcm_changed_span(NULL,NULL,0).end==0);
     fcm_terminal_type(t,'x',0);
-    assert(writes==1 && fcm_terminal_feed(t,"x",1));
+    uint16_t rgb=0;
+    FcmDisplay panel={{&rgb,1,1,1,1,false},FCM_DISPLAY_REMOTE|FCM_DISPLAY_CAPTURE,NULL,feed,t};
+    FcmDraw remote={fcm_display_receive,&panel};
+    const uint8_t sample=0xe0;
+    assert(fcm_display_capture(&panel,&sample,1,1,1,1) && rgb==0xf800);
+    assert(writes==1 && fcm_draw_terminal(remote,(const uint8_t *)"x",1));
     const FcmTermView *v=fcm_terminal_view(t,true);
     assert(v && v->cells[0].chars[0]=='x');
     fcm_terminal_destroy(t);
     fcm_destroy(ui);
-    puts("PASS: external C consumer, model and layout only");
+    puts("PASS: external consumer, display, model and layout without graphics");
     return 0;
 }

@@ -14,6 +14,17 @@ Make 3.81 and Python's standard library.
   headless suite, compiles the window tests, and tests an offline consumer.
   A nonzero exit means failure. Choose a separate relative `BUILD` without
   spaces for each concurrent configuration.
+- `make BUILD=build/agent test-display demo-display display-kit` works
+  without fetching desktop dependencies. Keep `src/display.c` freestanding.
+  The [board guide](examples/display/README.md) covers the separate vendor
+  tools for `remote`, `capture`, `both` and the RAM-only S3 probe. Build
+  the S3 panel image separately. Host tests cannot verify wiring.
+- `make -C examples/display/android check` tests the Android panel and
+  host protocol offline. `apk` needs the Android SDK, NDK and JDK 17.
+  Never package the local test signing key or install on an implicit device.
+  `showcase` and `check-physics` opt into pinned Box2D; `freedoom-host`
+  builds a separate GPL host without game data. `make btop-host` builds
+  the macOS monitor. See the [USB instructions](examples/display/README.md#android-showcase).
 - `make -j4 BUILD=build/agent new APP=build/agent/demo` creates an editable
   project in a fresh directory. `make -C build/agent/demo check` needs no
   display. `make -C build/agent/demo bundle` also signs a local `.app`.

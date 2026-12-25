@@ -39,8 +39,26 @@ static char **shell_environment(void)
 
 bool session_start(Session *s, int columns, int rows, bool smoke)
 {
+    char *live[] = {"bash", "--login", "-i", NULL};
+    char *test[] = {"bash", "--noprofile", "--norc", "-i", NULL};
+    char *isolated[] = {"TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=FCMCPUx",
+        "PATH=/usr/bin:/bin", "LANG=en_US.UTF-8", "HOME=/var/empty", "INPUTRC=/dev/null",
+        "PS1=fc> ", "HISTFILE=/dev/null", "HISTSIZE=0", "BASH_SILENCE_DEPRECATION_WARNING=1", NULL};
+    char **env = smoke ? isolated : shell_environment();
+    if (!env) return false;
+    bool ok = session_program(s, columns, rows, "/bin/bash", smoke ? test : live, env);
+    int error = errno;
+    if (!smoke) free(env);
+    errno = error;
+    return ok;
+}
+
+bool session_program(Session *s, int columns, int rows, const char *path,
+                     char *const argv[], char *const env[])
+{
     if (s->pid || s->master >= 0) { errno = EBUSY; return false; }
-    if (columns < 2 || columns > FCM_MAX_COLS || rows < 2 || rows > FCM_MAX_ROWS) {
+    if (!path || !argv || !argv[0] || !env ||
+        columns < 2 || columns > FCM_MAX_COLS || rows < 2 || rows > FCM_MAX_ROWS) {
         errno = EINVAL;
         return false;
     }
@@ -52,14 +70,6 @@ bool session_start(Session *s, int columns, int rows, bool smoke)
     }
     int maxfd = getdtablesize();
     if (maxfd < 3) return false;
-    char *live[] = {"bash", "--login", "-i", NULL};
-    char *test[] = {"bash", "--noprofile", "--norc", "-i", NULL};
-    char *isolated[] = {"TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=FCMCPUx",
-        "PATH=/usr/bin:/bin", "LANG=en_US.UTF-8", "HOME=/var/empty", "INPUTRC=/dev/null",
-        "PS1=fc> ", "HISTFILE=/dev/null", "HISTSIZE=0", "BASH_SILENCE_DEPRECATION_WARNING=1", NULL};
-    char **env = smoke ? isolated : shell_environment();
-    if (!env) return false;
-    char **argv = smoke ? test : live;
     struct winsize size = {.ws_col = (unsigned short)columns, .ws_row = (unsigned short)rows};
     struct sigaction action = {.sa_handler = SIG_DFL};
     sigemptyset(&action.sa_mask);
@@ -72,11 +82,10 @@ bool session_start(Session *s, int columns, int rows, bool smoke)
         const int reset[] = {SIGCHLD, SIGHUP, SIGINT, SIGQUIT, SIGPIPE, SIGTERM, SIGTSTP, SIGTTIN, SIGTTOU};
         for (size_t i = 0; i < sizeof(reset)/sizeof(*reset); ++i)
             sigaction(reset[i], &action, NULL);
-        execve("/bin/bash", argv, env);
+        execve(path, argv, env);
         _exit(127);
     }
     int error = errno;
-    if (!smoke) free(env);
     if (pid < 0) { errno = error; return false; }
     s->pid = pid;
     s->master = fd;

@@ -10,7 +10,16 @@ modified libvterm described below. Its `licenses/` directory contains their
 notices. The starter uses raylib's built-in font. The example fonts, logo,
 map, shaders, screenshots and Bash integration are outside the SDK.
 
-## Both examples
+## Portable display kit
+
+The display module, its 5×7 bitmap glyphs and the reference projects are
+original MIT code. The kit contains no vendor binaries, SDK sources or
+example artwork. Firmware builds separately use STM32CubeF7 CMSIS and
+startup files or ESP-IDF and the dependencies in
+`examples/display/p4/dependencies.lock`. Preserve applicable vendor notices
+when distributing firmware.
+
+## Both desktop examples
 
 | Component | Provenance and notices |
 | --- | --- |

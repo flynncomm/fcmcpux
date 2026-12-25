@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/console" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:layoutDirection="ltr" android:background="#0B1119" android:orientation="horizontal">
+
+    <FrameLayout android:id="@+id/workspace" android:layout_width="0dp" android:background="#0B1119"
+        android:layout_weight="1" android:layout_height="match_parent">
+        <LinearLayout android:id="@+id/monitor" android:layout_width="match_parent"
+            android:layout_height="match_parent" android:orientation="vertical" android:layout_gravity="center">
+            <SurfaceView android:id="@+id/display" android:layout_width="match_parent"
+                android:layout_height="0dp" android:layout_weight="1" />
+            <LinearLayout android:layout_width="match_parent" android:layout_height="36dp"
+                android:gravity="center_vertical" android:paddingTop="6dp">
+                <TextView android:id="@+id/hint" android:layout_width="0dp" android:layout_weight="1"
+                    android:layout_height="wrap_content" android:textSize="13sp" android:textColor="#ABBCCB"
+                    android:maxLines="1" android:ellipsize="end" />
+                <TextView android:id="@+id/position" android:layout_width="wrap_content"
+                    android:layout_height="wrap_content" android:textSize="13sp" android:fontFamily="monospace" />
+            </LinearLayout>
+        </LinearLayout>
+    </FrameLayout>
+
+    <ScrollView android:layout_width="220dp" android:layout_height="match_parent"
+        android:background="#111D28" android:fillViewport="true">
+        <LinearLayout android:orientation="vertical" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:padding="18dp">
+            <TextView android:id="@+id/brand" android:text="FCMCPUx" android:textSize="22sp" android:textColor="#F3F8FA"
+                android:fontFamily="sans-serif-medium" android:letterSpacing="0.025"
+                android:layout_width="match_parent" android:layout_height="36dp"
+                android:gravity="center_vertical" android:drawablePadding="10dp"
+                android:drawableStart="@drawable/scope" />
+            <Button android:id="@+id/back" style="@style/Control" android:layout_width="match_parent" android:layout_height="36dp"
+                android:layout_weight="0" android:visibility="gone" android:text="‹  Showcase"/>
+            <TextView android:id="@+id/source" style="@style/Caption"
+                android:layout_marginTop="19dp" android:layout_marginBottom="5dp"/>
+            <Button android:id="@+id/physics" style="@style/Control.Mode" android:text="Box2D"
+                android:visibility="gone" android:drawableStart="@drawable/physics"/>
+            <Button android:id="@+id/btop" style="@style/Control.Mode" android:text="btop++"
+                android:visibility="gone" android:drawableStart="@drawable/bars" android:drawableEnd="@drawable/usb"/>
+            <Button android:id="@+id/freedoom" style="@style/Control.Mode" android:text="Freedoom"
+                android:visibility="gone" android:drawableStart="@drawable/gamepad" android:drawableEnd="@drawable/usb"/>
+            <Button android:id="@+id/tools" style="@style/Control.Mode" android:text="Display tools"
+                android:visibility="gone" android:drawableStart="@drawable/layers"/>
+            <Button android:id="@+id/local" style="@style/Control.Mode" android:text="Local"
+                android:drawableStart="@drawable/wave"/>
+            <Button android:id="@+id/remote" style="@style/Control.Mode" android:text="Remote"
+                android:drawableStart="@drawable/bars"/>
+            <Button android:id="@+id/capture" style="@style/Control.Mode" android:text="Capture"
+                android:drawableStart="@drawable/frame"/>
+            <Button android:id="@+id/overlay" style="@style/Control.Mode" android:text="Overlay"
+                android:drawableStart="@drawable/layers"/>
+            <TextView android:id="@+id/connection" style="@style/Caption"
+                android:layout_marginTop="19dp" android:layout_marginBottom="10dp"/>
+            <LinearLayout android:id="@+id/actions" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:visibility="gone">
+                <Button android:id="@+id/flip" style="@style/Control" android:text="Flip" />
+                <Button android:id="@+id/reset" style="@style/Control" android:text="Reset"
+                    android:layout_marginStart="10dp"/>
+            </LinearLayout>
+            <LinearLayout android:id="@+id/links" android:layout_width="match_parent"
+                android:layout_height="wrap_content">
+                <Button android:id="@+id/usb" style="@style/Control" android:text="USB" />
+                <Button android:id="@+id/wifi" style="@style/Control" android:text="Wi-Fi"
+                    android:layout_marginStart="10dp"/>
+            </LinearLayout>
+            <Button android:id="@+id/disconnect" style="@style/Control" android:text="Disconnect"
+                android:layout_width="match_parent" android:layout_weight="0" android:visibility="gone"/>
+        </LinearLayout>
+    </ScrollView>
+</LinearLayout>

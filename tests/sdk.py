@@ -29,6 +29,65 @@ def snapshot(directory):
     return {p.relative_to(directory): p.read_bytes() for p in directory.rglob("*") if p.is_file()}
 
 
+def display_kit(work, version):
+    name = "fcmcpux-display.tar.gz"
+    run("shasum", "-a", "256", "-c", name + ".sha256", cwd=build)
+    run(sys.executable, "-B", "tools/sdk.py", "display-kit", work, version)
+    assert (work / name).read_bytes() == (build / name).read_bytes()
+    with tarfile.open(work / name) as tar:
+        for member in tar:
+            path = Path(member.name)
+            assert member.isfile() and path.parts[0] == "fcmcpux-display"
+            assert not set(path.parts) & {"..", "build", "managed_components", ".deps", ".git"}
+            assert path.suffix not in {".elf", ".o", ".a", ".bin", ".apk", ".p12", ".keystore", ".so", ".wad"}
+    run("tar", "-xzf", name, cwd=work)
+    kit = work / "fcmcpux-display"
+    run("shasum", "-a", "256", "-c", "SHA256SUMS", cwd=kit)
+    meta = json.loads((kit / "manifest.json").read_text())
+    assert meta["version"] == version and meta["protocol"] == 1 and meta["packet_bytes"] == 64
+    for path in ("nucleo/main.c", "nucleo/Makefile", "nucleo/memory.ld", "p4/main/panel.c",
+                 "p4/CMakeLists.txt", "p4/dependencies.lock", "p4/main/idf_component.yml",
+                 "s3/Makefile", "s3/board.h", "s3/scene.h", "s3/start.S", "s3/memory.ld",
+                 "s3/main.c", "s3/panel.c", "s3/run.py"):
+        assert (kit / "examples/display" / path).is_file()
+    s3 = kit / "examples/display/s3"
+    probe = run("make", "-n", cwd=s3)
+    assert "probe.bin" in probe and "panel.c" not in probe and "run.py" not in probe
+    assert "panel.bin" in run("make", "-n", "panel", cwd=s3)
+    android = kit / "examples/display/android"
+    for path in ("AndroidManifest.xml", "apk.py", "DisplayActivity.java", "DisplayLink.java",
+                 "physics.c", "physics.h", "check_physics.c", "usb.py", "engine.py", "freedoom.c",
+                 "native.c", "res/values/styles.xml", "res/layout/console.xml", "res/color/ink.xml"):
+        assert (android / path).is_file()
+    for name in ("scope", "wave", "frame", "layers", "control", "mode", "bars", "physics", "gamepad", "usb"):
+        assert (android / "res/drawable" / (name + ".xml")).is_file()
+    assert "apk.py" in run("make", "-n", "apk", cwd=android)
+    assert "apk.py showcase" in run("make", "-n", "showcase", cwd=android)
+    assert "engine.py" in run("make", "-n", "freedoom-host", cwd=android)
+    assert "--serial" in run(sys.executable, "-B", "usb.py", "--help", cwd=android)
+    assert "PASS: Android" in run("make", "check", cwd=android)
+    flags = ["cc", "-std=c11", "-I", meta["include"], "-Iexamples/display", *meta["sources"]]
+    run(*flags, "tests/display.c", "-o", "test", cwd=kit)
+    assert "PASS:" in run("./test", cwd=kit)
+    run(*flags, "examples/display/demo.c", "-o", "demo", cwd=kit)
+    run("./demo", cwd=kit)
+    header = b"P6\n800 480\n255\n"
+    remote, capture, overlay = [(kit / (stem + ".ppm")).read_bytes()
+                                for stem in ("remote", "capture", "overlay")]
+    assert all(p.startswith(header) and len(p) == len(header) + 800 * 480 * 3
+               for p in (remote, capture, overlay))
+    assert len({remote, capture, overlay}) == 3
+    assert capture[len(header):][:300] == b"\xff" * 300
+    assert capture[-800 * 3 * 300:] == overlay[-800 * 3 * 300:]
+    header = b"P6\n368 448\n255\n"
+    portrait = (kit / "s3.ppm").read_bytes()
+    assert portrait.startswith(header) and len(portrait) == len(header) + 368 * 448 * 3
+    for x, rgb in ((30, b"\xff\0\0"), (140, b"\0\xff\0"), (250, b"\0\0\xff")):
+        offset = len(header) + (130 * 368 + x) * 3
+        assert portrait[offset:offset + 3] == rgb
+    print("PASS: reproducible portable kit, offline C11 simulation and composited frames")
+
+
 def test(work):
     run("shasum", "-a", "256", "-c", archive.name + ".sha256", cwd=build)
     with tarfile.open(archive) as tar:
@@ -51,7 +110,8 @@ def test(work):
         "raylib.LICENSE", "glfw.LICENSE", "raylib-third-party.txt"}
     assert (sdk / "licenses/LICENSE").read_bytes() == (root / "LICENSE").read_bytes()
     assert set(p.name for p in (sdk / "include").iterdir()) == {
-        "fcmcpux.h", "fcmcpux_raylib.h", "fcmcpux_terminal.h", "raylib.h"}
+        "fcmcpux.h", "fcmcpux_display.h", "fcmcpux_raylib.h", "fcmcpux_terminal.h", "raylib.h"}
+    display_kit(work, info["version"])
     assert snapshot(sdk) == snapshot(build / "sdk")
     tool = [sys.executable, "-B", root / "tools/sdk.py"]
     fresh = work / "Developer's copy"

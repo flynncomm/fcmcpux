@@ -1,4 +1,4 @@
-"""Assemble the macOS SDK and starter from an explicit list of inputs."""
+"""Assemble the macOS SDK and portable display kit from explicit inputs."""
 import gzip
 from hashlib import sha256
 import io
@@ -13,7 +13,27 @@ import tarfile
 import tempfile
 
 
-HEADERS = ("fcmcpux.h", "fcmcpux_terminal.h", "fcmcpux_raylib.h")
+HEADERS = ("fcmcpux.h", "fcmcpux_terminal.h", "fcmcpux_raylib.h", "fcmcpux_display.h")
+DISPLAY = ("demo.c", "pattern.h", "nucleo/.gitignore", "nucleo/Makefile",
+           "nucleo/main.c", "nucleo/memory.ld", "p4/.gitignore", "p4/CMakeLists.txt",
+           "p4/sdkconfig.defaults", "p4/dependencies.lock", "p4/main/CMakeLists.txt",
+           "p4/main/idf_component.yml", "p4/main/panel.c", "s3/.gitignore", "s3/Makefile",
+           "s3/board.h", "s3/scene.h", "s3/main.c", "s3/panel.c", "s3/start.S",
+           "s3/memory.ld", "s3/run.py",
+           "android/.gitignore", "android/Makefile", "android/apk.py", "android/AndroidManifest.xml",
+            "android/DisplayActivity.java", "android/DisplayLink.java", "android/native.c",
+            "android/panel.h", "android/panel.c", "android/scenes.h", "android/batch.h",
+            "android/net.h", "android/usb.py", "android/engine.py", "android/freedoom.c",
+            "android/game.h", "android/game.c", "android/monitor.h", "android/monitor.c",
+            "android/physics.h", "android/physics.c", "android/check_physics.c",
+            "android/host.c", "android/check.c", "android/res/layout/console.xml",
+           "android/res/values/styles.xml", "android/res/color/ink.xml",
+           "android/res/drawable/bars.xml", "android/res/drawable/control.xml",
+           "android/res/drawable/frame.xml", "android/res/drawable/layers.xml",
+            "android/res/drawable/mode.xml", "android/res/drawable/scope.xml",
+            "android/res/drawable/physics.xml", "android/res/drawable/gamepad.xml",
+            "android/res/drawable/usb.xml",
+           "android/res/drawable/wave.xml")
 NOTICES = ("LICENSE", "NOTICE.md", "clay.LICENSE", "libvterm.LICENSE",
            "raylib.LICENSE", "glfw.LICENSE", "raylib-third-party.txt")
 STARTER = ("main.c", "Makefile", "Info.plist", "README.md", ".gitignore")
@@ -51,7 +71,7 @@ FCMCPUX_LIBS = "$(FCMCPUX_DIR)/{ARCHIVE}" {flags}
 """.encode()
     files["lib/pkgconfig/fcmcpux.pc"] = f"""prefix=${{pcfiledir}}/../..
 Name: FCMCPUx
-Description: Native console layout, terminal model and raylib surfaces
+Description: Console layout, terminal model, raylib surfaces and portable displays
 Version: {version}
 Cflags: -I${{prefix}}/include
 Libs: -L${{prefix}}/lib -lfcmcpux {flags}
@@ -124,16 +144,32 @@ def starter(sdk):
     return files
 
 
-def package(build, files):
+def display_kit(version):
+    files = {name: Path(name).read_bytes() for name in (
+        "LICENSE", "include/fcmcpux_display.h", "src/display.c", "tests/display.c")}
+    files["README.md"] = Path("examples/display/README.md").read_bytes()
+    for item in DISPLAY:
+        path = Path("examples/display") / item
+        files[path.as_posix()] = path.read_bytes()
+    manifest = {"schema": 1, "name": "FCMCPUx Display", "version": version,
+                "project_license": "MIT", "protocol": 1, "packet_bytes": 64,
+                "include": "include", "sources": ["src/display.c"],
+                "inputs": ["remote", "capture", "both"]}
+    files["manifest.json"] = (json.dumps(manifest, sort_keys=True, indent=2) + "\n").encode()
+    files["SHA256SUMS"] = sums(files)
+    return files
+
+
+def package(build, files, stem="fcmcpux-sdk", folder="fcmcpux-starter"):
     # Fixed order, modes, owner and timestamps. No filesystem metadata,
     # working-copy paths, extra build products or example assets.
-    dest = build / "fcmcpux-sdk.tar.gz"
+    dest = build / (stem + ".tar.gz")
     with tempfile.TemporaryDirectory(dir=build) as tmp:
         output = Path(tmp) / dest.name
         with gzip.GzipFile(output, "wb", mtime=0) as stream:
             with tarfile.open(fileobj=stream, mode="w") as tar:
                 for name, data in sorted(files.items()):
-                    entry = tarfile.TarInfo("fcmcpux-starter/" + name)
+                    entry = tarfile.TarInfo(folder + "/" + name)
                     entry.size = len(data)
                     tar.addfile(entry, io.BytesIO(data))
         digest = output.with_suffix(".gz.sha256")
@@ -151,6 +187,8 @@ def main(action, directory, *args):
         print(f"FCMCPUx {args[0]} SDK: {sdk}")
     elif action == "package":
         package(build, starter(read_sdk(sdk)))
+    elif action == "display-kit":
+        package(build, display_kit(*args), "fcmcpux-display", "fcmcpux-display")
     elif action in ("new", "update"):
         if not args[0].strip():
             raise ValueError("supply APP=path/to/project")

@@ -2,7 +2,7 @@ CC ?= cc
 CFLAGS ?= -O2
 BUILD ?= build
 APP ?= $(BUILD)/my-console
-SDK_VERSION := 0.1.0
+SDK_VERSION := 0.2.0
 .DELETE_ON_ERROR:
 
 # Fetch exact revisions into a project-local checkout. No system installation.
@@ -22,9 +22,10 @@ VT_LIB := $(BUILD)/libvterm.a
 VT_HARNESS := $(BUILD)/vterm-t-harness
 produce = sh tools/produce.sh $@
 compile = $(produce) compile $(CC) $(CPPFLAGS) $(CFLAGS)
-COMPILE = $(compile) -std=c11 -Wall -Wextra -Iinclude -isystem $(CLAY) -I$(RAYLIB)
+C11 = $(compile) -std=c11 -Wall -Wextra -Iinclude
+COMPILE = $(C11) -isystem $(CLAY) -I$(RAYLIB)
 LIB := $(BUILD)/libfcmcpux.a
-CORE_OBJS := $(addprefix $(BUILD)/,layout.o clay.o row.o surface.o)
+CORE_OBJS := $(addprefix $(BUILD)/,layout.o clay.o row.o surface.o display.o)
 SDK_LIB := $(BUILD)/libfcmcpux_sdk.a
 RAY := $(BUILD)/libraylib.a
 RAY_OBJS := $(addprefix $(BUILD)/ray-,rcore.o rshapes.o rtextures.o rtext.o rglfw.o rmodels.o raudio.o)
@@ -113,12 +114,12 @@ $(BUILD):
 	mkdir -p $@
 
 OBJECTS := $(VTERM_OBJS) $(RAY_OBJS) $(addprefix $(BUILD)/,clay.o layout.o row.o row-portable.o \
- surface.o preview.o test.o benchmark.o terminal.o test-terminal.o test-grid.o \
- session.o input.o grid.o type.o dashboard.o console.o window.o smoke.o render-test.o \
+ surface.o display.o display-demo.o test-display.o preview.o test.o benchmark.o terminal.o test-terminal.o test-grid.o \
+ session.o btop-host.o input.o grid.o type.o dashboard.o console.o window.o smoke.o render-test.o \
   test-consumer.o test-allocation.o test-session.o test-input.o test-files.o \
   test-live.o test-failures.o test-workers.o vt-harness.o)
 PROGRAMS := $(addprefix $(BUILD)/,test test-portable benchmark benchmark-portable \
- preview terminal render-test test-terminal test-grid test-consumer test-allocation \
+ preview terminal btop-host display-demo test-display render-test test-terminal test-grid test-consumer test-allocation \
  test-session test-input test-files test-live test-clay-host test-failures test-workers \
  vterm-t-harness)
 OBJECTS += $(addsuffix .o,$(TEXT_TEST))
@@ -175,6 +176,8 @@ $(BUILD)/row-portable.o: src/row.c | $(BUILD)
 	$(COMPILE) -DFCM_NO_NEON -c $<
 $(BUILD)/surface.o: src/surface.c $(RAYLIB)/raylib.h | $(BUILD)
 	$(COMPILE) -c $<
+$(BUILD)/display.o: src/display.c | $(BUILD)
+	$(C11) -ffreestanding -c $<
 # Keep Apple's ar from stamping the archive with local times and user IDs.
 $(LIB): $(CORE_OBJS) Makefile
 	$(archive)
@@ -199,6 +202,31 @@ $(BUILD)/benchmark.o: tests/benchmark.c | $(BUILD)
 $(BUILD)/benchmark: $(BUILD)/benchmark.o $(BUILD)/row.o
 	$(call link)
 $(BUILD)/benchmark-portable: $(BUILD)/benchmark.o $(BUILD)/row-portable.o
+	$(call link)
+
+# Portable displays also work in a cold checkout with no desktop dependencies.
+.PHONY: test-display demo-display display-kit
+$(BUILD)/test-display.o: tests/display.c | $(BUILD)
+	$(C11) -Iexamples/display -c $<
+$(BUILD)/display-demo.o: examples/display/demo.c | $(BUILD)
+	$(C11) -c $<
+$(BUILD)/test-display: $(BUILD)/test-display.o $(BUILD)/display.o
+	$(call link)
+$(BUILD)/display-demo: $(BUILD)/display-demo.o $(BUILD)/display.o
+	$(call link)
+test-display: $(BUILD)/test-display
+	$<
+demo-display: $(BUILD)/display-demo
+	cd $(BUILD) && ./display-demo
+display-kit: | $(BUILD)
+	@python3 -B tools/sdk.py display-kit $(BUILD) $(SDK_VERSION)
+
+# Optional USB monitor. The host uses the Mac PTY and terminal, without a window.
+.PHONY: btop-host
+btop-host: $(BUILD)/btop-host $(BUILD)/libvterm.LICENSE
+$(BUILD)/btop-host.o: examples/display/android/btop.c | $(BUILD)
+	$(C11) -Iexamples -Iexamples/display -c $<
+$(BUILD)/btop-host: $(BUILD)/btop-host.o $(BUILD)/session.o $(BUILD)/display.o $(TERM_LIB) $(VT_LIB)
 	$(call link)
 
 # Keep the terminal opt-in. The model and its tests need no graphics or PTY.
@@ -314,7 +342,7 @@ new update: sdk
 	@python3 -B tools/sdk.py $@ $(BUILD) $(call quote,$(APP))
 package: sdk
 	@python3 -B tools/sdk.py package $(BUILD)
-check-sdk: package
+check-sdk: package display-kit
 	@python3 -B tests/sdk.py $(BUILD)
 
 # The model and public API tests never open a window. The macOS suite
@@ -354,7 +382,7 @@ $(BUILD)/test-failures: $(BUILD)/test-failures.o $(BUILD)/session.o $(filter-out
                         $(TERM_LIB) $(VT_LIB) $(LIB) $(RAY)
 	$(call link,$(PLATFORM_LIBS) $(FONT_LIBS))
 .PHONY: check check-desktop smoke-input smoke-live desktop-tests
-check: test test-terminal test-vterm $(HOST_TESTS) $(BUILD)/test-clay-host
+check: test test-display test-terminal test-vterm $(HOST_TESTS) $(BUILD)/test-clay-host
 	$(BUILD)/test-consumer
 	$(BUILD)/test-clay-host
 	$(BUILD)/test-allocation
@@ -363,7 +391,7 @@ ifeq ($(shell uname -s),Darwin)
 	$(BUILD)/test-workers
 check: $(BUILD)/test-workers
 endif
-desktop-tests: $(WINDOW_TESTS) $(TEXT_TEST) $(BUILD)/render-test $(BUILD)/preview $(BUILD)/terminal $(BUILD)/test-grid $(BUILD)/test-failures
+desktop-tests: $(WINDOW_TESTS) $(TEXT_TEST) $(BUILD)/render-test $(BUILD)/preview $(BUILD)/terminal $(BUILD)/test-grid $(BUILD)/test-failures btop-host
 smoke-input: $(BUILD)/test-input $(BUILD)/test-files $(TEXT_TEST)
 	$(TEXT_TEST)
 ifneq ($(TEXT_TEST),)
@@ -393,7 +421,9 @@ strict: $(VT_DIR)/vterm.h $(RAYLIB)/raylib.h $(CLAY)/clay.h
 	    -Wundef -Wcast-align -Wimplicit-int-conversion -Wimplicit-fallthrough \
 	    -Wshorten-64-to-32 -Wdouble-promotion -Wfloat-conversion -Iinclude -Iexamples \
 	    -isystem $(CLAY) -isystem $(RAYLIB) -isystem $(RAYLIB)/external/glfw/include \
-	    $(VT_INCLUDES) src/layout.c src/row.c src/terminal.c src/surface.c examples/*.c tests/smoke.c
+	    $(VT_INCLUDES) src/layout.c src/row.c src/terminal.c src/surface.c src/display.c \
+	    examples/*.c -Iexamples/display examples/display/demo.c examples/display/android/btop.c \
+	    tests/display.c tests/smoke.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only -std=c11 -pedantic-errors \
 	    -isystem $(CLAY) src/clay.c
 
@@ -428,6 +458,10 @@ help:
 	    '  sdk             Build a relocatable SDK in $(BUILD)/sdk' \
 	    '  package         Bundle SDK and starter as $(BUILD)/fcmcpux-sdk.tar.gz' \
 	    '  check-sdk       Test the package outside the source tree, without a display' \
+	    '  test-display    Check SPI, capture, overlays and S3 touch drawing offline' \
+	    '  demo-display    Save remote.ppm, capture.ppm, overlay.ppm and s3.ppm in $(BUILD)/' \
+	    '  display-kit     Package the C11 display sources, board projects and Android sample' \
+	    '  btop-host       Build the macOS USB monitor for the Android showcase' \
 	    '  check strict    Run headless tests and strict compiler checks' \
 	    '  run             Open Input Lab (no shell)' \
 	    '  terminal        Start an interactive Bash session as your user' \

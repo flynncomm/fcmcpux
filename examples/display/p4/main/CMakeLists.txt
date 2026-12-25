@@ -1,0 +1,13 @@
+set(root "${CMAKE_CURRENT_LIST_DIR}/../../../..")
+idf_component_register(SRCS "panel.c" "${root}/src/display.c"
+                       INCLUDE_DIRS "${root}/include" "../..")
+set(FCM_INPUT "remote" CACHE STRING "remote, capture or both")
+if(FCM_INPUT STREQUAL "remote")
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE FCM_INPUT=FCM_DISPLAY_REMOTE)
+elseif(FCM_INPUT STREQUAL "capture")
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE FCM_INPUT=FCM_DISPLAY_CAPTURE)
+elseif(FCM_INPUT STREQUAL "both")
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE "FCM_INPUT=(FCM_DISPLAY_REMOTE|FCM_DISPLAY_CAPTURE)")
+else()
+    message(FATAL_ERROR "FCM_INPUT must be remote, capture or both")
+endif()

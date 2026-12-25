@@ -4,7 +4,8 @@
 
 FCMCPUx is an [MIT-licensed](LICENSE) C11 framework for building native
 consoles. Use the five-panel layout, terminal model and cached raylib
-renderer together or independently. The public headers also work from C++.
+renderer together or independently. The [portable display module](#embedded-displays)
+also works without a graphics library or an OS. The public headers work from C++.
 
 ## Create your first console
 
@@ -35,6 +36,43 @@ offline with the Mac's command line tools. No global installation is required.
 
 See [AGENTS.md](AGENTS.md) for the maintenance workflow and
 [NOTICE.md](NOTICE.md) for third-party terms.
+
+## Embedded displays
+
+Use **remote** for drawing commands over SPI, **capture** for parallel
+RGB332 video, or **both** to add graphics over captured frames. Local
+drawing stays available in all three modes. Try them offline without a
+window, board or desktop dependencies:
+
+```sh
+make test-display demo-display
+make display-kit
+```
+
+The demo writes `build/remote.ppm`, `build/capture.ppm`, `build/overlay.ppm`
+and `build/s3.ppm`. `build/fcmcpux-display.tar.gz` and its `.sha256`
+file contain the portable source kit and checksum. The macOS SDK also
+exports [fcmcpux_display.h](include/fcmcpux_display.h).
+
+The [board guide](examples/display/README.md) covers embedding, the wire
+protocol, build commands and proposed connections for the NUCLEO-F746ZG
+and Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3. The separate
+[ESP32-S3 RAM test](examples/display/README.md#esp32-s3-ram-test) runs
+the renderer without an OS or flash programming. Its optional panel test
+targets the Waveshare ESP32-S3-Touch-AMOLED-1.8 V1 and V2. The firmware
+examples have been cross-compiled; physical operation still needs bench validation.
+
+The [Android sample](examples/display/README.md#android-touchscreen) turns an
+ARM64 phone into an interactive 800 × 480 display. Try the four demos on
+the phone or stream commands and RGB332 frames from a computer over USB
+or a trusted Wi-Fi network. `make -C examples/display/android check` tests
+the C sender and receiver offline, without Android tools.
+
+The optional [Android Showcase](examples/display/README.md#android-showcase)
+adds a touch-driven Box2D playground, a live btop++ monitor of the Mac,
+and a USB video and control adapter for a local Freedoom IWAD. The four
+original demos are under **Display tools**. The core and regular APK
+build without any of the showcase dependencies.
 
 ## Included examples
 
@@ -240,7 +278,8 @@ fails, the previous successful listing stays visible.
 
 | Command | Check |
 | --- | --- |
-| `make -j4 check-sdk` | Verify the portable starter archive, native linkage, local app signing, and safe SDK updates. No window or PTY. |
+| `make -j4 check-sdk` | Verify the display source kit, macOS starter archive, native linkage, local app signing and safe SDK updates. No window or PTY. |
+| `make test-display` | Check packets, touch, capture, rotated and padded buffers and overlays. No board or downloads. |
 | `make -j4 check strict desktop-tests` | Run headless tests and strict Apple Clang checks; build the window tests without launching them. |
 | `make -j4 check-desktop` | Run the headless and window suites in sequence on a 2× Mac. Keep each window focused. The fault tests deliberately log initialization errors. |
 | `make smoke-input` | Check Cocoa composition and marked pixels at 1× and 2×, 201 reference key cases, 32 foreground colors, clipboard fixtures, directory navigation, measurement, refresh and labels. No shell. |
@@ -354,7 +393,7 @@ to the SDK, plus `graphics_ldflags` as an argument array. The SDK includes
 the pinned Clay, patched libvterm and raylib with patched GLFW. Avoid
 linking second copies. Keep `licenses/` with distributed applications.
 
-Layout and terminal-only consumers can omit graphics link flags. Try it
+Consumers using only display, layout or terminal APIs can omit graphics link flags. Try it
 from this checkout after `make sdk`:
 
 ```sh
@@ -365,7 +404,7 @@ build/consumer
 ### Working directly with the source build
 
 The source build keeps the libraries separate. `build/libfcmcpux.a`
-implements the core and surface APIs. [fcmcpux.h](include/fcmcpux.h)
+implements the core, display and surface APIs. [fcmcpux.h](include/fcmcpux.h)
 provides layout, picking, and changed spans. [fcmcpux_raylib.h](include/fcmcpux_raylib.h)
 adds the render texture and a callback for painting a span. See the
 [preview](examples/preview.c) for the lifecycle of both.

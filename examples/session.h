@@ -4,7 +4,7 @@
 #include "fcmcpux_terminal.h"
 #include <sys/types.h>
 
-/* Owned by the visible terminal example. Never share its descriptor or
+/* Owned by one host example. Never share its descriptor or
  * replace the process on resize. Initialize with .master = -1. The owner
  * alone must reap this child: no concurrent wait or SIGCHLD reaper. */
 typedef struct {
@@ -18,6 +18,10 @@ typedef struct {
 } Session;
 
 bool session_start(Session *s, int columns, int rows, bool smoke);
+/* Direct PTY client. The caller supplies the executable, arguments and
+ * environment; the example never searches PATH or interprets a command. */
+bool session_program(Session *s, int columns, int rows, const char *path,
+                     char *const argv[], char *const env[]);
 bool session_resize(Session *s, int columns, int rows);
 /* Reserve a complete input action, including any mode-dependent prefixes. */
 bool session_room(Session *s, size_t bytes);

@@ -2,3 +2,5 @@
 /build/
 /dist/fcmcpux-sdk.tar.gz
 /dist/fcmcpux-sdk.tar.gz.sha256
+/dist/fcmcpux-display.tar.gz
+/dist/fcmcpux-display.tar.gz.sha256

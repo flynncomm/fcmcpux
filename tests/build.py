@@ -19,7 +19,10 @@ work.mkdir(parents=True)
 for name in ("Makefile", ".gitignore", "README.md", "NOTICE.md", "LICENSE"):
     shutil.copy2(root / name, work / name)
 for name in ("include", "src", "examples", "tests", "assets", "tools"):
-    shutil.copytree(root / name, work / name)
+    # A developer's ESP-IDF build and downloaded managed components can
+    # dwarf the repository and are unrelated to the offline host matrix.
+    ignore = shutil.ignore_patterns("build*", "managed_components", "sdkconfig", "sdkconfig.old")
+    shutil.copytree(root / name, work / name, ignore=ignore if name == "examples" else None)
 mirrors = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else root / ".deps"
 remotes = ("nicbarker/clay", "raysan5/raylib", "neovim/libvterm")
 env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
@@ -49,8 +52,8 @@ def sha(path):
 
 
 build = work / "build"
-artifacts = ("row.o", "libfcmcpux.a", "libvterm.a", "libfcmcpux_terminal.a",
-             "libraylib.a", "preview", "terminal", "test-consumer", "test-terminal")
+artifacts = ("row.o", "display.o", "test-display", "libfcmcpux.a", "libvterm.a", "libfcmcpux_terminal.a",
+             "libraylib.a", "preview", "terminal", "btop-host", "test-consumer", "test-terminal")
 
 
 def trial(name, flags):
@@ -97,6 +100,12 @@ preflight = json.loads(run("make", "doctor-json"))
 assert preflight["ok"] and not (work / ".deps").exists()
 assert sum(c.get("cached") is False for c in preflight["checks"]) == 3
 assert not json.loads(run("make", "CC=false", "doctor-json", fails=True).splitlines()[0])["ok"]
+run("make", "-j4", "test-display", "demo-display", "display-kit",
+    settings=dict(env, GIT_ALLOW_PROTOCOL="none"))
+assert not (work / ".deps").exists()
+for name in ("remote", "capture", "overlay"):
+    assert (build / f"{name}.ppm").stat().st_size == 800 * 480 * 3 + 15
+assert (build / "s3.ppm").stat().st_size == 368 * 448 * 3 + 15
 (work / clay).mkdir(parents=True)
 run("make", "verify-clay", settings=dict(env, GIT_ALLOW_PROTOCOL="none"), fails=True)
 attempt, = (work / ".deps").glob("clay-*.attempt.*")
@@ -174,7 +183,8 @@ assert {f: sha(build / f) for f in artifacts} == default
 print("PASS: tool failures preserve outputs; stale archive members and missing dependencies repaired")
 
 # A touched, byte-identical source must still invalidate the right targets.
-for path, target in ((Path("LICENSE"), "LICENSE"),
+for path, target in ((Path("include/fcmcpux_display.h"), "display.o"),
+                      (Path("LICENSE"), "LICENSE"),
                      (ray / "src/rcore.c", "ray-rcore.o"),
                      (ray / "src/config.h", "ray-rcore.o"),
                      (ray / "src/rlgl.h", "surface.o"),
