@@ -2,6 +2,7 @@
  * Weather uses timestamped NOAA products and a computed solar position.
  * Sky uses the offline J2000 catalog described in SKY.md. */
 #include "app.h"
+#include "gazetteer.h"
 #include "observer.h"
 #include "weather.h"
 #include <math.h>
@@ -17,15 +18,18 @@
 #define DEG (TAU/360)
 typedef struct {
     float lon, lat;
-    int layer, press_x, press_y;
-    bool moved, pinned;
+    int layer;
+    bool pinned;
+    GlobeSpin spin;
 } MapView;
 
 typedef struct {
-    float time, drift, tilt, frequency, amplitude, cursor;
-    double clock, longitude;
+    float time, frequency, amplitude, cursor;
+    double clock;
+    Site earth;
+    GlobeSpin spin;
     int page, satellite;
-    bool ready;
+    bool ready, manual;
     FcmSpring tab, gain;
     MapView map;
     SkyView chart;
@@ -216,24 +220,60 @@ static void tracks(FcmCanvas *c, const FcmTheme *t, Observatory *o, float r, boo
     }
 }
 
+enum { EARTH_X=795, EARTH_Y=265 };
+static const Site initial_earth={.27*360/TURN,.25*360/TURN,true};
+
+static int orbit_radius(const FcmStage *s)
+{
+    return (int)roundf(158*limit(s->scale,.78f,1.12f));
+}
+
+/* Decide whether to open the editor before drawing the page beneath it. */
+static void orbit_input(FcmStage *s, Observatory *o)
+{
+    int r=orbit_radius(s);
+    int ev=fcm_region(s,"Earth",EARTH_X-r,EARTH_Y-r,2*r+1,2*r+1);
+    Site center=o->earth;
+    int action=globe_spin(s,ev,&o->spin,&center,EARTH_X,EARTH_Y,r);
+    if (action==GLOBE_TURN) {
+        o->earth=center;
+        o->manual=true;
+    }
+    if (action==GLOBE_PICK || (fcm_region(s,"Use center",995,402,154,50)&FCM_PRESS)) {
+        site_open(&o->editor,o->site);
+        site_fill(&o->editor,center,SITE_WORLD,"ORBIT AIM","TAP OR DRAG TO MOVE");
+        return;
+    }
+    if (o->manual && (fcm_region(s,"Auto spin",430,402,143,50)&FCM_PRESS)) o->manual=false;
+    if (!o->manual && !o->spin.grabbed)
+        o->earth.lon=remainder(o->earth.lon+.058*360/TURN*fcm_advance(s,0,0),360);
+}
+
+static void site_marker(FcmCanvas *c, Site site, float lon, float lat, int cx, int cy, int r)
+{
+    float a=(float)site.lon*DEG-lon, b=(float)site.lat*DEG;
+    float north=sinf(b), forward=cosf(b)*cosf(a);
+    if (north*sinf(lat)+forward*cosf(lat)>0) {
+        float x=cx+r*cosf(b)*sinf(a), y=cy+r*(forward*sinf(lat)-north*cosf(lat));
+        beacon(c,x,y,3,0xc699ff);
+        fcm_circle(c,x,y,7,1.5f,WHITE,1);
+    }
+}
+
+/* The satellite paths pass behind these labels at larger globe sizes. */
+static void orbit_label(FcmCanvas *c, const FcmTheme *t, float x, int y, int size,
+                        uint32_t ink, const char *label)
+{
+    fcm_label(c,x,y,size,4,1.6f,t->background,label);
+    type(c,x,y,size,ink,label);
+}
+
 static void globe(FcmStage *s, Observatory *o, const FcmTheme *t)
 {
     FcmCanvas *c = &s->canvas;
-    int ev = fcm_region(s,"Earth",418,64,752,402);
-    if (ev & FCM_PRESS) o->drift = 0;
-    else if (ev & FCM_HIT) {
-        float dx = (float)s->input.touch.x - s->previous.x;
-        o->longitude -= (double)dx * .007;
-        o->drift = limit(-dx*.23f,-3,3);
-        o->tilt = limit(o->tilt + (s->input.touch.y - s->previous.y)*.006f,-1.18f,1.18f);
-    } else if (!s->paused) {
-        float decay = expf(-s->elapsed*3);
-        o->longitude += .058*fcm_advance(s,0,0) + (double)o->drift*(1-(double)decay)/3;
-        o->drift *= decay;
-    }
-    o->longitude = fmod(o->longitude,TURN);
-    float longitude = (float)o->longitude;
-    int r = (int)roundf(158*limit(s->scale,.78f,1.12f));
+    int r=orbit_radius(s);
+    float longitude=(float)o->earth.lon*DEG, tilt=(float)o->earth.lat*DEG;
+    fcm_profile(s,"Orbit globe");
     for (int i = 0; i < 180; ++i) {
         float a = TAU*i/180, dx = cosf(a), dy = sinf(a);
         int len = i%15==0 ? 10 : i%5==0 ? 5 : 2;
@@ -241,16 +281,36 @@ static void globe(FcmStage *s, Observatory *o, const FcmTheme *t)
                  1,t->muted,i%15 ? .38f : .85f);
     }
     tracks(c,t,o,r,false);
-    earth(c,t,795,265,r,longitude,o->tilt,NULL);
+    earth(c,t,EARTH_X,EARTH_Y,r,longitude,tilt,NULL);
+    Nearby cities[PLACE_ROWS];
+    int count=o->manual ? place_cities(c,o->earth,EARTH_X,EARTH_Y,r,cities) : 0;
     tracks(c,t,o,r,true);
-    type(c,452,91,10,t->muted,"3D / EARTH");
-    type(c,452,110,10,t->accent,"DRAG TO ROTATE");
-    char buf[32];
-    snprintf(buf,sizeof buf,"%05.1f %c",fabs((double)o->tilt)*360/(double)TAU,o->tilt>=0?'N':'S');
-    type(c,1062,411,11,t->text,buf);
-    float lon = remainderf(longitude,TAU);
-    snprintf(buf,sizeof buf,"%05.1f %c",fabs((double)lon)*360/(double)TAU,lon>=0?'E':'W');
-    type(c,1062,434,11,t->muted,buf);
+    if (o->site.active) site_marker(c,o->site,longitude,tilt,EARTH_X,EARTH_Y,r);
+    globe_sight(c,t,EARTH_X,EARTH_Y,o->spin.centered);
+    orbit_label(c,t,431,91,10,t->muted,o->manual?"EARTH / MANUAL":"EARTH / AUTO");
+    orbit_label(c,t,431,113,11,o->spin.centered?t->highlight:t->accent,
+                o->spin.centered?"ON TARGET":o->spin.coasting?"TOUCH TO STOP":"DRAG TO SPIN");
+    orbit_label(c,t,431,134,10,t->text,o->spin.coasting?"OR USE CENTER":
+                o->spin.grabbed && o->spin.moved?"LIFT AT CENTER":"TAP TO LOCATE");
+    char buf[40];
+    if (o->manual) {
+        if (count) {
+            double km=cities[0].km;
+            snprintf(buf,sizeof buf,km<1?"NEAREST / %.0f M":"NEAREST / %.0f KM",km<1?1000*km:km);
+            orbit_label(c,t,431,353,10,t->muted,buf);
+            const char *name=cities[0].place->name;
+            snprintf(buf,sizeof buf,strlen(name)>21?"%.18s...":"%s",name);
+            orbit_label(c,t,431,375,10,t->accent,buf);
+        }
+        fcm_box(c,430,402,143,50,8,t->panel,t->panel,1);
+        type(c,452,421,12,t->text,"AUTO SPIN");
+    }
+    snprintf(buf,sizeof buf,"%.3f %c",fabs(o->earth.lat),o->earth.lat<0?'S':'N');
+    orbit_label(c,t,1147-fcm_text_width(buf,12,1.6f),350,12,t->text,buf);
+    snprintf(buf,sizeof buf,"%.3f %c",fabs(o->earth.lon),o->earth.lon<0?'W':'E');
+    orbit_label(c,t,1147-fcm_text_width(buf,12,1.6f),374,12,t->text,buf);
+    fcm_box(c,995,402,154,50,8,t->accent,t->accent,1);
+    type(c,1017,421,12,t->background,"USE CENTER");
 }
 
 static float wave(float u, float time, float f)
@@ -531,6 +591,7 @@ enum { WX_X=634, WX_Y=266 };
 
 static void aim_at(MapView *m, Site site)
 {
+    m->spin=(GlobeSpin){0};
     m->lat=(float)site.lat*DEG;
     m->lon=(float)site.lon*DEG;
     m->pinned=true;
@@ -539,28 +600,11 @@ static void aim_at(MapView *m, Site site)
 static void move_map(FcmStage *s, MapView *m, int r)
 {
     int ev = fcm_region(s,"Weather map",407,65,450,406);
-    int x = s->input.touch.x, y = s->input.touch.y;
-    if (ev & FCM_PRESS) {
-        m->press_x=x;
-        m->press_y=y;
-        m->moved=false;
-    } else if (ev & FCM_HIT) {
-        if (fabsf((float)(x-m->press_x))>4 || fabsf((float)(y-m->press_y))>4) m->moved=true;
-        if (m->moved) {
-            m->pinned=false;
-            m->lon -= (x-s->previous.x)*.007f;
-            m->lat += (y-s->previous.y)*.007f;
-        }
-    } else if ((ev & FCM_RELEASE) && !m->moved) {
-        /* Invert the same projection as earth() to put a tap under the sight. */
-        float dx = (m->press_x-WX_X)/(float)r, dy = (WX_Y-m->press_y)/(float)r;
-        float z2 = 1-dx*dx-dy*dy;
-        if (z2>=0) {
-            m->pinned=false;
-            float z = sqrtf(z2), sn = sinf(m->lat), cs = cosf(m->lat);
-            m->lon += atan2f(dx,z*cs-dy*sn);
-            m->lat = asinf(limit(dy*cs+z*sn,-1,1));
-        }
+    Site center={(double)(m->lat/DEG),(double)(m->lon/DEG),true};
+    if (globe_spin(s,ev,&m->spin,&center,WX_X,WX_Y,r)!=GLOBE_IDLE) {
+        m->pinned=false;
+        m->lon=(float)center.lon*DEG;
+        m->lat=(float)center.lat*DEG;
     }
     m->lon = remainderf(m->lon,TAU);
     m->lat = limit(m->lat,-TAU/4,TAU/4);
@@ -711,15 +755,8 @@ static void weather_view(FcmStage *s, MapView *m, const FcmTheme *t, Weather *w,
         type(c,435,90,9,t->muted,"DAY/NIGHT");
     }
     const Station *p = layer==SURFACE && map.visible ? stations(c,m,w,r) : NULL;
-    if (site.active && !m->pinned) {
-        float a=(float)site.lon*DEG-m->lon, b=(float)site.lat*DEG;
-        float north=sinf(b), forward=cosf(b)*cosf(a);
-        if (north*sinf(m->lat)+forward*cosf(m->lat)>0) {
-            float x=WX_X+r*cosf(b)*sinf(a), y=WX_Y+r*(forward*sinf(m->lat)-north*cosf(m->lat));
-            beacon(c,x,y,3,0xc699ff);
-            fcm_circle(c,x,y,7,1.5f,WHITE,1);
-        }
-    }
+    if (site.active && !m->pinned) site_marker(c,site,m->lon,m->lat,WX_X,WX_Y,r);
+    if (m->spin.centered) fcm_circle(c,WX_X,WX_Y,19,2,t->highlight,1);
     fcm_circle(c,WX_X,WX_Y,10,1.25f,WHITE,.95f);
     for (int i=-1; i<=1; i+=2) {
         fcm_line(c,WX_X+6*i,WX_Y,WX_X+15*i,WX_Y,1.4f,WHITE,.92f);
@@ -746,6 +783,7 @@ static void header(FcmStage *s, Observatory *o, const FcmTheme *t, const Weather
         const char *name=labels[i+1];
         if (fcm_region(s,name,x,4,width,56) & FCM_PRESS) {
             o->page = i;
+            o->spin=o->map.spin=(GlobeSpin){0};
             o->editor=(SiteEditor){.ticket=o->editor.ticket};
         }
         uint32_t color = i==o->page ? t->accent : t->muted;
@@ -761,8 +799,12 @@ static void header(FcmStage *s, Observatory *o, const FcmTheme *t, const Weather
         x = o->tab.value;
     }
     fcm_box(c,425+(int)((x<0?115:126)*x),59,94,3,1,t->accent,t->accent,1);
+    if (!o->editor.open && o->page==0) orbit_input(s,o);
     if (!o->editor.open && (o->page<0 || o->page==3) &&
-        (fcm_region(s,"Location",354,479,110,52)&FCM_PRESS)) site_open(&o->editor,o->site);
+        (fcm_region(s,"Location",354,479,110,52)&FCM_PRESS)) {
+        o->map.spin=(GlobeSpin){0};
+        site_open(&o->editor,o->site);
+    }
     if (o->page<0 || o->editor.open) return;
     int sec = (int)o->clock;
     char clock[48];
@@ -802,7 +844,7 @@ static void footer(FcmStage *s, const FcmTheme *t, Observatory *o, unsigned now)
         if (s->theme == (unsigned)i) fcm_circle(c,x,505,13,1.6f,p->accent,1);
     }
     fcm_profile(s,"Theme label");
-    if (o->page>=0 && o->page!=3) type(c,360,500,11,t->text,t->name);
+    if (!o->editor.open && o->page>=0 && o->page!=3) type(c,360,500,11,t->text,t->name);
     else if (!o->editor.open) {
         fcm_box(c,354,485,110,40,8,t->panel,t->panel,1);
         type(c,367,500,11,o->site.active?t->accent:t->text,"Location");
@@ -818,7 +860,7 @@ static void footer(FcmStage *s, const FcmTheme *t, Observatory *o, unsigned now)
         fcm_profile(s,"Map hint");
         if (o->site.active) {
             if (fcm_button(s,"My site",758,485,178,40)) aim_at(m,o->site);
-        } else type(c,774,500,10,t->muted,"DRAG / TAP TO AIM");
+        } else type(c,774,500,10,t->muted,m->spin.coasting?"TOUCH TO STOP":"DRAG / TAP TO AIM");
     } else if (!o->editor.open && o->page>=0) {
         if (fcm_region(s,"Time scale",480,476,156,62) & FCM_PRESS)
             s->speed = s->speed == 1 ? 2 : s->speed == 2 ? 4 : 1;
@@ -841,32 +883,42 @@ static void footer(FcmStage *s, const FcmTheme *t, Observatory *o, unsigned now)
 #endif
 }
 
-static void location(FcmStage *s, Observatory *o, const FcmTheme *t, Weather *w)
+void site_globe(FcmCanvas *c, const FcmTheme *t, const Weather *w, Site center,
+                int x, int y, int radius)
 {
-    Site aim={(double)limit(o->map.lat/DEG,-90,90),(double)limit(o->map.lon/DEG,-180,180),true};
-    Site preview={0};
-    if (site_editor(s,&o->editor,&o->site,aim,w,&preview)) {
-        o->chart.catalog=false;
-        o->chart.search=o->chart.guide=false;
-        if (o->site.active) aim_at(&o->map,o->site);
-        else if (o->map.pinned) o->map=(MapView){.lon=-85*DEG,.lat=64*DEG,.layer=o->map.layer};
-    }
-    if (!preview.active) preview=aim;
-    float lon=(float)preview.lon*DEG, lat=(float)preview.lat*DEG;
+    float lon=(float)center.lon*DEG, lat=(float)center.lat*DEG;
     float sun_lon, sun_lat;
     subsolar(w->now,&sun_lon,&sun_lat);
     Overlay light={w,0,false,cosf(sun_lat)*sinf(sun_lon-lon),
                    sinf(sun_lat),cosf(sun_lat)*cosf(sun_lon-lon)};
-    earth(&s->canvas,t,560,258,124,lon,lat,w->now ? &light : NULL);
-    fcm_circle(&s->canvas,560,258,12,1.6f,WHITE,1);
-    beacon(&s->canvas,560,258,4,t->accent);
+    earth(c,t,x,y,radius,lon,lat,w->now ? &light : NULL);
+}
+
+static void location(FcmStage *s, Observatory *o, Weather *w)
+{
+    Site aim={(double)limit(o->map.lat/DEG,-90,90),(double)limit(o->map.lon/DEG,-180,180),true};
+    if (o->map.pinned) aim=o->site;
+    Site preview={0};
+    if (site_editor(s,&o->editor,&o->site,aim,w,&preview)) {
+        o->chart.catalog=false;
+        o->chart.search=o->chart.guide=false;
+        if (o->site.active) {
+            aim_at(&o->map,o->site);
+            o->earth=o->site;
+            o->manual=true;
+        } else {
+            o->earth=initial_earth;
+            o->manual=false;
+            if (o->map.pinned) o->map=(MapView){.lon=-85*DEG,.lat=64*DEG,.layer=o->map.layer};
+        }
+    }
 }
 
 static void observatory(FcmStage *s, void *state, Weather *weather)
 {
     Observatory *o = state;
     if (!o->ready) {
-        *o = (Observatory){.ready=true,.longitude=.25,.tilt=.27f,.frequency=.46f,
+        *o = (Observatory){.ready=true,.earth=initial_earth,.frequency=.46f,
                            .amplitude=1,.gain={1,0},.cursor=.6f,.map={.lon=-85*DEG,.lat=64*DEG}};
         sky_reset(&o->chart);
     }
@@ -889,25 +941,28 @@ static void observatory(FcmStage *s, void *state, Weather *weather)
     fcm_profile(s,"Background");
     fcm_box(&s->canvas,0,0,VIEW_W,VIEW_H,0,t->background,t->background,1);
     fcm_profile(s,"Header");
+    bool editing=o->editor.open;
     header(s,o,t,weather);
     if (o->page>=0 && !o->editor.open) {
         fcm_profile(s,"Backdrop");
         backdrop(&s->canvas,t);
     }
-    if (o->page==0) {
+    if (o->page==0 && !o->editor.open) {
         telemetry(s,o,t);
         globe(s,o,t);
     } else if (o->page==3) {
         if (!o->editor.open) weather_view(s,&o->map,t,weather,o->site);
     } else if (o->page>0) instrument(s,o,t);
     footer(s,t,o,weather->now);
-    if (o->editor.open) location(s,o,t,weather);
+    if (o->editor.open) location(s,o,weather);
     else if (o->page<0) {
         Horizon h;
         if (o->site.active) h=sky_horizon(o->site,weather->now);
         sky_view(s,&o->chart,t,o->site.active ? &h : NULL);
     }
-    o->settled = (o->page==3 || o->page<0) && !s->inspecting && !s->input.touch.pressed &&
+    o->settled = (o->page==3 || o->page<0 || o->editor.open) && editing==o->editor.open &&
+                 !o->editor.spin.coasting && !o->map.spin.coasting &&
+                 !s->inspecting && !s->input.touch.pressed &&
                  o->tab.value==(float)o->page && fabsf(o->tab.velocity)<.00001f;
     if (o->settled) {
         o->theme=s->theme;
@@ -922,5 +977,5 @@ static void observatory(FcmStage *s, void *state, Weather *weather)
 }
 
 const FcmApplication fcm_app = {
-    APP_ABI, 5, sizeof(FcmStage), sizeof(Observatory), "Observatory", observatory
+    APP_ABI, 7, sizeof(FcmStage), sizeof(Observatory), "Observatory", observatory
 };

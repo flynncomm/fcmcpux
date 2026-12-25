@@ -18,10 +18,11 @@ HEADERS = ("fcmcpux.h", "fcmcpux_terminal.h", "fcmcpux_raylib.h", "fcmcpux_displ
 STUDIO = ("fcm", "include/fcmcpux_canvas.h", "include/fcmcpux_stage.h", "include/fcmcpux_app.h", "src/canvas.c",
           "src/stage.c", "tools/studio/worker.c", "tools/studio/starter.c",
           "tools/studio/runtime.py", "tools/studio/studio.py", "tools/studio/weather.py",
-          "tools/studio/index.html", "tools/studio/project.py", "tools/studio/places.py", "tools/sky.py",
+          "tools/studio/index.html", "tools/studio/project.py", "tools/studio/places.py", "tools/sky.py", "tools/gazetteer.py",
           "tests/canvas.c", "tests/studio.py", "tests/WeatherTest.java", "tests/require_assert.h")
 OBSERVATORY = ("README.md", "app.c", "app.h", "fcm.json", "land.inc", "tiles.h", "weather.h",
                "sky.h", "sky.c", "catalog.c", "catalog.inc", "SKY.md", "observer.c", "observer.h",
+               "locator.c", "gazetteer.h", "gazetteer.c", "gazetteer.inc", "PLACES.md",
                "android/AndroidManifest.xml", "android/native.c",
                "android/ObservatoryActivity.java", "android/WeatherFeeds.java", "android/Contacts.java",
                "android/Places.java", "android/res/drawable/orbit.xml")
@@ -170,6 +171,7 @@ def display_kit(version):
         files[path.as_posix()] = path.read_bytes()
     manifest = {"schema": 1, "name": "FCMCPUx Display", "version": version,
                 "catalog": {"license": "CC-BY-SA-4.0", "notice": "examples/observatory/SKY.md"},
+                "gazetteer": {"license": "CC-BY-4.0", "notice": "examples/observatory/PLACES.md"},
                 "project_license": "MIT", "protocol": 1, "packet_bytes": 64,
                 "include": "include", "sources": ["src/display.c"],
                 "graphics": {"sources": ["src/canvas.c", "src/stage.c"], "ldflags": ["-lm"]},

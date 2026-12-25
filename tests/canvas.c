@@ -1,6 +1,7 @@
 #include "tiles.h"
 #include "weather.h"
 #include "observer.h"
+#include "gazetteer.h"
 #include "require_assert.h"
 #include <limits.h>
 #include <math.h>
@@ -386,6 +387,47 @@ static void observer_geometry(void)
     assert(weather_distance(&p,0,90)<.01f && weather_distance(&p,0,-90)>20000);
 }
 
+static void places(void)
+{
+    Site los_angeles={34.05223,-118.24368,true};
+    Nearby rows[PLACE_ROWS];
+    assert(place_near(los_angeles,0,ALL_PLACES,rows,NULL,NULL)==PLACE_ROWS);
+    assert(!strcmp(rows[0].place->name,"LOS ANGELES / CA US") && rows[0].km<.001);
+    assert(fabs(rows[1].km-7.316)<.002);
+    assert(place_near(los_angeles,40,ALL_PLACES,rows,NULL,NULL)==PLACE_ROWS);
+    unsigned seen=0;
+    for (int i=0; i<PLACE_ROWS; ++i) {
+        const Nearby *row=rows+i;
+        assert(row->km>0 && row->km<=40 && (!i || row->km>=rows[i-1].km));
+        seen|=1u<<row->kind;
+        Site point=place_pick(los_angeles,40,(double)row->x,(double)row->y);
+        Site expected=place_site(row->place);
+        assert(point.active && fabs(point.lat-expected.lat)<1e-6 && fabs(point.lon-expected.lon)<1e-6);
+        Nearby filtered[PLACE_ROWS];
+        assert(place_near(los_angeles,40,row->kind,filtered,NULL,NULL)>0);
+        assert(filtered[0].place==row->place);
+    }
+    assert(seen==(1u<<PLACE_KINDS)-2);
+    assert(place_near((Site){90,0,true},200,ALL_PLACES,rows,NULL,NULL)==0);
+    assert(place_near((Site){-16.69,179.99,true},40,AIRPORTS,rows,NULL,NULL)>=2);
+    assert(!strcmp(rows[0].place->name,"TVU / MATEI") && rows[0].x>0 && rows[0].km<15);
+    assert(!place_pick(los_angeles,0,.8,.8).active);
+    Site limb=place_pick((Site){0,160,true},0,1,0);
+    assert(limb.active && fabs(limb.lon+110)<1e-8 && limb.lat==0);
+    Site boston=place_zip("02108");
+    assert(boston.active && boston.lat==42.3551 && boston.lon==-71.06574);
+    assert(!place_zip("00000").active && !place_zip("2108").active &&
+           !place_zip("90210-1234").active && !place_zip("9O210").active);
+    FcmCanvas c;
+    memset(a,0,sizeof a);
+    assert(fcm_canvas(&c,view_frame(a)));
+    place_shores(&c,boston,200,600,270,150,0xffffff);
+    assert(c.calls>100);
+    for (int y=0; y<VIEW_H; ++y)
+        for (int x=0; x<VIEW_W; ++x)
+            if (a[y*VIEW_W+x]) assert((x-600)*(x-600)+(y-270)*(y-270)<152*152);
+}
+
 /* Press a named key in a fresh stage. Only the persistent editor state
  * should affect the result, even after reloading the renderer. */
 static bool enter(SiteEditor *edit, Site *site, Site *preview, const char *key)
@@ -409,11 +451,111 @@ static bool enter(SiteEditor *edit, Site *site, Site *preview, const char *key)
     return false;
 }
 
+static void spin_gestures(void)
+{
+    const int steps[]={1,3,5,10};
+    double stop=0;
+    for (size_t k=0; k<sizeof steps/sizeof *steps; ++k) {
+        int n=steps[k];
+        FcmStage s={.elapsed=.1f/(float)n,.speed=4,.paused=true};
+        Site center={0,-175,true};
+        GlobeSpin g={0};
+        s.input.touch=(FcmTouch){500,240,true};
+        assert(globe_spin(&s,FCM_PRESS|FCM_HIT,&g,&center,500,240,160)==GLOBE_IDLE);
+        for (int i=1; i<=n; ++i) {
+            s.previous=s.input.touch;
+            s.input.touch.x=(uint16_t)(500+60*i/n);
+            assert(globe_spin(&s,FCM_HIT,&g,&center,500,240,160)==GLOBE_TURN);
+        }
+        s.previous=s.input.touch;
+        s.input.touch.pressed=false;
+        assert(globe_spin(&s,FCM_RELEASE,&g,&center,500,240,160)==GLOBE_IDLE);
+        assert(g.coasting && center.lon>150 && center.lon<170);
+        for (int i=0; g.coasting && i<15*n; ++i)
+            assert(globe_spin(&s,0,&g,&center,500,240,160)==GLOBE_TURN);
+        assert(!g.coasting && center.lat==0 && center.lon>120 && center.lon<140);
+        if (!k) stop=center.lon;
+        else assert(fabs(stop-center.lon)<1e-5);
+    }
+}
+
+static Site map_touch(FcmStage *s, SiteEditor *edit, FcmTouch touch)
+{
+    Site site={0}, draft={0}, aim={0,0,true};
+    assert(fcm_begin(s,view_frame(a),(FcmInput){.touch=touch,.seconds=.05f}));
+    assert(!site_editor(s,edit,&site,aim,&weather,&draft));
+    fcm_end(s);
+    assert(!s->overflow && !site.active && !weather.place_prompt);
+    return draft;
+}
+
+static void map_gestures(void)
+{
+    FcmStage s={0};
+    FcmTouch release={0};
+    SiteEditor edit={0};
+    site_open(&edit,(Site){0});
+    map_touch(&s,&edit,(FcmTouch){390,90,true});
+    assert(!map_touch(&s,&edit,release).active); /* Outside the disc. */
+    assert(!map_touch(&s,&edit,(FcmTouch){626,242,true}).active);
+    Site tap=map_touch(&s,&edit,release);
+    double lon=asin(76./151)*180/3.141592653589793;
+    assert(tap.active && tap.lat==0 && fabs(tap.lon-lon)<1e-6);
+    map_touch(&s,&edit,(FcmTouch){550,242,true});
+    Site drag=map_touch(&s,&edit,(FcmTouch){590,282,true});
+    double angle=40./151*180/3.141592653589793;
+    assert(drag.active && fabs(drag.lat-angle)<1e-6 && fabs(drag.lon-(lon-angle))<1e-6);
+    Site end=map_touch(&s,&edit,release);
+    assert(end.lat==drag.lat && end.lon==drag.lon && edit.spin.coasting);
+    Site coast=map_touch(&s,&edit,release);
+    assert(coast.lat>end.lat && coast.lon<end.lon);
+    map_touch(&s,&edit,(FcmTouch){470,200,true});
+    Site brake=map_touch(&s,&edit,release);
+    assert(!edit.spin.coasting && brake.lat==coast.lat && brake.lon==coast.lon);
+    /* The grabbed landmark stays under the finger on its way to the sight,
+     * even near the limb and across the date line. */
+    Site start={59,177,true};
+    site_fill(&edit,start,SITE_WORLD,"SITE","");
+    Site goal=place_pick(start,0,120./151,60./151);
+    assert(goal.lon<0);
+    map_touch(&s,&edit,(FcmTouch){670,302,true});
+    for (int i=4; i>0; --i) {
+        map_touch(&s,&edit,(FcmTouch){(uint16_t)(550+24*i),(uint16_t)(242+12*i),true});
+        Site point=place_pick(edit.center,0,24.*i/151,12.*i/151);
+        assert(fabs(point.lat-goal.lat)<1e-8 && fabs(point.lon-goal.lon)<1e-8);
+    }
+    Site drop=map_touch(&s,&edit,(FcmTouch){552,243,false});
+    assert(edit.spin.centered);
+    assert(!edit.spin.coasting && fabs(drop.lat-goal.lat)<1e-6 && fabs(drop.lon-goal.lon)<1e-6);
+    /* A quick swipe may have only down and up samples. A hold must stop it. */
+    map_touch(&s,&edit,(FcmTouch){550,242,true});
+    Site flick=map_touch(&s,&edit,(FcmTouch){585,242,false});
+    assert(edit.spin.coasting && flick.lon<drop.lon);
+    map_touch(&s,&edit,(FcmTouch){550,242,true});
+    for (int i=0; i<5; ++i) map_touch(&s,&edit,(FcmTouch){578,270,true});
+    map_touch(&s,&edit,release);
+    assert(!edit.spin.coasting); /* Holding before release is a precise adjustment. */
+    map_touch(&s,&edit,(FcmTouch){550,242,true});
+    map_touch(&s,&edit,(FcmTouch){550,539,true});
+    fcm_cancel(&s);
+    Site cancel=map_touch(&s,&edit,release);
+    assert(cancel.lat==90 && !edit.spin.coasting && !edit.spin.grabbed);
+    /* The airport callout and the marker it points to must agree. */
+    const FcmTouch boston[]={{714,216,true},{622,230,true}};
+    for (size_t i=0; i<sizeof boston/sizeof *boston; ++i) {
+        site_fill(&edit,place_zip("02108"),SITE_CLOSE,"ZIP 02108","APPROXIMATE AREA POINT");
+        map_touch(&s,&edit,boston[i]);
+        map_touch(&s,&edit,release);
+        assert(!strcmp(edit.label,"BOS / BOSTON LOGAN INTL") && edit.zoom==SITE_CLOSE);
+    }
+}
+
 static void site_controls(void)
 {
     SiteEditor edit={0};
     Site site={0}, draft={0};
     site_open(&edit,site);
+    assert(!enter(&edit,&site,&draft,"Latitude") && edit.panel==SITE_COORDS);
     const char *keys[]={"9","1","Lon","1","8","0",".",".","0","0","0","0","0","1","9","+/-"};
     for (size_t i=0; i<sizeof keys/sizeof *keys; ++i)
         assert(!enter(&edit,&site,&draft,keys[i]) && !draft.active && !site.active);
@@ -424,9 +566,27 @@ static void site_controls(void)
     assert(!enter(&edit,&site,&draft,"0") && draft.active && draft.lon==-180);
     assert(enter(&edit,&site,&draft,"Apply") && site.active && site.lat==90 && !edit.open);
     site_open(&edit,site);
-    assert(!enter(&edit,&site,&draft,"Use map aim") && draft.lat==-33.86 && draft.lon==151.21);
+    assert(!enter(&edit,&site,&draft,"Weather aim") && draft.lat==-33.86 && draft.lon==151.21);
+    assert(!enter(&edit,&site,&draft,"City 1") && edit.zoom==SITE_CITY);
+    assert(!strcmp(edit.label,"SYDNEY / AU") && site.lat==90);
+    assert(!enter(&edit,&site,&draft,"Air") && edit.filter==AIRPORTS);
+    assert(!enter(&edit,&site,&draft,"Place 1") && !strncmp(edit.label,"SYD / ",6));
+    double airport=draft.lon;
+    assert(!enter(&edit,&site,&draft,"US ZIP") && edit.panel==SITE_ZIP);
+    for (int i=0; i<6; ++i) assert(!enter(&edit,&site,&draft,"0"));
+    assert(!strcmp(edit.zip,"00000") && draft.lon==airport);
+    assert(!enter(&edit,&site,&draft,"Back") && draft.lon==airport);
+    assert(!enter(&edit,&site,&draft,"US ZIP") && !*edit.zip);
+    const char *zip[]={"0","2","1","0","7","Delete","8","Show ZIP"};
+    for (size_t i=0; i<sizeof zip/sizeof *zip; ++i) assert(!enter(&edit,&site,&draft,zip[i]));
+    assert(edit.panel==SITE_BROWSE && edit.filter==ALL_PLACES && edit.zoom==SITE_CLOSE);
+    assert(draft.lat==42.3551 && draft.lon==-71.06574 && !strcmp(edit.label,"ZIP 02108"));
+    assert(!enter(&edit,&site,&draft,"+") && edit.zoom==SITE_BLOCK);
+    assert(!enter(&edit,&site,&draft,"-") && edit.zoom==SITE_CLOSE);
+    assert(!enter(&edit,&site,&draft,"Globe") && !edit.zoom && draft.lon==-71.06574);
     assert(!enter(&edit,&site,&draft,"Cancel") && !edit.open && site.lat==90);
     site_open(&edit,site);
+    assert(!enter(&edit,&site,&draft,"Latitude"));
     assert(!enter(&edit,&site,&draft,"Clear") && !draft.active);
     assert(!enter(&edit,&site,&draft,"Address / paste"));
     int first=weather.place_prompt;
@@ -453,7 +613,7 @@ static void site_controls(void)
     assert(!enter(&edit,&site,&draft,NULL) && draft.lon==-118.300293);
     assert(enter(&edit,&site,&draft,"Clear site") && !site.active && !edit.open);
     memset(&weather,0,sizeof weather);
-    puts("PASS: observer geometry, UTC events, polar limits, station distances, keypad and dialog replies");
+    puts("PASS: observer geometry, globe spin and target, stations, cities, transport, ZIP, keypad and dialog replies");
 }
 
 static void sky_touch(FcmStage *s, SkyView *v, int x, int y, bool down)
@@ -694,6 +854,9 @@ int main(void)
     tiles();
     astronomy();
     observer_geometry();
+    places();
+    spin_gestures();
+    map_gestures();
     site_controls();
     sky_controls();
     scene();

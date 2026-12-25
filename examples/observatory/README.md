@@ -8,7 +8,14 @@ requires a C11 compiler (`cc`, or set `CC` to the executable), Python
 ./fcm dev
 ```
 
-Drag Earth to spin and tilt it. Tap **Aurora** to change satellites or
+In **Orbit**, drag Earth to bring a place under the crosshair. A flick
+keeps it spinning; touch once to stop. The coordinates, city lights and
+nearest major city follow the globe. To land precisely, drag a point into
+the center ring and lift when **On target** appears. Choose **Use center**
+to review the location, or tap any point on the stationary globe to
+preview it directly. **Auto spin** resumes the slow simulated rotation.
+
+Tap **Aurora** to change satellites or
 the little **Downlink** plot to jump to **Scope**. In **Signal**, move
 across the waterfall to tune the center frequency, or up and down for
 gain. In **Scope**, drag the trace to set the cursor and gain. Drag around
@@ -47,34 +54,61 @@ ID using the touch keyboard. Try `M31`, `M51`, `NGC4565`, `M42`, `LMC` or `Siriu
 
 ## Observer location
 
-Tap **Location** in **Sky** or **Weather**. Try Griffith Observatory in
-Los Angeles: `34.118219, -118.300293`. Choose one way to place the pin:
+Open the editor from **Orbit** at the point you chose, or tap **Location**
+in **Sky** or **Weather** to start at your current site or the Weather
+crosshair.
 
-- **Keypad:** Enter latitude (−90 to 90), then tap **Lon** and enter
-  longitude (−180 to 180). Use **+/−** for south or west. Tap a field to
-  replace it, **Delete** to trim one digit, or **Clear** to empty that field.
+1. **Spin the globe** as in Orbit, or tap to center a point. Hold still
+   before lifting for small adjustments. The coordinates and five closest
+   major cities update as you move. Arrows point toward
+   each city. Distances are measured from the crosshair, so they can be
+   large in sparsely populated regions. **Weather aim** copies the point
+   under the Weather crosshair into the editor.
+2. **Pick a city** for a 40 km view, or tap **Zoom in** to explore a
+   200 km area around the crosshair. The distance between **−** and **+**
+   is the radius. Zoom down to 2 km or tap **Globe** to return.
+3. **Tap a marker, label or list entry** to center a town, airport,
+   helipad, rail station or bus stop. Drag to fine-tune the point.
+   **All** shows the closest example of each available category, then
+   fills empty rows by distance. Tap a category for up to five matches.
+4. **US ZIP** appears beside **Apply** when zoomed in. Enter five digits
+   (try `02108` for Boston) and choose **Show ZIP**. This previews an
+   approximate point inside a Census ZIP area. Some postal codes have
+   no matching area. **Back** leaves the previous point in place.
+
+You can also go straight to a location:
+
+- **Latitude** or **Longitude:** Tap either number to open the keypad.
+  Enter signed decimal degrees (latitude −90 to 90, longitude −180 to 180).
+  Use **+/−** for south or west. Tap a field to replace it, **Delete**
+  to trim one digit, or **Clear** to empty that field. **Done** returns
+  to the map. Try `34.118219, -118.300293` for Griffith Observatory.
 - **Address / paste:** Paste two decimal numbers in latitude, longitude
   order and choose **Use coordinates**. A space also works as a separator.
   For an address, city or landmark, choose **Search online**, then pick
   one of up to four matches. Include the city and country to narrow the
   results. The dialog appears on standalone Android or in the Studio
   browser, including when the phone is a USB preview.
-- **Use map aim:** First tap or drag the Weather globe to put the crosshair
-  where you want to observe. Open **Location** and copy that point.
 
-Check the coordinates and globe preview, then **Apply** to use the same
-site in both tabs. **Cancel** leaves the previous site alone. **Clear site**
-removes it. The site lives in the current activity or Studio session and
+Check the coordinates and map preview, then **Apply** to set the local sky
+and center both Orbit and Weather at that site. **Cancel** leaves the
+previous site alone. **Clear site** removes it and returns Orbit to its
+initial rotation. The site lives in the current activity or Studio session and
 survives a compatible Studio reload. No GPS permission is needed.
 
-**Privacy:** The keypad, map and coordinate paste work offline. Only
+The [offline place index](PLACES.md) includes GeoNames data under CC BY 4.0.
+Coverage varies by country. Transport locations can be historical or
+private. Check an operator's current information before travelling.
+
+**Privacy:** Map browsing, ZIP lookup, the keypad and coordinate paste work offline. Only
 **Search online** sends the search text to [Photon](https://photon.komoot.io/)
 over HTTPS. Results use © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright).
 The public server is for occasional searches and may be unavailable.
 Studio and Android pass only the selected coordinates to the C scene.
 The NOAA requests use global products and contain no site coordinates.
-Studio recordings include selected coordinates and touches, even if you
-cancel before applying the pin. Keep recordings private when needed.
+Studio recordings include selected coordinates and touches, which can
+reveal a ZIP or draft location even if you cancel. Keep recordings private
+when needed.
 
 ### Reading the local sky
 
@@ -101,8 +135,9 @@ sky brightness can all affect what you see.
 
 ## Earth and solar weather
 
-Tap **Weather** in Studio or the standalone Android app. Drag to rotate
-the map, or tap a point to center it under the crosshair. **North** and
+Tap **Weather** in Studio or the standalone Android app. Drag, flick and
+stop the globe as in Orbit, or tap a point to center it under the crosshair.
+Choose **Location** → **Weather aim** to preview that point. **North** and
 **South** put a pole at the center. **Day** centers the point where the Sun
 is directly overhead. The gold line is the current day/night boundary,
 computed from the device or host UTC clock. The simulation speed and Hold

@@ -152,8 +152,8 @@ def device_link():
     print("PASS: gesture ownership, cancellation, tile history, USB delay, reconnect and timeout")
 
 
-def run(*args, fails=False):
-    result = subprocess.run([*FCM, *args], env=ENV, capture_output=True, text=True, timeout=20)
+def run(*args, fails=False, timeout=20):
+    result = subprocess.run([*FCM, *args], env=ENV, capture_output=True, text=True, timeout=timeout)
     assert bool(result.returncode) == fails, result
     return result.stderr if fails else result.stdout
 
@@ -376,11 +376,13 @@ def weather_session(root):
                 assert f"libclang_rt.{lib}" in subprocess.check_output(["otool", "-L", program], text=True)
         if "undefined" in enabled:
             assert "__ubsan_handle_" in subprocess.check_output(["nm", "-u", program], text=True)
+    started = time.monotonic()
     with ExitStack() as stack:
         worker = rt.Worker(program)
         stack.callback(worker.close)
         stream = stack.enter_context(trace.open("w"))
         controls = rt.DEFAULTS.copy()
+        screen = rt.Screen()
 
         def frame(x, y, down, extra):
             values = rt.frame_input(.05, (x,y,down), False, False, controls) + extra
@@ -388,7 +390,50 @@ def weather_session(root):
             controls.update({k: meta[k] for k in rt.KEYS})
             assert not meta["overflow"]
             rt.record(stream, values, meta, data)
+            screen.update(data)
             return meta, data
+
+        def coordinates():
+            # Two value fields, excluding the changing globe and instructions.
+            return [screen.tiles[y*60+x] for y in range(7,14) for x in range(3,18)]
+
+        def regions(meta):
+            return {r["id"] for r in meta["regions"]}
+
+        def orbit_tap(x, y):
+            frame(x,y,1,[utc,0])
+            frame(x,y,0,[utc,0])
+            return frame(0,0,0,[utc,0])[0]
+
+        # Orbit: throw across the globe, catch it and open the stationary
+        # crosshair. The tap that arrests rotation must not pick another site.
+        assert "Use center" in regions(frame(0,0,0,[utc,0])[0])
+        frame(795,265,1,[utc,0])
+        frame(880,300,1,[utc,0])
+        frame(880,300,0,[utc,0])
+        frame(0,0,0,[utc,0])
+        stopped = orbit_tap(750,260)
+        assert {"Earth", "Auto spin", "Use center"} <= regions(stopped)
+        review = orbit_tap(1070,426)
+        assert {"Location globe", "City 1", "Apply"} <= regions(review)
+        assert not {"Earth", "Downlink", "Run"} & regions(review)
+        assert not review["weather"] and not review["place_prompt"]
+        first = coordinates()
+        orbit_tap(1090,30)  # Cancel
+        assert "Apply" in regions(orbit_tap(795,265)) and coordinates()==first
+        orbit_tap(1090,30)
+        assert "Apply" in regions(orbit_tap(848,278)) and coordinates()!=first
+        selected = coordinates()
+        orbit_tap(1090,30)
+        frame(848,278,1,[utc,0])
+        frame(797,266,0,[utc,0])  # Drop inside the sight.
+        assert "Apply" in regions(orbit_tap(1070,426)) and coordinates()==selected
+        assert "Earth" in regions(orbit_tap(1070,426))  # Apply the tapped point.
+        assert "Clear site" in regions(orbit_tap(1070,426)) and coordinates()==selected
+        orbit_tap(1090,30)
+        assert "Auto spin" not in regions(orbit_tap(495,425))
+        assert "Clear site" in regions(orbit_tap(1070,426))
+        assert "Auto spin" not in regions(orbit_tap(125,432))
 
         assert frame(850,30,1,[])[0]["weather"] == 25
         meta = frame(850,30,0,update)[0]
@@ -411,6 +456,14 @@ def weather_session(root):
         assert not frame(0,0,0,[utc+1,0])[0]["reused"]
         frame(720,260,1,[utc,0])
         assert frame(*studio.CANCEL,[utc,0])[1] == bytes(rt.MAP)
+        frame(634,266,1,[utc,0])
+        frame(591,243,0,[utc,0])
+        for _ in range(4):
+            meta, delta = frame(0,0,0,[utc,0])
+            assert not meta["reused"] and len(delta)>rt.MAP and meta["weather"]==25
+        for _ in range(24):
+            meta, _ = frame(0,0,0,[utc,0])
+        assert meta["reused"]
         for x,y,mask in [(510,500,25), (620,500,25), (210,130,50), (690,280,50),
                          (320,130,28), (644,270,28), (1080,28,25)]:
             assert frame(x,y,1,[utc,0])[0]["weather"] == mask
@@ -440,9 +493,52 @@ def weather_session(root):
             frame(x,y,1,[utc+17,0])
             return frame(x,y,0,[utc+17,0])[0]
 
-        def regions(meta):
-            return {r["id"] for r in meta["regions"]}
-
+        editor = tap(410,500)
+        assert {"Location globe", "City 1", "City 5", "Weather aim"} <= regions(editor)
+        assert not {"Apply", "US ZIP", "7"} & regions(editor)
+        frame(481,304,1,[utc+17,0])
+        assert "Apply" not in regions(frame(*studio.CANCEL,[utc+17,0])[0])
+        assert "Apply" not in regions(tap(375,90))  # Inside the touch region but outside the disc.
+        aimed = tap(481,304)
+        assert "Apply" in regions(aimed) and not aimed["weather"] and not aimed["place_prompt"]
+        frame(550,242,1,[utc+17,0])
+        _, dragged = frame(580,255,1,[utc+17,0])
+        assert len(dragged)>rt.MAP
+        before = coordinates()
+        frame(0,0,0,[utc+17,0])
+        assert coordinates()==before  # No second pick on release.
+        # Reload mid-spin. The new process should draw the same next frame.
+        spinning = rt.Worker(program, worker)
+        stack.callback(spinning.close)
+        assert spinning.restored
+        resumed, tiles = spinning.frame(rt.frame_input(.05, studio.IDLE, False, False, controls)+[utc+17,0])
+        assert not frame(0,0,0,[utc+17,0])[0]["reused"] and coordinates()!=before
+        assert "Location globe" in regions(resumed) and tiles==screen.full()
+        stopped = coordinates()
+        tap(535,255)
+        assert frame(0,0,0,[utc+17,0])[0]["reused"] and coordinates()==stopped
+        local = tap(805,154)
+        assert {"Nearby map", "US ZIP", "Air", "Heli", "Towns", "Rail", "Bus"} <= regions(local)
+        assert not {"City 1", "7"} & regions(local)
+        assert "7" in regions(tap(280,175)) and "Done" in regions(tap(280,236))
+        assert "Nearby map" in regions(tap(1100,350))
+        pad = tap(869,430)
+        assert {"7", "Back"} <= regions(pad) and not {"+/-", ".", "Apply"} & regions(pad)
+        for _ in range(5):
+            assert "Show ZIP" not in regions(tap(898,350))  # 00000
+        tap(1100,195)  # Clear
+        for x,y in ((898,350),(898,270),(795,270),(898,350),(898,117)):  # 02108
+            pad = tap(x,y)
+        assert "Show ZIP" in regions(pad) and not pad["place_prompt"]
+        saved = rt.Worker(program, worker)
+        stack.callback(saved.close)
+        assert saved.restored
+        resumed, _ = saved.frame(rt.frame_input(.05, studio.IDLE, False, False, controls)+[utc+17,0])
+        assert "Show ZIP" in regions(resumed)
+        assert "Place 5" in regions(tap(1080,430))
+        assert "Local horizon" in regions(tap(1080,430))
+        assert "Clear site" in regions(tap(410,500))
+        assert "Local horizon" not in regions(tap(125,432))
         assert "Apply" not in regions(tap(410,500))
         ticket = tap(180,376)["place_prompt"]
         assert ticket and frame(0,0,0,[utc+17,0])[0]["place_prompt"] == ticket
@@ -499,7 +595,11 @@ def weather_session(root):
         assert "Clear site" in regions(tap(410,500))
         assert "My site" not in regions(tap(125,432))
         assert "Catalog" not in regions(tap(358,30))
-    assert "PASS: Observatory" in run("test", "--replay", trace)
+    # A cold replay compiles both catalogs, then draws the entire trace.
+    # Budget for the 45 s compiler deadline and the measured cost of drawing
+    # this sequence under the same sanitizer. Worker timeouts still apply.
+    duration = time.monotonic() - started
+    assert "PASS: Observatory" in run("test", "--replay", trace, timeout=45 + max(20, 2*duration))
     assert [values[-1] for values, _ in rt.replay(trace) if isinstance(values[-1], list)] == [
         [ticket], [ticket,0,0], [new_ticket,38.1,-85]]
     malformed = root / "invalid-site.jsonl"
@@ -510,7 +610,7 @@ def weather_session(root):
         raise AssertionError("Accepted invalid coordinates in recording")
     except ValueError as error:
         assert "frame 1" in str(error)
-    print("PASS: offline weather, six feeds, local sky clock, site controls, reload and replay")
+    print("PASS: offline weather, six feeds, local sky clock, map gestures, city and ZIP lookup, reload and replay")
 
 
 def session(app, trace):

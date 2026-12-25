@@ -116,7 +116,7 @@ $(BUILD):
 	mkdir -p $@
 
 OBJECTS := $(VTERM_OBJS) $(RAY_OBJS) $(addprefix $(BUILD)/,clay.o layout.o row.o row-portable.o \
- surface.o display.o display-demo.o test-display.o canvas.o stage.o test-canvas.o observatory.o sky.o catalog.o observer.o \
+ surface.o display.o display-demo.o test-display.o canvas.o stage.o test-canvas.o observatory.o sky.o catalog.o observer.o locator.o gazetteer.o \
  preview.o test.o benchmark.o terminal.o test-terminal.o test-grid.o \
  session.o btop-host.o input.o grid.o type.o dashboard.o console.o window.o smoke.o render-test.o \
   test-consumer.o test-allocation.o test-session.o test-input.o test-files.o \
@@ -215,9 +215,10 @@ $(BUILD)/test-canvas.o: tests/canvas.c | $(BUILD)
 	$(C11) -Iexamples/observatory -c $<
 $(BUILD)/observatory.o: examples/observatory/app.c | $(BUILD)
 	$(C11) -c $<
-$(BUILD)/sky.o $(BUILD)/catalog.o $(BUILD)/observer.o: $(BUILD)/%.o: examples/observatory/%.c | $(BUILD)
+OBSERVATORY_OBJECTS := $(addprefix $(BUILD)/,sky.o catalog.o observer.o locator.o gazetteer.o)
+$(OBSERVATORY_OBJECTS): $(BUILD)/%.o: examples/observatory/%.c | $(BUILD)
 	$(C11) -c $<
-$(BUILD)/test-canvas: $(BUILD)/test-canvas.o $(BUILD)/observatory.o $(BUILD)/sky.o $(BUILD)/catalog.o $(BUILD)/observer.o $(BUILD)/stage.o $(BUILD)/canvas.o
+$(BUILD)/test-canvas: $(BUILD)/test-canvas.o $(BUILD)/observatory.o $(OBSERVATORY_OBJECTS) $(BUILD)/stage.o $(BUILD)/canvas.o
 	$(call link,-lm)
 test-canvas: $(BUILD)/test-canvas
 	$<
@@ -442,6 +443,7 @@ strict: $(VT_DIR)/vterm.h $(RAYLIB)/raylib.h $(CLAY)/clay.h
 	    $(VT_INCLUDES) src/layout.c src/row.c src/terminal.c src/surface.c src/display.c \
 	    -Iexamples/observatory src/canvas.c src/stage.c examples/observatory/app.c \
 	    examples/observatory/sky.c examples/observatory/catalog.c examples/observatory/observer.c \
+	    examples/observatory/locator.c examples/observatory/gazetteer.c \
 	    tools/studio/worker.c tools/studio/starter.c tests/canvas.c \
 	    examples/*.c -Iexamples/display examples/display/demo.c examples/display/android/btop.c \
 	    tests/display.c tests/smoke.c

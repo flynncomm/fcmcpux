@@ -71,10 +71,14 @@ def display_kit(work, version):
     for item in ("examples/observatory/android/WeatherFeeds.java", "examples/observatory/android/Contacts.java",
                  "examples/observatory/android/Places.java", "tools/studio/places.py",
                  "examples/observatory/observer.c", "examples/observatory/observer.h",
+                 "examples/observatory/locator.c", "examples/observatory/gazetteer.c",
+                 "examples/observatory/gazetteer.h", "examples/observatory/gazetteer.inc",
+                 "tools/gazetteer.py", meta["gazetteer"]["notice"],
                  "examples/observatory/fcm.json", "tests/WeatherTest.java", "include/fcmcpux_app.h",
                  "examples/observatory/catalog.inc", "tools/sky.py", meta["catalog"]["notice"]):
         assert (kit / item).is_file()
     assert meta["catalog"]["license"] == "CC-BY-SA-4.0"
+    assert meta["gazetteer"]["license"] == "CC-BY-4.0"
     assert "--offline" in run("./fcm", "dev", "--help", cwd=kit)
     graphics = meta["graphics"]
     obs = Path("examples/observatory")

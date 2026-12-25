@@ -1,5 +1,6 @@
 /* Observer geometry and coordinate entry. No OS clock, location access or I/O. */
 #include "observer.h"
+#include "gazetteer.h"
 #include "weather.h"
 #include <stdio.h>
 
@@ -70,8 +71,13 @@ SkyLook sky_look(const Horizon *h, SkyVector ray)
     return look;
 }
 
-static void fill(SiteEditor *edit, Site site)
+void site_fill(SiteEditor *edit, Site site, int zoom, const char *label, const char *detail)
 {
+    edit->center=site;
+    edit->zoom=zoom;
+    edit->panel=SITE_BROWSE;
+    snprintf(edit->label,sizeof edit->label,"%s",label);
+    snprintf(edit->detail,sizeof edit->detail,"%s",detail);
     snprintf(edit->number[0],sizeof edit->number[0],"%.6f",site.lat);
     snprintf(edit->number[1],sizeof edit->number[1],"%.6f",site.lon);
     edit->field=0;
@@ -82,7 +88,7 @@ static void fill(SiteEditor *edit, Site site)
 void site_open(SiteEditor *edit, Site site)
 {
     *edit=(SiteEditor){.open=true,.ticket=edit->ticket};
-    if (site.active) fill(edit,site);
+    if (site.active) site_fill(edit,site,SITE_WORLD,"CURRENT SITE","TAP OR DRAG TO MOVE");
 }
 
 /* The keypad produces signed decimal degrees only, independent of locale. */
@@ -107,6 +113,17 @@ static bool coordinate(const char *p, int limit, double *value)
 
 static void key(SiteEditor *edit, char c)
 {
+    if (edit->panel==SITE_ZIP) {
+        size_t n=strlen(edit->zip);
+        if (c=='C') edit->zip[0]=0;
+        else if (c=='D' && n) edit->zip[n-1]=0;
+        else if (c>='0' && c<='9' && n<5) {
+            edit->zip[n]=c;
+            edit->zip[n+1]=0;
+        }
+        return;
+    }
+    edit->label[0]=edit->detail[0]=0;
     char *p=edit->number[edit->field];
     size_t n=strlen(p);
     edit->pending=false;
@@ -136,80 +153,131 @@ static void text(FcmCanvas *c, float x, float y, float size, uint32_t ink, const
     fcm_label(c,x,y,size,fmaxf(1.4f,size*.11f),1,ink,str);
 }
 
+static bool action(FcmStage *s, const char *label, bool enabled)
+{
+    const FcmTheme *t=fcm_theme(s->theme);
+    FcmCanvas *c=&s->canvas;
+    bool press=enabled && (fcm_region(s,label,993,405,157,50)&FCM_PRESS);
+    uint32_t bg=enabled?t->accent:t->panel;
+    fcm_box(c,993,405,157,50,9,bg,bg,1);
+    text(c,1071-fcm_text_width(label,14,1)/2,423,14,enabled?t->background:t->muted,label);
+    return press;
+}
+
+static void keypad(FcmStage *s, SiteEditor *edit)
+{
+    const FcmTheme *t=fcm_theme(s->theme);
+    FcmCanvas *c=&s->canvas;
+    bool zip=edit->panel==SITE_ZIP;
+    static const char keys[]="789456123-0.";
+    static const char *const names[]={"7","8","9","4","5","6","1","2","3","+/-","0","."};
+    for (int i=0; i<12; ++i) {
+        if (zip && (i==9 || i==11)) continue;
+        int x=750+100*(i%3), y=81+78*(i/3);
+        int ev=fcm_region(s,names[i],x,y,93,71);
+        if (ev&FCM_PRESS) key(edit,keys[i]);
+        uint32_t bg=ev&FCM_HIT ? t->secondary : t->panel;
+        fcm_box(c,x,y,93,71,9,bg,bg,1);
+        text(c,x+46-fcm_text_width(names[i],21,1)/2,y+25,21,i==9?t->accent:t->text,names[i]);
+    }
+    if (fcm_button(s,"Delete",1050,81,100,71)) key(edit,'D');
+    if (fcm_button(s,"Clear",1050,159,100,71)) key(edit,'C');
+    if (zip) {
+        Site result=place_zip(edit->zip);
+        bool missing=strlen(edit->zip)==5 && !result.active;
+        text(c,752,409,10,missing?t->highlight:t->muted,missing?"NO MATCH / US ZIP AREA":"US ZIP / AREA POINT");
+        char value[16]="-----";
+        memcpy(value,edit->zip,strlen(edit->zip));
+        text(c,752,431,18,t->accent,value);
+        if (fcm_button(s,"Back",1050,237,100,71)) edit->panel=SITE_BROWSE;
+        if (action(s,"Show ZIP",result.active)) {
+            snprintf(value,sizeof value,"ZIP %s",edit->zip);
+            site_fill(edit,result,SITE_CLOSE,value,"APPROXIMATE AREA POINT");
+            edit->filter=ALL_PLACES;
+        }
+        return;
+    }
+    if (fcm_button(s,edit->field?"Lat":"Lon",1050,237,100,71)) {
+        edit->field^=1;
+        edit->replace=true;
+    }
+    if (fcm_button(s,"Done",1050,315,100,71)) edit->panel=SITE_BROWSE;
+    text(c,750,416,10,t->muted,"SIGNED DECIMAL DEGREES");
+    text(c,750,435,10,t->accent,"NEGATIVE SOUTH / WEST");
+}
+
 bool site_editor(FcmStage *s, SiteEditor *edit, Site *site, Site aim, Weather *w, Site *preview)
 {
     const FcmTheme *t=fcm_theme(s->theme);
     FcmCanvas *c=&s->canvas;
+    if (!edit->center.active) edit->center=aim;
     if (edit->pending && w->place_reply==-edit->ticket) edit->pending=false;
     if (edit->pending && w->place_reply==edit->ticket &&
-        fabs(w->place_lat)<=90 && fabs(w->place_lon)<=180)
-        fill(edit,(Site){w->place_lat,w->place_lon,true});
+        fabs(w->place_lat)<=90 && fabs(w->place_lon)<=180) {
+        site_fill(edit,(Site){w->place_lat,w->place_lon,true},SITE_CITY,"PREVIEW","ADDRESS / PASTE");
+        edit->filter=ALL_PLACES;
+    }
 
     bool cancel=fcm_button(s,"Cancel",1041,14,108,35);
-    text(c,60,89,22,t->text,"OBSERVER LOCATION");
-    text(c,60,128,11,t->muted,"DECIMAL DEGREES / NEGATIVE S AND W");
+    text(c,60,87,19,t->text,"OBSERVER LOCATION");
+    text(c,60,121,10,t->muted,"TAP A COORDINATE TO EDIT");
     static const char *const fields[]={"Latitude","Longitude"};
     for (int i=0; i<2; ++i) {
-        if (fcm_region(s,fields[i],58,152+73*i,318,67)&FCM_PRESS) {
+        if (fcm_region(s,fields[i],58,142+67*i,294,63)&FCM_PRESS) {
+            edit->panel=SITE_COORDS;
             edit->field=i;
             edit->replace=true;
             edit->pending=false;
         }
     }
-    if (fcm_button(s,"Address / paste",60,348,309,49)) {
+    if (fcm_button(s,"Address / paste",60,346,290,50)) {
         edit->ticket=edit->ticket%INT32_MAX+1;
         edit->pending=true;
     }
-    bool clear=site->active && fcm_button(s,"Clear site",60,410,148,45);
-    if (fcm_button(s,"Use map aim",455,410,211,45)) fill(edit,aim);
-    static const char keys[]="789456123-0.";
-    static const char *const names[]={"7","8","9","4","5","6","1","2","3","+/-","0","."};
-    for (int i=0; i<12; ++i) {
-        int x=754+99*(i%3), y=91+93*(i/3);
-        int ev=fcm_region(s,names[i],x,y,93,84);
-        if (ev&FCM_PRESS) key(edit,keys[i]);
-        uint32_t bg=ev&FCM_HIT ? t->secondary : t->panel;
-        fcm_box(c,x,y,93,84,9,bg,bg,1);
-        text(c,x+46-fcm_text_width(names[i],21,1)/2,y+31,21,i==9?t->accent:t->text,names[i]);
+    bool clear=site->active && fcm_button(s,"Clear site",60,405,134,50);
+    if (fcm_button(s,"Weather aim",site->active?202:60,405,site->active?148:290,50)) {
+        site_fill(edit,aim,SITE_WORLD,"WEATHER AIM","TAP OR DRAG TO MOVE");
+        edit->filter=ALL_PLACES;
     }
-    if (fcm_button(s,"Delete",1052,91,99,84)) key(edit,'D');
-    if (fcm_button(s,"Clear",1052,184,99,84)) key(edit,'C');
-    if (fcm_button(s,edit->field?"Lat":"Lon",1052,277,99,84)) {
-        edit->field^=1;
-        edit->replace=true;
-        edit->pending=false;
-    }
+    int panel=edit->panel;
+    if (panel==SITE_BROWSE) site_map(s,edit,w,true);
+    else keypad(s,edit);
     bool valid[2]={coordinate(edit->number[0],90,&preview->lat),
                    coordinate(edit->number[1],180,&preview->lon)};
     preview->active=valid[0] && valid[1];
-    for (int i=0; i<2; ++i) {
-        int y=156+73*i;
-        const char *p=edit->number[i];
-        uint32_t ink=!valid[i] && *p && strcmp(p,"-") ? t->highlight :
-                     edit->field==i ? t->accent : t->muted;
-        fcm_box(c,60,y,309,59,8,t->panel,t->panel,1);
-        if (edit->field==i) fcm_box(c,60,y+6,4,47,2,ink,ink,1);
-        text(c,76,y+24,10,ink,fields[i]);
-        const char *value=*p ? p : "--";
-        text(c,350-fcm_text_width(value,17,1),y+21,17,t->text,value);
+    if (panel!=SITE_BROWSE) {
+        if (preview->active) edit->center=*preview;
+        site_map(s,edit,w,false);
     }
-    text(c,60,309,11,preview->active?t->accent:t->muted,
-         !valid[0] ? "LATITUDE   -90 TO +90" : !valid[1] ? "LONGITUDE  -180 TO +180" :
-         "APPLY TO SKY AND WEATHER");
-    text(c,preview->active?514:499,98,11,t->muted,preview->active?"PREVIEW":"WEATHER AIM");
-    bool apply=preview->active && (fcm_region(s,"Apply",1052,370,99,84)&FCM_PRESS);
-    uint32_t bg=preview->active?t->accent:t->panel;
-    fcm_box(c,1052,370,99,84,9,bg,bg,1);
-    text(c,1074,406,12,preview->active?t->background:t->muted,"Apply");
+    for (int i=0; i<2; ++i) {
+        int y=144+67*i;
+        const char *p=edit->number[i];
+        bool selected=edit->panel==SITE_COORDS && edit->field==i;
+        uint32_t ink=!valid[i] && *p && strcmp(p,"-") ? t->highlight :
+                     selected ? t->accent : t->muted;
+        fcm_box(c,60,y,290,59,8,t->panel,t->panel,1);
+        if (selected) fcm_box(c,60,y+6,4,47,2,ink,ink,1);
+        text(c,73,y+24,10,ink,fields[i]);
+        const char *value=*p ? p : "--";
+        text(c,325-fcm_text_width(value,16,1),y+21,16,t->text,value);
+        text(c,333,y+24,10,t->accent,">");
+    }
+    bool empty=!edit->number[0][0] && !edit->number[1][0] && edit->panel!=SITE_COORDS;
+    const char *label=empty?"TAP OR DRAG THE GLOBE":!valid[0]?"LATITUDE   -90 TO +90":
+                      !valid[1]?"LONGITUDE  -180 TO +180":*edit->label?edit->label:"COORDINATE PREVIEW";
+    text(c,60,287,strlen(label)>26?10:12,preview->active||empty?t->accent:t->highlight,label);
+    text(c,60,312,10,t->muted,empty?"OR SELECT A CITY TO ZOOM":
+         *edit->detail?edit->detail:"APPLY TO SKY AND WEATHER");
+    bool apply=panel!=SITE_ZIP && action(s,"Apply",preview->active && edit->panel!=SITE_ZIP);
     if (apply || clear || cancel) {
         if (apply) *site=*preview;
         if (clear) *site=(Site){0};
         *edit=(SiteEditor){.ticket=edit->ticket};
     }
     w->place_prompt=edit->pending ? edit->ticket : 0;
-    const char *hint="COORDINATES WORK OFFLINE / SESSION ONLY";
+    const char *hint="OFFLINE MAP / SESSION ONLY";
     if (s->input.studio) hint=edit->pending ? "ADDRESS ENTRY IN STUDIO BROWSER" :
-                                      "OFFLINE KEYPAD / RECORDINGS INCLUDE LOCATION";
+                                      "OFFLINE MAP / RECORDINGS INCLUDE LOCATION";
     text(c,475,500,10,t->muted,hint);
     return apply || clear;
 }

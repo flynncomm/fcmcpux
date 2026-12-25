@@ -23,10 +23,19 @@ Observatory's optional Weather view uses runtime data from NOAA's
 screenshot shows NOAA data rendered by Observatory. No live data cache
 is packaged.
 
+The [offline place index and credits](examples/observatory/PLACES.md)
+cover `gazetteer.inc` in the display kit and Observatory APK. The table
+adapts [GeoNames](https://www.geonames.org/) under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) alongside public
+domain data from OurAirports, the U.S. Census Bureau, the U.S. Bureau of
+Transportation Statistics and Natural Earth. The Observer Location
+screenshot uses this table. The desktop SDK and rendering libraries
+exclude it.
+
 Optional address search uses [Photon](https://photon.komoot.io/) and
 data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright)
 under the Open Database License. Results are fetched on request. The kit
-does not include a geocoding database.
+does not include Photon results or a street address database.
 
 Observatory's [Sky catalog and credits](examples/observatory/SKY.md)
 cover the separately licensed `catalog.inc` in the display kit and

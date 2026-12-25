@@ -14,13 +14,16 @@ also works without a graphics library or an OS. The public headers work from C++
 ```
 
 With a C11 compiler and Python 3.9+, this opens a local preview of a
-rotating Earth, a frequency waterfall and an oscilloscope. Drag the globe,
-switch themes, or choose **Inspect** and click a control to find the source
-line that drew it. Edit [app.c](examples/observatory/app.c) and save. Studio
+rotating Earth, a frequency waterfall and an oscilloscope. In **Orbit**,
+flick the globe to spin it and touch to stop. Drag a place to the crosshair
+and choose **Use center**, or tap a point to open its location preview.
+
+Choose **Inspect** and click a control to find the source line that drew
+it. Edit [app.c](examples/observatory/app.c) and save. Studio
 builds the change in the background and retains compatible application state.
 No desktop dependency checkout or Android SDK is needed for this preview.
 
-![Observatory in the Tron theme, showing simulated satellite telemetry and a rotating globe](assets/observatory.png)
+![Observatory in the Tron theme, showing the Orbit crosshair, nearest city, coordinates and Use center button](assets/observatory.png)
 
 Open **Sky** to explore 22,846 catalog entries offline. Toggle the
 Milky Way, ecliptic and solar equator, then use **Find** to center a
@@ -32,11 +35,18 @@ rotate the diagram and see both possible tilts for Andromeda.
 
 ![Observatory Sky showing the Triangulum Galaxy above the local horizon at Griffith Observatory](assets/sky.png)
 
-Choose **Location** in Sky or Weather. Enter decimal latitude and longitude
-offline, use the Weather crosshair, or search online for an address or
-landmark. Check the globe and tap **Apply**. Sky shows where to look, the
-next rise, peak and set in UTC, and a 24-hour altitude plot. **Compare
-planes** adds the local horizon in violet. [Location and privacy](examples/observatory/README.md#observer-location)
+You can also open **Location** from Sky or Weather. Spin the globe to see
+the five nearest major cities.
+Pick a city to explore towns, airports, helipads, rail and bus stations,
+or enter a U.S. ZIP code. The map and coordinate keypad work offline.
+You can also search online for an address. Tap **Apply** to share the
+site with Sky and Weather and center it in Orbit. [Location and privacy](examples/observatory/README.md#observer-location) ·
+[Map sources and GeoNames credits](examples/observatory/PLACES.md)
+
+![Observer Location showing nearby places around Boston ZIP area 02108](assets/location.png)
+
+Sky shows where to look, the next rise, peak and set in UTC, and a
+24-hour altitude plot. **Compare planes** adds the local horizon in violet.
 
 ![Andromeda’s modeled disk compared with the local horizon and three reference planes at a common center](assets/planes.png)
 
@@ -1007,8 +1017,9 @@ Gabriel “Squared” Saillard created [eDEX-UI](https://github.com/GitSquared/e
 The FLYNNCOMM Globe builds on Robert Scanlon's [globe and hexasphere work][globe].
 
 Original FCMCPUx code and documentation are licensed under [MIT](LICENSE).
-The [adapted Sky catalog](examples/observatory/SKY.md) in the display
-kit and Observatory APK is CC BY-SA 4.0. The desktop SDK excludes it.
+The display kit and Observatory APK include the [adapted Sky catalog](examples/observatory/SKY.md)
+under CC BY-SA 4.0 and an [offline place index](examples/observatory/PLACES.md)
+with GeoNames data under CC BY 4.0. The desktop SDK excludes both.
 eDEX-UI is licensed under [GPLv3][gpl]. Third-party code, fonts and
 artwork retain their applicable licenses and credits. The starter SDK
 excludes the example logo and fallback font, whose redistribution terms
