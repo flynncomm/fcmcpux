@@ -68,7 +68,7 @@ def check_physics(version, checksum):
         run("build/check-physics")
 
 
-def build(version=None, checksum=None):
+def build(version=None, checksum=None, *, application=None):
     sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
     if not sdk:
         sys.exit("Set ANDROID_HOME to the Android SDK directory; see the display guide.")
@@ -89,6 +89,20 @@ def build(version=None, checksum=None):
     out.mkdir(exist_ok=True)
     key = out / "debug.p12"
     apk = out / ("Showcase.apk" if version else "FCMCPUx.apk")
+    resources = Path(".")
+    sources = ["native.c", "panel.c", "../../../src/display.c"]
+    java = ["DisplayActivity.java", "DisplayLink.java"]
+    if application:
+        apk = out / "Observatory.apk"
+        scene = Path("../../observatory")
+        resources = scene / "android"
+        # Region file names are embedded in the native code. Remap the
+        # editor's local directory, including when building an external app.
+        application = application.resolve(strict=True)
+        sources = ["-O3", "-flto", f"-fmacro-prefix-map={application.parent}=app",
+                   "-I", scene, resources / "native.c", application,
+                   "../../../src/canvas.c", "../../../src/stage.c", "../../../src/display.c"]
+        java = [resources / "ObservatoryActivity.java", resources / "WeatherFeeds.java"]
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         stage = Path(tmp)
         lib = stage / "libfcmcpux.so"
@@ -98,16 +112,16 @@ def build(version=None, checksum=None):
             extra = ["-DFCM_SHOWCASE", "-I", root / "include", "physics.c", "monitor.c", *obj]
         run(cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-fPIC", "-shared",
             "-fvisibility=hidden", "-Wl,-z,defs,-z,max-page-size=16384", "-Wl,-s",
-            "-I../../../include", "-I..", "native.c", "panel.c", "../../../src/display.c",
+            "-I../../../include", "-I..", *sources,
             *extra, "-landroid", "-lm", "-o", lib)
-        run(tools / "aapt2", "compile", "--dir", "res", "-o", stage / "resources.zip")
-        run(tools / "aapt2", "link", "-I", jar, "--manifest", "AndroidManifest.xml",
+        run(tools / "aapt2", "compile", "--dir", resources / "res", "-o", stage / "resources.zip")
+        run(tools / "aapt2", "link", "-I", jar, "--manifest", resources / "AndroidManifest.xml",
             "--java", stage, "-o", stage / "base.apk", stage / "resources.zip")
         classes = stage / "classes"
         classes.mkdir()
         boot = str(jar) + os.pathsep + str(tools / "core-lambda-stubs.jar")
         run("javac", "-encoding", "UTF-8", "-source", "8", "-target", "8", "-bootclasspath",
-            boot, "-d", classes, "DisplayActivity.java", "DisplayLink.java", *stage.rglob("R.java"))
+            boot, "-d", classes, *java, *stage.rglob("R.java"))
         run(tools / "d8", "--min-api", "26", "--lib", jar, "--output", stage,
             *sorted(classes.rglob("*.class")))
         with zipfile.ZipFile(stage / "base.apk", "a") as package:
@@ -142,10 +156,12 @@ if __name__ == "__main__":
     try:
         if len(sys.argv) == 1:
             build()
+        elif len(sys.argv) in (2, 3) and sys.argv[1] == "observatory":
+            build(application=Path(sys.argv[2] if len(sys.argv) == 3 else "../../observatory/app.c"))
         elif len(sys.argv) == 4 and sys.argv[1] in ("showcase", "check-physics"):
             action = check_physics if sys.argv[1] == "check-physics" else build
             action(*sys.argv[2:])
         else:
-            sys.exit("Use make apk, make showcase or make check-physics.")
+            sys.exit("Use make apk, make observatory, make showcase or make check-physics.")
     except (OSError, subprocess.CalledProcessError) as error:
         sys.exit(str(error))

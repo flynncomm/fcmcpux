@@ -1,0 +1,160 @@
+/* Observatory adapter data. The app never owns a network connection. */
+#ifndef OBSERVATORY_WEATHER_H
+#define OBSERVATORY_WEATHER_H
+
+#include <math.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+
+enum { AURORA, RADIO, SURFACE, KP, SCALES, XRAY, PRODUCTS };
+enum { OTHER, RAIN, SNOW, THUNDER, FOG, CONDITIONS };
+enum { STATIONS = 8192, REPORT_BYTES = 16, MAX_UPDATE = 5 + STATIONS * REPORT_BYTES };
+
+typedef struct {
+    float lat, lon;
+    unsigned minute;
+    char id[5];
+    int temp, wind, gust, condition;
+} Station;
+
+typedef struct Weather {
+    unsigned now, request, failed, at[PRODUCTS], forecast;
+    uint8_t oval[181*360], kp[360], scales[3];
+    uint16_t radio[90*90]; /* tenths of MHz */
+    unsigned max_radio;
+    uint32_t flux[360]; /* GOES 0.1-0.8 nm, nW/m²; zero for missing minutes */
+    Station stations[STATIONS];
+    int count;
+} Weather;
+
+static inline unsigned weather_u16(const uint8_t *p)
+{
+    return (unsigned)p[0]*256 + p[1];
+}
+
+static inline unsigned weather_u32(const uint8_t *p)
+{
+    return weather_u16(p)*65536 + weather_u16(p+2);
+}
+
+/* Studio and Android normalize NOAA products off the draw thread. Each update
+ * starts with a product byte and a big-endian UTC Unix minute. Validate an
+ * entire product before replacing the previous snapshot, including on replay. */
+static inline bool weather_update(Weather *w, const uint8_t *p, size_t size)
+{
+    if (size < 5 || size > MAX_UPDATE || *p >= PRODUCTS) return false;
+    unsigned kind = *p, at = weather_u32(p+1);
+    if (!at || at > w->now+5 || at < w->at[kind]) return false;
+    p += 5;
+    size -= 5;
+    switch (kind) {
+    case AURORA:
+        if (size != 4 + sizeof w->oval || weather_u32(p) < at || weather_u32(p) > at+180)
+            return false;
+        for (size_t i=4; i<size; ++i) if (p[i] > 100) return false;
+        w->forecast = weather_u32(p);
+        memcpy(w->oval,p+4,sizeof w->oval);
+        break;
+    case RADIO:
+        if (size != sizeof w->radio) return false;
+        for (size_t i=0; i<size; i+=2) if (weather_u16(p+i) > 1000) return false;
+        w->max_radio = 0;
+        for (size_t i=0; i<size; i+=2) {
+            w->radio[i/2] = (uint16_t)weather_u16(p+i);
+            if (w->radio[i/2]>w->max_radio) w->max_radio=w->radio[i/2];
+        }
+        break;
+    case SURFACE:
+        if (!size || size % REPORT_BYTES) return false;
+        for (size_t i=0; i<size; i+=REPORT_BYTES) {
+            const uint8_t *r = p+i;
+            for (int j=0; j<4; ++j)
+                if (!(r[j]>='A' && r[j]<='Z') && !(r[j]>='0' && r[j]<='9')) return false;
+            if (weather_u32(r+4)>at || weather_u16(r+8)>18000 ||
+                weather_u16(r+10)>36000 || r[15]>=CONDITIONS) return false;
+        }
+        w->count = (int)(size / REPORT_BYTES);
+        for (int i=0; i<w->count; ++i, p+=REPORT_BYTES) {
+            Station *r = &w->stations[i];
+            memcpy(r->id,p,4);
+            r->id[4] = 0;
+            r->minute = weather_u32(p+4);
+            r->lat = ((int)weather_u16(p+8)-9000)*.01f;
+            r->lon = ((int)weather_u16(p+10)-18000)*.01f;
+            r->temp = (int)p[12]-100;
+            r->wind = p[13];
+            r->gust = p[14];
+            r->condition = p[15];
+        }
+        break;
+    case KP:
+        /* 360 one-minute samples, in thirds of a Kp unit. 255 means a gap. */
+        if (size != sizeof w->kp || p[size-1] > 27) return false;
+        for (size_t i=0; i<size; ++i) if (p[i]>27 && p[i]!=255) return false;
+        memcpy(w->kp,p,size);
+        break;
+    case SCALES:
+        if (size != 3 || p[0]>5 || p[1]>5 || p[2]>5) return false;
+        memcpy(w->scales,p,size);
+        break;
+    case XRAY:
+        if (size != sizeof w->flux || !weather_u32(p+size-4)) return false;
+        for (size_t i=0; i<size; i+=4) if (weather_u32(p+i)>1000000000) return false;
+        for (size_t i=0; i<size; i+=4) w->flux[i/4] = weather_u32(p+i);
+        break;
+    }
+    w->at[kind] = at;
+    return true;
+}
+
+static inline unsigned weather_age(const Weather *w, int kind)
+{
+    return w->now > w->at[kind] ? w->now - w->at[kind] : 0;
+}
+
+static inline bool weather_stale(const Weather *w, int kind)
+{
+    return !w->now || w->at[kind] > w->now+5 ||
+           weather_age(w,kind) > (kind==SURFACE ? 30u : 15u) ||
+           (kind==AURORA && w->forecast > w->at[AURORA] && w->forecast < w->now);
+}
+
+/* Bilinear interpolation between grid samples. NOAA's OVATION grid runs
+ * east from Greenwich; D-RAP cell centers start at 178 W, 89 N. */
+static inline float weather_sample(const Weather *w, int kind, float lon, float lat)
+{
+    int width = kind==AURORA ? 360 : 90;
+    float x = kind==AURORA ? lon : (lon+178)*.25f;
+    float y = kind==AURORA ? 90-lat : (89-lat)*.5f;
+    y = fmaxf(0,fminf(kind==AURORA ? 180 : 89,y));
+    int i = (int)floorf(x), j = (int)y;
+    float dx = x-i, dy = y-j;
+    int a = (i%width+width)%width, b = (a+1)%width;
+    float value = 0;
+    for (int row=0; row<2; ++row) {
+        if (row && dy==0) break;
+        int k = (j+row)*width;
+        float v = kind==AURORA ? w->oval[k+a]*(1-dx)+w->oval[k+b]*dx :
+                                 (w->radio[k+a]*(1-dx)+w->radio[k+b]*dx)*.1f;
+        value += v * (row ? dy : 1-dy);
+    }
+    return value;
+}
+
+/* Low-precision solar ephemeris: mean anomaly and ecliptic longitude
+ * relative to J2000, then right ascension minus Greenwich sidereal time.
+ * Both returned angles are radians, longitude positive east. */
+static inline void subsolar(unsigned minute, float *lon, float *lat)
+{
+    const double rad = .017453292519943295;
+    double d = minute/1440.0 - 10957.5;
+    double g = (357.529 + .98560028*d)*rad;
+    double e = (23.439 - .00000036*d)*rad;
+    double l = (280.459 + .98564736*d + 1.915*sin(g) + .020*sin(2*g))*rad;
+    double ra = atan2(cos(e)*sin(l),cos(l));
+    *lon = (float)remainder(ra-(280.46061837+360.98564736629*d)*rad,360*rad);
+    *lat = (float)asin(sin(e)*sin(l));
+}
+
+#endif

@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FCMCPUx Studio</title>
+<style>
+:root {color-scheme:dark;--ink:#e7ecf5;--dim:#9caaba;--line:#293441;--accent:#63e4c6;--panel:#131b25}
+* {box-sizing:border-box}
+body {margin:0;background:#0c121a;color:var(--ink);font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+header,.row,.tabs,button,nav,.logo {display:flex;align-items:center;gap:10px}
+header {border-bottom:1px solid var(--line);background:#111923;height:66px;padding:0 3vw;gap:18px}
+.logo {font-size:17px;letter-spacing:-.45px;white-space:nowrap}
+.logo svg {color:var(--accent)}
+.push {margin-left:auto}
+.dim,small {color:var(--dim)}
+small {font-size:12px}
+.tag {font:12px ui-monospace,Menlo,monospace}
+#link {color:var(--accent)}
+#link:before {content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:currentColor;margin-right:8px}
+#link.off {color:#f9b268}
+main {max-width:1730px;margin:auto;padding:26px 3vw 32px}
+h1,h2,p {margin:0}
+h1 {font-size:23px;font-weight:590;letter-spacing:-.55px}
+h2 {font-size:14px;letter-spacing:.05px;font-weight:600}
+nav {margin-bottom:20px;flex-wrap:wrap}
+button,select {font:inherit;font-weight:500;font-size:13px;border:1px solid var(--line);border-radius:7px;background:#182330;color:var(--ink);padding:8px 13px;cursor:pointer;justify-content:center}
+button:hover,select:hover {border-color:#527082;background:#213342}
+button[aria-pressed=true] {background:#183b39;border-color:#30635b;color:var(--accent)}
+svg {flex-shrink:0;vertical-align:middle}
+.layout {display:grid;grid-template-columns:minmax(0,1fr) 292px;gap:20px}
+section,aside {border:1px solid var(--line);border-radius:13px;background:var(--panel);overflow:hidden}
+article {min-width:0}
+#view {width:100%;height:auto;display:block;background:#030b18;touch-action:none;cursor:grab}
+#view:active {cursor:grabbing}
+#view.pick {cursor:crosshair}
+.metrics {display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid var(--line);padding:17px 0}
+.metrics>div {padding:0 20px;border-left:1px solid var(--line)}
+.metrics>div:first-child {border:0}
+.metrics b {display:block;font:19px ui-monospace,Menlo,monospace;margin:5px 0 0}
+.metrics small {display:block}
+.chart {margin-top:18px;padding:17px 20px}
+#plot {width:100%;height:70px;display:block;margin-top:14px}
+aside>div {padding:18px 19px;border-top:1px solid var(--line)}
+aside>div:first-child {border-top:0}
+aside h2 {margin-bottom:14px}
+aside p {font-size:13px;color:var(--dim);line-height:1.6}
+.swatches {display:flex;gap:11px;margin:13px 0 16px}
+.swatches button {width:30px;height:30px;border-radius:50%;padding:0;background:var(--swatch);border:5px solid var(--panel)}
+.swatches button:is(:hover,[aria-pressed=true]) {outline:1px solid var(--swatch)}
+.tabs {gap:0}
+.tabs button {padding:4px 11px;font-size:12px;border-radius:0}
+.tabs button:first-child {border-radius:6px 0 0 6px}
+.tabs button:last-child {border-radius:0 6px 6px 0}
+input {width:100%;margin:12px 0 0;accent-color:var(--accent);cursor:pointer}
+#costs .row {font-size:12px;margin-top:9px}
+.bar {width:72px;background:#233041;height:5px;border-radius:3px;overflow:hidden}
+.bar div {background:#5ab1f3;height:100%}
+.number {font:12px ui-monospace,Menlo,monospace;min-width:58px;text-align:right}
+.cyan,#source {color:var(--accent)}
+#source {display:block;font:12px/1.65 ui-monospace,Menlo,monospace;overflow-wrap:anywhere}
+pre {overflow:auto;font:12px/1.65 ui-monospace,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere;margin:0}
+#error {border:1px solid #775040;color:#ffc29f;background:#2b2020;margin-bottom:18px;border-radius:10px;padding:14px 18px;max-height:220px}
+#code {margin-top:17px;padding:16px 20px;background:#101822;border-radius:12px;border:1px solid var(--line)}
+#code b {color:var(--accent)}
+#rec {color:#ff9b88}
+footer {padding-top:18px}
+@media(max-width:1000px){.layout{grid-template-columns:1fr}aside{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr))}aside>div{border-top:0}header .tag{display:none}}
+@media(max-width:660px){nav h1{width:100%}nav .push{margin-left:0}button{padding:7px 8px;gap:5px}.metrics{grid-template-columns:1fr 1fr;gap:16px}.metrics>div{border-left:0}header{gap:8px}.logo{font-size:15px}.chart .dim{display:none}}
+</style>
+<header>
+  <div class="logo"><svg width="30" height="30" viewBox="0 0 30 30" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M2 9L15 2L28 9L15 16Z M2 15L15 22L28 15 M2 21L15 28L28 21"/></svg><strong>FCMCPUx Studio</strong></div>
+  <span class="push" id="rec"></span><span class="tag dim" id="build">Starting renderer</span><span id="link">Connecting</span>
+</header>
+<main>
+  <nav>
+    <h1 id="name">Live preview</h1>
+    <button class="push" id="inspect" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 16 16" stroke="currentColor" fill="none" stroke-width="1.5"><path d="M6 2H2V6 M10 2H14V6 M2 10V14H6 M8 8L10.5 15L12 12L15 10.5Z"/></svg>Inspect</button>
+    <button id="damage" aria-pressed="false" title="Highlight the 20 × 20 tiles sent this frame"><svg width="16" height="16" viewBox="0 0 16 16" stroke="currentColor" fill="none" stroke-width="1.4"><path d="M2 2H7V7H2Z M9 2H14V7H9Z M2 9H7V14H2Z M9 9H14V14H9Z"/></svg>Changes</button>
+    <button id="pause">Pause</button>
+  </nav>
+  <pre id="error" hidden></pre>
+  <div class="layout">
+    <article>
+      <section>
+        <canvas id="view" width="1200" height="540" aria-label="Interactive RGB565 preview"></canvas>
+        <div class="metrics">
+          <div><small>Preview FPS</small><b id="fps" class="cyan">—</b></div>
+          <div><small>C draw time</small><b id="draw">—</b></div>
+          <div><small>Changed tiles</small><b id="tiles">—</b></div>
+          <div><small>USB transfer</small><b id="rate">—</b></div>
+        </div>
+      </section>
+      <section class="chart">
+        <div class="row"><h2>Render time</h2><small class="dim">Last 120 samples</small><span class="push tag" id="calls"></span></div>
+        <canvas id="plot" width="1250" height="110" aria-label="C render time history"></canvas>
+      </section>
+      <pre id="code" hidden></pre>
+    </article>
+    <aside>
+      <div>
+        <h2>Live controls</h2>
+        <div class="row"><span class="dim">Theme</span><span class="push" id="theme"></span></div>
+        <div class="swatches" id="themes"></div>
+        <div class="row"><span class="dim">Speed</span><div id="speeds" class="tabs push"></div></div>
+        <label class="row" for="scale" style="margin-top:16px"><span class="dim">Scene scale</span><span id="percent" class="push tag"></span></label>
+        <input type="range" min="78" max="112" value="100" id="scale" aria-label="Scene scale in percent">
+      </div>
+      <div>
+        <h2>Source inspector</h2>
+        <p id="hint">Choose Inspect, then tap a region in the preview or on the phone.</p>
+        <span id="source"></span>
+      </div>
+      <div>
+        <div class="row"><h2>Region timings</h2></div>
+        <div id="costs"></div>
+      </div>
+    </aside>
+  </div>
+  <footer class="row"><small>1200 × 540 · RGB565</small><small class="push" id="frames"></small></footer>
+</main>
+<script>
+"use strict";
+const $=id=>document.getElementById(id), view=$("view"), ctx=view.getContext("2d",{alpha:false});
+const image=ctx.createImageData(1200,540), plot=$("plot").getContext("2d");
+const themes=["Tron","Phosphor","Apollo","Obsidian","Blueprint"], history=[];
+const headers={"X-FCM":"studio"}, decoder=new TextDecoder();
+let seq=0, meta={}, dirty=false, pointer=null, pending=Promise.resolve(), lastUpdate=-1000;
+const pressed=(el,v)=>el.setAttribute("aria-pressed",String(!!v));
+function send(changes){
+  pending=pending.then(()=>fetch("/control",{method:"POST",headers,body:JSON.stringify(changes)}))
+    .catch(()=>{$("link").textContent="Disconnected"});
+}
+function choices(id,values,key) {
+  values.forEach((v,i)=>{
+    const b=document.createElement("button");
+    if(key==="theme"){
+      b.style.setProperty("--swatch",v);
+      b.title=themes[i]; b.setAttribute("aria-label",b.title);
+    } else b.textContent=v+"×";
+    b.onclick=()=>send({[key]:key==="theme"?i:v});
+    $(id).append(b);
+  });
+}
+choices("themes",["#4af5ef","#77ff99","#ffbc58","#c5acff","#f2f8ff"],"theme");
+choices("speeds",[1,2,4],"speed");
+$("inspect").onclick=()=>send({inspect:meta.inspect?0:1});
+$("pause").onclick=()=>send({paused:meta.paused?0:1});
+$("damage").onclick=()=>{dirty=!dirty;pressed($("damage"),dirty)};
+$("scale").oninput=e=>send({scale:+e.target.value/100});
+function input(e,down) {
+  const r=view.getBoundingClientRect();
+  const x=Math.max(0,Math.min(1199,Math.floor((e.clientX-r.left)*1200/r.width)));
+  const y=Math.max(0,Math.min(539,Math.floor((e.clientY-r.top)*540/r.height)));
+  send({touch:[x,y,down]});
+}
+view.onpointerdown=e=>{
+  if(pointer!==null || e.button!==0)return;
+  pointer=e.pointerId;view.setPointerCapture(pointer);input(e,1);
+};
+view.onpointermove=e=>{if(e.pointerId===pointer)input(e,1)};
+view.onpointerup=view.onpointercancel=view.onlostpointercapture=e=>{
+  if(e.pointerId===pointer){pointer=null;input(e,0)}
+};
+function draw(data) {
+  let p=203, pixels=image.data;
+  for(let k=0;k<1620;k++){
+    if(!(data[k>>3]&(1<<(k&7))))continue;
+    let o=((k/60|0)*24000+(k%60)*20)*4;
+    for(let y=0;y<20;y++,o+=1180*4)for(let x=0;x<20;x++){
+      let v=data[p++]|(data[p++]<<8);
+      pixels[o++]=(v>>11)*255/31; pixels[o++]=((v>>5)&63)*255/63;
+      pixels[o++]=(v&31)*255/31; pixels[o++]=255;
+    }
+  }
+  ctx.putImageData(image,0,0);
+  if(dirty){
+    ctx.fillStyle="rgba(255,173,62,.26)";
+    const mask=meta.changed.match(/../g).map(x=>parseInt(x,16));
+    for(let k=0;k<1620;k++)if(mask[k>>3]&(1<<(k&7)))ctx.fillRect(k%60*20,(k/60|0)*20,19,19);
+  }
+}
+function details(m) {
+  $("name").textContent=m.name;
+  $("build").textContent=m.building?"Compiling…":`Build ${m.build} · ${m.ms} ms`;
+  $("link").className="";$("link").textContent=m.usb?"USB connected":"Local preview";
+  $("rec").textContent=m.recording?"● Recording":"";
+  $("error").textContent=m.error || (m.overflow?"Region limit reached":"");
+  $("error").hidden=!$("error").textContent;
+  $("theme").textContent=themes[m.theme];$("percent").textContent=Math.round(m.scale*100)+"%";
+  if(!$("scale").matches(":active"))$("scale").value=Math.round(m.scale*100);
+  [...$("themes").children].forEach((b,i)=>pressed(b,i===m.theme));
+  [...$("speeds").children].forEach((b,i)=>pressed(b,2**i===m.speed));
+  pressed($("inspect"),m.inspect);view.classList.toggle("pick",!!m.inspect);
+  $("pause").textContent=m.paused?"Resume":"Pause";pressed($("pause"),m.paused);
+  const r=m.regions[m.selected-1];
+  $("hint").textContent=r?`${r.id} · ${r.rect[2]} × ${r.rect[3]} px · ${r.calls} calls`:
+    (m.inspect?"Tap an outlined region to see its source.":"Choose Inspect, then tap a region in the preview or on the phone.");
+  $("source").textContent=r?`${r.file}:${r.line}`:"";
+  $("code").hidden=!m.source;
+  if($("code").textContent.trimEnd()!==m.source){
+    $("code").replaceChildren();
+    if(r && m.source)for(const line of m.source.split("\n")){
+      const el=document.createElement(parseInt(line,10)===r.line?"b":"span");
+      el.textContent=line+"\n";$("code").append(el);
+    }
+  }
+  history.push(m.ns/1e6); if(history.length>120)history.shift();
+  if(performance.now()-lastUpdate<140)return;
+  lastUpdate=performance.now();
+  $("fps").textContent=m.fps||"—"; $("draw").textContent=(m.ns/1e6).toFixed(2)+" ms";
+  $("tiles").textContent=((m.bytes-203)/12960).toFixed(1)+"%";
+  $("rate").textContent=m.usb?m.mb.toFixed(2)+" MB/s":"—";
+  $("calls").textContent=m.calls.toLocaleString()+" draw calls";
+  $("frames").textContent=`Frame ${m.seq} · ${m.ack} USB acknowledgements`;
+  plot.clearRect(0,0,1250,110);plot.fillStyle="#26323f";
+  for(let y=5;y<=106;y+=25)plot.fillRect(0,y,1250,1);
+  const max=Math.max(8,...history);
+  history.forEach((ms,i)=>{
+    plot.fillStyle=ms>16.67?"#ffb559":"#50d7bd";
+    let h=Math.max(1,ms/max*98);plot.fillRect((120-history.length+i)*10.42,105-h,7,h);
+  });
+  $("costs").replaceChildren();
+  for(const r of [...m.regions].sort((a,b)=>b.ns-a.ns).slice(0,5)){
+    const row=document.createElement("div");row.className="row";
+    const label=document.createElement("span");label.textContent=r.id;label.title=r.file+":"+r.line;
+    const bar=document.createElement("div");bar.className="bar push";
+    const fill=document.createElement("div");fill.style.width=100*r.ns/(m.ns||1)+"%";bar.append(fill);
+    const cost=document.createElement("span");cost.className="number";cost.textContent=(r.ns/1e6).toFixed(2)+" ms";
+    row.append(label,bar,cost);$("costs").append(row);
+  }
+}
+async function frame(){
+  try{
+    const response=await fetch("/frame/"+seq,{headers});
+    if(!response.ok)throw Error("offline");
+    if(response.status!==204){
+      const data=new Uint8Array(await response.arrayBuffer()), end=data.indexOf(10);
+      meta=JSON.parse(decoder.decode(data.subarray(0,end)));
+      draw(data.subarray(end+1));details(meta);seq=meta.seq;
+    }
+    requestAnimationFrame(frame);
+  }catch(error){
+    $("link").className="off";$("link").textContent="Disconnected";
+    seq=0;setTimeout(frame,900);
+  }
+}
+frame();
+</script>
+</html>

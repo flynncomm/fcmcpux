@@ -66,6 +66,17 @@ def display_kit(work, version):
     assert "engine.py" in run("make", "-n", "freedoom-host", cwd=android)
     assert "--serial" in run(sys.executable, "-B", "usb.py", "--help", cwd=android)
     assert "PASS: Android" in run("make", "check", cwd=android)
+    assert "apk.py observatory" in run("make", "-n", "observatory", cwd=android)
+    assert (kit / "examples/observatory/android/WeatherFeeds.java").is_file()
+    assert "--offline" in run("./fcm", "dev", "--help", cwd=kit)
+    graphics = meta["graphics"]
+    run("cc", "-std=c11", "-O2", "-I", meta["include"], "-Iexamples/observatory",
+        *graphics["sources"], "examples/observatory/app.c", "tests/canvas.c",
+        *graphics["ldflags"], "-o", "canvas", cwd=kit)
+    assert "PASS:" in run("./canvas", cwd=kit)
+    assert "PASS: Observatory" in run("./fcm", "test", "--out", "frame.png", cwd=kit)
+    assert (kit / "frame.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    assert "PASS:" in run(sys.executable, "-B", "tests/studio.py", cwd=kit)
     flags = ["cc", "-std=c11", "-I", meta["include"], "-Iexamples/display", *meta["sources"]]
     run(*flags, "tests/display.c", "-o", "test", cwd=kit)
     assert "PASS:" in run("./test", cwd=kit)
@@ -110,7 +121,8 @@ def test(work):
         "raylib.LICENSE", "glfw.LICENSE", "raylib-third-party.txt"}
     assert (sdk / "licenses/LICENSE").read_bytes() == (root / "LICENSE").read_bytes()
     assert set(p.name for p in (sdk / "include").iterdir()) == {
-        "fcmcpux.h", "fcmcpux_display.h", "fcmcpux_raylib.h", "fcmcpux_terminal.h", "raylib.h"}
+        "fcmcpux.h", "fcmcpux_display.h", "fcmcpux_canvas.h", "fcmcpux_stage.h",
+        "fcmcpux_raylib.h", "fcmcpux_terminal.h", "raylib.h"}
     display_kit(work, info["version"])
     assert snapshot(sdk) == snapshot(build / "sdk")
     tool = [sys.executable, "-B", root / "tools/sdk.py"]

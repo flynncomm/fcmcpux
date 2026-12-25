@@ -7,6 +7,35 @@ consoles. Use the five-panel layout, terminal model and cached raylib
 renderer together or independently. The [portable display module](#embedded-displays)
 also works without a graphics library or an OS. The public headers work from C++.
 
+## Run Observatory in Studio
+
+```sh
+./fcm dev
+```
+
+With a C11 compiler and Python 3.9+, this opens a local preview of a
+rotating Earth, a frequency waterfall and an oscilloscope. Drag the globe,
+switch themes, or choose **Inspect** and click a control to find the source
+line that drew it. Edit [app.c](examples/observatory/app.c) and save. Studio
+builds the change in the background and retains compatible application state.
+No desktop dependency checkout or Android SDK is needed for this preview.
+
+![Observatory in the Tron theme, showing simulated satellite telemetry and a rotating globe](assets/observatory.png)
+
+Open **Weather** for NOAA's aurora forecast, modeled HF radio absorption,
+and observed weather at reporting stations. Tap the globe to inspect a
+location. The charts show estimated planetary Kp or measured GOES solar
+X-ray flux. [Layer details and refresh times](examples/observatory/README.md#earth-and-solar-weather)
+explain the UTC timestamps and data gaps. Use `./fcm dev --offline` to
+disable network requests.
+
+![Observatory Weather showing a NOAA aurora forecast over Canada and estimated planetary Kp](assets/weather.png)
+
+The [Studio guide](examples/observatory/README.md) covers the optional
+Motorola USB preview, standalone ARM64 app, creating your own scene,
+recording gestures and comparing rendered frames. The native app and the
+preview use the same C source. Studio is included in the display source kit.
+
 ## Create your first console
 
 From this checkout on macOS with Xcode Command Line Tools, Git and Python
@@ -52,7 +81,9 @@ make display-kit
 The demo writes `build/remote.ppm`, `build/capture.ppm`, `build/overlay.ppm`
 and `build/s3.ppm`. `build/fcmcpux-display.tar.gz` and its `.sha256`
 file contain the portable source kit and checksum. The macOS SDK also
-exports [fcmcpux_display.h](include/fcmcpux_display.h).
+exports [fcmcpux_display.h](include/fcmcpux_display.h), the optional
+[software canvas](include/fcmcpux_canvas.h) and the [widget and input
+layer](include/fcmcpux_stage.h).
 
 The [board guide](examples/display/README.md) covers embedding, the wire
 protocol, build commands and proposed connections for the NUCLEO-F746ZG
@@ -280,6 +311,7 @@ fails, the previous successful listing stays visible.
 | --- | --- |
 | `make -j4 check-sdk` | Verify the display source kit, macOS starter archive, native linkage, local app signing and safe SDK updates. No window or PTY. |
 | `make test-display` | Check packets, touch, capture, rotated and padded buffers and overlays. No board or downloads. |
+| `make test-canvas test-studio` | Test the optional canvas, widgets, Observatory, tile updates, live recompilation, inspection and deterministic replay. No phone or browser. |
 | `make -j4 check strict desktop-tests` | Run headless tests and strict Apple Clang checks; build the window tests without launching them. |
 | `make -j4 check-desktop` | Run the headless and window suites in sequence on a 2× Mac. Keep each window focused. The fault tests deliberately log initialization errors. |
 | `make smoke-input` | Check Cocoa composition and marked pixels at 1× and 2×, 201 reference key cases, 32 foreground colors, clipboard fixtures, directory navigation, measurement, refresh and labels. No shell. |

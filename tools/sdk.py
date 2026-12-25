@@ -13,7 +13,17 @@ import tarfile
 import tempfile
 
 
-HEADERS = ("fcmcpux.h", "fcmcpux_terminal.h", "fcmcpux_raylib.h", "fcmcpux_display.h")
+HEADERS = ("fcmcpux.h", "fcmcpux_terminal.h", "fcmcpux_raylib.h", "fcmcpux_display.h",
+           "fcmcpux_canvas.h", "fcmcpux_stage.h")
+STUDIO = ("fcm", "include/fcmcpux_canvas.h", "include/fcmcpux_stage.h", "src/canvas.c",
+          "src/stage.c", "tools/studio/worker.c", "tools/studio/starter.c",
+          "tools/studio/runtime.py", "tools/studio/studio.py", "tools/studio/weather.py",
+          "tools/studio/index.html",
+          "tests/canvas.c", "tests/studio.py")
+OBSERVATORY = ("README.md", "app.c", "app.h", "land.inc", "tiles.h", "weather.h",
+               "android/AndroidManifest.xml", "android/native.c",
+               "android/ObservatoryActivity.java", "android/WeatherFeeds.java",
+               "android/res/drawable/orbit.xml")
 DISPLAY = ("demo.c", "pattern.h", "nucleo/.gitignore", "nucleo/Makefile",
            "nucleo/main.c", "nucleo/memory.ld", "p4/.gitignore", "p4/CMakeLists.txt",
            "p4/sdkconfig.defaults", "p4/dependencies.lock", "p4/main/CMakeLists.txt",
@@ -146,14 +156,19 @@ def starter(sdk):
 
 def display_kit(version):
     files = {name: Path(name).read_bytes() for name in (
-        "LICENSE", "include/fcmcpux_display.h", "src/display.c", "tests/display.c")}
-    files["README.md"] = Path("examples/display/README.md").read_bytes()
+        "LICENSE", "include/fcmcpux_display.h", "src/display.c", "tests/display.c", *STUDIO)}
+    files["README.md"] = Path("examples/display/README.md").read_bytes().replace(
+        b"](../observatory/README.md)", b"](examples/observatory/README.md)")
     for item in DISPLAY:
         path = Path("examples/display") / item
+        files[path.as_posix()] = path.read_bytes()
+    for item in OBSERVATORY:
+        path = Path("examples/observatory") / item
         files[path.as_posix()] = path.read_bytes()
     manifest = {"schema": 1, "name": "FCMCPUx Display", "version": version,
                 "project_license": "MIT", "protocol": 1, "packet_bytes": 64,
                 "include": "include", "sources": ["src/display.c"],
+                "graphics": {"sources": ["src/canvas.c", "src/stage.c"], "ldflags": ["-lm"]},
                 "inputs": ["remote", "capture", "both"]}
     files["manifest.json"] = (json.dumps(manifest, sort_keys=True, indent=2) + "\n").encode()
     files["SHA256SUMS"] = sums(files)
@@ -170,6 +185,8 @@ def package(build, files, stem="fcmcpux-sdk", folder="fcmcpux-starter"):
             with tarfile.open(fileobj=stream, mode="w") as tar:
                 for name, data in sorted(files.items()):
                     entry = tarfile.TarInfo(folder + "/" + name)
+                    if name == "fcm":
+                        entry.mode = 0o755
                     entry.size = len(data)
                     tar.addfile(entry, io.BytesIO(data))
         digest = output.with_suffix(".gz.sha256")

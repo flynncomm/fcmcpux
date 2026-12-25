@@ -16,7 +16,7 @@ assert __debug__
 root = Path(__file__).resolve().parents[1]
 work = Path(sys.argv[1]).resolve()
 work.mkdir(parents=True)
-for name in ("Makefile", ".gitignore", "README.md", "NOTICE.md", "LICENSE"):
+for name in ("Makefile", ".gitignore", "README.md", "NOTICE.md", "LICENSE", "fcm"):
     shutil.copy2(root / name, work / name)
 for name in ("include", "src", "examples", "tests", "assets", "tools"):
     # A developer's ESP-IDF build and downloaded managed components can
@@ -52,7 +52,8 @@ def sha(path):
 
 
 build = work / "build"
-artifacts = ("row.o", "display.o", "test-display", "libfcmcpux.a", "libvterm.a", "libfcmcpux_terminal.a",
+artifacts = ("row.o", "display.o", "test-display", "canvas.o", "stage.o", "test-canvas",
+             "libfcmcpux.a", "libvterm.a", "libfcmcpux_terminal.a",
              "libraylib.a", "preview", "terminal", "btop-host", "test-consumer", "test-terminal")
 
 
@@ -100,7 +101,7 @@ preflight = json.loads(run("make", "doctor-json"))
 assert preflight["ok"] and not (work / ".deps").exists()
 assert sum(c.get("cached") is False for c in preflight["checks"]) == 3
 assert not json.loads(run("make", "CC=false", "doctor-json", fails=True).splitlines()[0])["ok"]
-run("make", "-j4", "test-display", "demo-display", "display-kit",
+run("make", "-j4", "test-display", "test-canvas", "demo-display", "display-kit",
     settings=dict(env, GIT_ALLOW_PROTOCOL="none"))
 assert not (work / ".deps").exists()
 for name in ("remote", "capture", "overlay"):
@@ -184,6 +185,8 @@ print("PASS: tool failures preserve outputs; stale archive members and missing d
 
 # A touched, byte-identical source must still invalidate the right targets.
 for path, target in ((Path("include/fcmcpux_display.h"), "display.o"),
+                      (Path("include/fcmcpux_canvas.h"), "canvas.o"),
+                      (Path("include/fcmcpux_stage.h"), "stage.o"),
                       (Path("LICENSE"), "LICENSE"),
                      (ray / "src/rcore.c", "ray-rcore.o"),
                      (ray / "src/config.h", "ray-rcore.o"),

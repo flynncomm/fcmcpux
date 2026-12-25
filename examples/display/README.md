@@ -17,6 +17,24 @@ orientation and sustained frame rate still need bench verification.
 For a single board, start with the [ESP32-S3 RAM test](#esp32-s3-ram-test).
 For a phone, try the [Android touchscreen](#android-touchscreen).
 
+## Studio and Observatory
+
+Run `./fcm dev` in the repository or the extracted kit to edit a C scene
+with live preview. [Observatory](../observatory/README.md) uses a
+1200 × 540 RGB565 canvas, antialiased geometry, stroke lettering, five
+themes and an optional USB link. Build it with
+`make -C examples/display/android observatory` using the Android tools
+below. Observatory has its own app ID and can coexist with Showcase.
+Its **Weather** tab fetches NOAA aurora, radio absorption, space weather
+and surface station data on demand. `./fcm dev --offline` disables those
+requests in Studio. The portable display and graphics libraries do no
+networking.
+
+The optional graphics sources are `src/canvas.c` and `src/stage.c`.
+They use C math functions and caller-owned storage. Include
+`fcmcpux_stage.h` and link with `-lm`. Existing firmware can continue
+building just `src/display.c`.
+
 ## Try the displays without a board
 
 Run from the repository root or an extracted `fcmcpux-display/` directory.

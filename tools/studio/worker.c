@@ -1,0 +1,165 @@
+/* A reloadable scene runs in a child process. The supervisor owns the device,
+ * last complete frame and state snapshot. Leave stdout/stderr for the app. */
+#ifndef __APPLE__
+#define _POSIX_C_SOURCE 200809L
+#endif
+#include "tiles.h"
+#include "weather.h"
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+#include <unistd.h>
+#ifdef __APPLE__
+#include <mach/mach.h>
+#include <sys/sysctl.h>
+#endif
+
+static uint64_t now_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000 + (uint64_t)ts.tv_nsec;
+}
+
+static void sample(FcmInput *input)
+{
+    static float cpu = -1, ram = -1;
+#ifdef __APPLE__
+    static uint64_t next;
+    static host_cpu_load_info_data_t previous;
+    uint64_t now = now_ns();
+    if (now >= next) {
+        mach_port_t host = mach_host_self();
+        host_cpu_load_info_data_t ticks;
+        mach_msg_type_number_t n = HOST_CPU_LOAD_INFO_COUNT;
+        if (host_statistics(host, HOST_CPU_LOAD_INFO, (host_info_t)&ticks, &n) == KERN_SUCCESS) {
+            unsigned total = 0, idle = ticks.cpu_ticks[CPU_STATE_IDLE] - previous.cpu_ticks[CPU_STATE_IDLE];
+            for (int i=0; i<CPU_STATE_MAX; ++i) total += ticks.cpu_ticks[i] - previous.cpu_ticks[i];
+            if (total && next) cpu = 1 - (float)idle / (float)total;
+            previous = ticks;
+        }
+        vm_statistics64_data_t vm;
+        uint64_t bytes;
+        size_t size = sizeof bytes;
+        n = HOST_VM_INFO64_COUNT;
+        if (host_statistics64(host, HOST_VM_INFO64, (host_info64_t)&vm, &n) == KERN_SUCCESS &&
+            sysctlbyname("hw.memsize", &bytes, &size, NULL, 0) == 0 && bytes) {
+            uint64_t pages = (uint64_t)vm.active_count + vm.wire_count + vm.compressor_page_count;
+            ram = (float)(pages * vm_page_size) / (float)bytes;
+            if (ram > 1) ram = 1;
+        }
+        mach_port_deallocate(mach_task_self(), host);
+        next = now + 1000000000;
+    }
+#endif
+    input->cpu = cpu;
+    input->ram = ram;
+}
+
+static void quote(FILE *out, const char *p)
+{
+    fputc('"', out);
+    for (; *p; ++p) {
+        if (*p == '"' || *p == '\\') fputc('\\', out);
+        if ((unsigned char)*p < 32) fprintf(out, "\\u%04x", (unsigned char)*p);
+        else fputc(*p, out);
+    }
+    fputc('"', out);
+}
+
+static void report(FILE *out, const FcmStage *s, uint64_t elapsed, size_t bytes, const Weather *w)
+{
+    fprintf(out, "{\"weather\":%u,\"failed\":%u,\"updated\":[", w->request, w->failed);
+    for (int i=0; i<PRODUCTS; ++i) fprintf(out, "%s%u", i ? "," : "", w->at[i]);
+    fprintf(out, "],\"bytes\":%zu,\"ns\":%" PRIu64 ",\"calls\":%u,\"selected\":%d,"
+            "\"overflow\":%d,\"cpu\":%.9g,\"ram\":%.9g,\"theme\":%u,\"speed\":%.9g,"
+            "\"scale\":%.9g,\"paused\":%d,\"inspect\":%d,\"regions\":[",
+            bytes, elapsed, s->canvas.calls, s->selected, s->overflow,
+            (double)s->input.cpu, (double)s->input.ram, s->theme, (double)s->speed,
+            (double)s->scale, s->paused, s->inspecting);
+    for (int i=0; i<s->count; ++i) {
+        const FcmRegion *r = &s->regions[i];
+        fprintf(out, "%s{\"id\":", i ? "," : "");
+        quote(out, r->id);
+        fputs(",\"file\":", out);
+        quote(out, r->file);
+        fprintf(out, ",\"line\":%d,\"rect\":[%d,%d,%d,%d],\"calls\":%u,\"ns\":%" PRIu64 "}",
+                r->line, r->x, r->y, r->w, r->h, r->calls, r->ns);
+    }
+    fputs("]}\n", out);
+}
+
+static int render(FILE *in, FILE *out, void *state)
+{
+    fprintf(out, "{\"schema\":%u,\"size\":%zu,\"name\":", fcm_app.schema, fcm_app.state_size);
+    quote(out, fcm_app.name);
+    fputs("}\n", out);
+    fflush(out);
+    if (fread(state, 1, fcm_app.state_size, in) != fcm_app.state_size) return 1;
+
+    static uint16_t pixels[VIEW_PIXELS], previous[VIEW_PIXELS];
+    static uint8_t tiles[MAX_FRAME];
+    static Weather weather;
+    FcmStage s = {.clock_ns = now_ns};
+    bool first = true;
+    char line[512];
+    while (fgets(line, sizeof line, in)) {
+        FcmInput input = {0};
+        int down, remote, studio, paused, inspect;
+        unsigned count;
+        if (sscanf(line, "%f %hu %hu %d %d %d %f %f %u %f %f %d %d %u %u %u", &input.seconds,
+                   &input.touch.x, &input.touch.y, &down, &remote, &studio, &input.cpu,
+                   &input.ram, &s.theme, &s.speed, &s.scale, &paused, &inspect,
+                   &weather.now, &weather.failed, &count) != 16 || count > PRODUCTS) return 1;
+        for (unsigned i=0; i<count; ++i) {
+            if (fread(tiles,1,4,in) != 4) return 1;
+            unsigned n = weather_u32(tiles);
+            if (n>MAX_UPDATE || fread(tiles,1,n,in)!=n || !weather_update(&weather,tiles,n)) return 1;
+        }
+        weather.request = 0;
+        input.touch.pressed = down != 0;
+        input.remote = remote != 0;
+        input.studio = studio != 0;
+        if (input.cpu == -2) sample(&input);
+        s.paused = paused != 0;
+        s.inspecting = inspect != 0;
+        uint64_t start = now_ns();
+        if (!fcm_begin(&s, view_frame(pixels), input)) return 1;
+        fcm_app.frame(&s, state, &weather);
+        fcm_end(&s);
+        uint64_t elapsed = now_ns() - start;
+        size_t size = encode_tiles(tiles, pixels, first ? NULL : previous);
+        first = false;
+        memcpy(previous, pixels, sizeof pixels);
+        report(out, &s, elapsed, size, &weather);
+        fwrite(state, 1, fcm_app.state_size, out);
+        fwrite(tiles, 1, size, out);
+        if (fflush(out) != 0) break;
+    }
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc != 2 || fcm_app.abi != APP_ABI || fcm_app.stage_size != sizeof(FcmStage) ||
+        !fcm_app.name || !fcm_app.frame || !fcm_app.state_size || fcm_app.state_size > 262144)
+        return 1;
+    int fd = atoi(argv[1]);
+    if (fd < 0) return 1;
+    FILE *in = fdopen(fd, "rb");
+    if (!in) return 1;
+    int writer = dup(fd);
+    FILE *out = writer < 0 ? NULL : fdopen(writer, "wb");
+    if (!out) {
+        if (writer >= 0) close(writer);
+        fclose(in);
+        return 1;
+    }
+    void *state = malloc(fcm_app.state_size);
+    int status = state ? render(in, out, state) : 1;
+    free(state);
+    fclose(in);
+    fclose(out);
+    return status;
+}

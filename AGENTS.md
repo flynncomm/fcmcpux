@@ -19,6 +19,11 @@ Make 3.81 and Python's standard library.
   The [board guide](examples/display/README.md) covers the separate vendor
   tools for `remote`, `capture`, `both` and the RAM-only S3 probe. Build
   the S3 panel image separately. Host tests cannot verify wiring.
+- `make BUILD=build/agent test-canvas test-studio` runs offline. `./fcm dev`
+  opens a local Studio preview; `./fcm test --frames 30` stays headless.
+  `./fcm build` creates the separate Observatory test APK. Always specify
+  an authorized serial or transport ID for device work. See the
+  [Studio guide](examples/observatory/README.md).
 - `make -C examples/display/android check` tests the Android panel and
   host protocol offline. `apk` needs the Android SDK, NDK and JDK 17.
   Never package the local test signing key or install on an implicit device.

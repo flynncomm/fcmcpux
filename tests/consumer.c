@@ -2,10 +2,12 @@
  * No raylib or libvterm header in the host. No window, shell or PTY. */
 #include "fcmcpux.h"
 #include "fcmcpux_display.h"
+#include "fcmcpux_stage.h"
 #include "fcmcpux_raylib.h"
 #include "fcmcpux_terminal.h"
 #include <stdlib.h>
 #include <stdio.h>
+#include <string.h>
 #include <assert.h>
 static void emit(const char *bytes,size_t count,void *user)
 {
@@ -31,6 +33,14 @@ int main(void)
     FcmDraw remote={fcm_display_receive,&panel};
     const uint8_t sample=0xe0;
     assert(fcm_display_capture(&panel,&sample,1,1,1,1) && rgb==0xf800);
+    FcmStage stage;
+    memset(&stage,0,sizeof stage);
+    FcmInput input={{0,0,false},0,false,false,-1,-1};
+    assert(fcm_begin(&stage,panel.frame,input));
+    fcm_region(&stage,"Pixel",0,0,1,1);
+    fcm_dot(&stage.canvas,0,0,0x00ff00,1);
+    fcm_end(&stage);
+    assert(rgb==0x07e0 && stage.regions[0].calls==1);
     assert(writes==1 && fcm_draw_terminal(remote,(const uint8_t *)"x",1));
     const FcmTermView *v=fcm_terminal_view(t,true);
     assert(v && v->cells[0].chars[0]=='x');

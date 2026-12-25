@@ -2,7 +2,7 @@ CC ?= cc
 CFLAGS ?= -O2
 BUILD ?= build
 APP ?= $(BUILD)/my-console
-SDK_VERSION := 0.2.0
+SDK_VERSION := 0.3.0
 .DELETE_ON_ERROR:
 
 # Fetch exact revisions into a project-local checkout. No system installation.
@@ -25,7 +25,7 @@ compile = $(produce) compile $(CC) $(CPPFLAGS) $(CFLAGS)
 C11 = $(compile) -std=c11 -Wall -Wextra -Iinclude
 COMPILE = $(C11) -isystem $(CLAY) -I$(RAYLIB)
 LIB := $(BUILD)/libfcmcpux.a
-CORE_OBJS := $(addprefix $(BUILD)/,layout.o clay.o row.o surface.o display.o)
+CORE_OBJS := $(addprefix $(BUILD)/,layout.o clay.o row.o surface.o display.o canvas.o stage.o)
 SDK_LIB := $(BUILD)/libfcmcpux_sdk.a
 RAY := $(BUILD)/libraylib.a
 RAY_OBJS := $(addprefix $(BUILD)/ray-,rcore.o rshapes.o rtextures.o rtext.o rglfw.o rmodels.o raudio.o)
@@ -114,12 +114,13 @@ $(BUILD):
 	mkdir -p $@
 
 OBJECTS := $(VTERM_OBJS) $(RAY_OBJS) $(addprefix $(BUILD)/,clay.o layout.o row.o row-portable.o \
- surface.o display.o display-demo.o test-display.o preview.o test.o benchmark.o terminal.o test-terminal.o test-grid.o \
+ surface.o display.o display-demo.o test-display.o canvas.o stage.o test-canvas.o observatory.o \
+ preview.o test.o benchmark.o terminal.o test-terminal.o test-grid.o \
  session.o btop-host.o input.o grid.o type.o dashboard.o console.o window.o smoke.o render-test.o \
   test-consumer.o test-allocation.o test-session.o test-input.o test-files.o \
   test-live.o test-failures.o test-workers.o vt-harness.o)
 PROGRAMS := $(addprefix $(BUILD)/,test test-portable benchmark benchmark-portable \
- preview terminal btop-host display-demo test-display render-test test-terminal test-grid test-consumer test-allocation \
+ preview terminal btop-host display-demo test-display test-canvas render-test test-terminal test-grid test-consumer test-allocation \
  test-session test-input test-files test-live test-clay-host test-failures test-workers \
  vterm-t-harness)
 OBJECTS += $(addsuffix .o,$(TEXT_TEST))
@@ -178,6 +179,8 @@ $(BUILD)/surface.o: src/surface.c $(RAYLIB)/raylib.h | $(BUILD)
 	$(COMPILE) -c $<
 $(BUILD)/display.o: src/display.c | $(BUILD)
 	$(C11) -ffreestanding -c $<
+$(BUILD)/canvas.o $(BUILD)/stage.o: $(BUILD)/%.o: src/%.c | $(BUILD)
+	$(C11) -ffreestanding -c $<
 # Keep Apple's ar from stamping the archive with local times and user IDs.
 $(LIB): $(CORE_OBJS) Makefile
 	$(archive)
@@ -205,7 +208,17 @@ $(BUILD)/benchmark-portable: $(BUILD)/benchmark.o $(BUILD)/row-portable.o
 	$(call link)
 
 # Portable displays also work in a cold checkout with no desktop dependencies.
-.PHONY: test-display demo-display display-kit
+.PHONY: test-display demo-display display-kit test-canvas test-studio
+$(BUILD)/test-canvas.o: tests/canvas.c | $(BUILD)
+	$(C11) -Iexamples/observatory -c $<
+$(BUILD)/observatory.o: examples/observatory/app.c | $(BUILD)
+	$(C11) -c $<
+$(BUILD)/test-canvas: $(BUILD)/test-canvas.o $(BUILD)/observatory.o $(BUILD)/stage.o $(BUILD)/canvas.o
+	$(call link,-lm)
+test-canvas: $(BUILD)/test-canvas
+	$<
+test-studio:
+	python3 -B tests/studio.py
 $(BUILD)/test-display.o: tests/display.c | $(BUILD)
 	$(C11) -Iexamples/display -c $<
 $(BUILD)/display-demo.o: examples/display/demo.c | $(BUILD)
@@ -382,7 +395,7 @@ $(BUILD)/test-failures: $(BUILD)/test-failures.o $(BUILD)/session.o $(filter-out
                         $(TERM_LIB) $(VT_LIB) $(LIB) $(RAY)
 	$(call link,$(PLATFORM_LIBS) $(FONT_LIBS))
 .PHONY: check check-desktop smoke-input smoke-live desktop-tests
-check: test test-display test-terminal test-vterm $(HOST_TESTS) $(BUILD)/test-clay-host
+check: test test-display test-canvas test-studio test-terminal test-vterm $(HOST_TESTS) $(BUILD)/test-clay-host
 	$(BUILD)/test-consumer
 	$(BUILD)/test-clay-host
 	$(BUILD)/test-allocation
@@ -422,6 +435,8 @@ strict: $(VT_DIR)/vterm.h $(RAYLIB)/raylib.h $(CLAY)/clay.h
 	    -Wshorten-64-to-32 -Wdouble-promotion -Wfloat-conversion -Iinclude -Iexamples \
 	    -isystem $(CLAY) -isystem $(RAYLIB) -isystem $(RAYLIB)/external/glfw/include \
 	    $(VT_INCLUDES) src/layout.c src/row.c src/terminal.c src/surface.c src/display.c \
+	    -Iexamples/observatory src/canvas.c src/stage.c examples/observatory/app.c \
+	    tools/studio/worker.c tools/studio/starter.c tests/canvas.c \
 	    examples/*.c -Iexamples/display examples/display/demo.c examples/display/android/btop.c \
 	    tests/display.c tests/smoke.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only -std=c11 -pedantic-errors \
@@ -459,6 +474,9 @@ help:
 	    '  package         Bundle SDK and starter as $(BUILD)/fcmcpux-sdk.tar.gz' \
 	    '  check-sdk       Test the package outside the source tree, without a display' \
 	    '  test-display    Check SPI, capture, overlays and S3 touch drawing offline' \
+	    '  test-canvas     Check graphics, input, Observatory and Studio tiles offline' \
+	    '  test-studio     Check live C rebuilds, inspection and replay without a device' \
+	    '  ./fcm dev       Start Studio with Observatory; ./fcm devices lists USB targets' \
 	    '  demo-display    Save remote.ppm, capture.ppm, overlay.ppm and s3.ppm in $(BUILD)/' \
 	    '  display-kit     Package the C11 display sources, board projects and Android sample' \
 	    '  btop-host       Build the macOS USB monitor for the Android showcase' \

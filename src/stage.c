@@ -1,0 +1,128 @@
+#include "fcmcpux_stage.h"
+#include <math.h>
+
+bool fcm_begin(FcmStage *s, FcmFrame frame, FcmInput input)
+{
+    if (!s || !fcm_canvas(&s->canvas, frame)) return false;
+    if (!(s->speed > 0)) s->speed = 1;
+    if (!(s->scale > 0)) s->scale = 1;
+    if (!(input.seconds >= 0)) input.seconds = 0;
+    if (input.seconds > .1f) input.seconds = .1f;
+    s->previous = s->input.touch;
+    s->input = input;
+    if (!s->previous.pressed || s->inspecting) s->capture = 0;
+    s->count = 0;
+    s->overflow = false;
+    s->selected = 0;
+    if (!s->inspecting || (input.touch.pressed && !s->previous.pressed)) s->selected_id = 0;
+    return true;
+}
+
+static void finish(FcmStage *s)
+{
+    if (!s->count) return;
+    FcmRegion *r = &s->regions[s->count - 1];
+    r->calls = s->canvas.calls - s->first_call;
+    if (s->clock_ns) r->ns = s->clock_ns() - s->started;
+}
+
+static uint32_t identity(const char *id)
+{
+    uint32_t key = 2166136261u;
+    while (*id) key = (key ^ (unsigned char)*id++) * 16777619u;
+    return key ? key : 1;
+}
+
+int fcm_region_at(FcmStage *s, const char *id, int x, int y, int w, int h,
+                  const char *file, int line)
+{
+    if (!id || !file || w <= 0 || h <= 0) return 0;
+    if (s->count == FCM_STAGE_REGIONS) { s->overflow = true; return 0; }
+    finish(s);
+    s->regions[s->count++] = (FcmRegion){id,file,line,x,y,w,h,0,0};
+    s->first_call = s->canvas.calls;
+    if (s->clock_ns) s->started = s->clock_ns();
+    FcmTouch t = s->input.touch;
+    uint32_t key = identity(id);
+    if (t.pressed && !s->previous.pressed && t.x >= x && t.y >= y &&
+        t.x < (int64_t)x + w && t.y < (int64_t)y + h) {
+        if (s->inspecting) s->selected_id = key;
+        else if (!s->capture) s->capture = key;
+    }
+    if (s->selected_id == key) s->selected = s->count;
+    if (s->capture != key) return 0;
+    if (!t.pressed) { s->capture = 0; return FCM_RELEASE; }
+    return FCM_HIT | (s->previous.pressed ? 0 : FCM_PRESS);
+}
+
+void fcm_end(FcmStage *s)
+{
+    finish(s);
+    if (!s->selected) s->selected_id = 0;
+    if (!s->inspecting) return;
+    FcmCanvas *c = &s->canvas;
+    fcm_clip(c, 0, 0, c->frame.width, c->frame.height);
+    for (int i = 0; i < s->count; ++i) {
+        const FcmRegion *r = &s->regions[i];
+        bool chosen = s->selected == i + 1;
+        uint32_t ink = chosen ? 0xffc250 : 0x44fde1;
+        float x = (float)r->x, y = (float)r->y;
+        float u = x + (float)r->w - 1, v = y + (float)r->h - 1, w = chosen ? 3 : 1;
+        fcm_box(c, r->x, r->y, r->w, r->h, 0, ink, ink, chosen ? .16f : .04f);
+        fcm_line(c, x,y,u,y,w,ink,.95f);
+        fcm_line(c, u,y,u,v,w,ink,.95f);
+        fcm_line(c, u,v,x,v,w,ink,.95f);
+        fcm_line(c, x,v,x,y,w,ink,.95f);
+    }
+}
+
+void fcm_gauge(FcmCanvas *c, float x, float y, float r, float value, const FcmTheme *t)
+{
+    const float start = 2.36f, span = 4.705f;
+    value = fmaxf(0, fminf(1, value));
+    fcm_arc(c,x,y,r,start,span,5,t->panel,1);
+    fcm_arc(c,x,y,r,start,span * value,5,t->accent,1);
+    for (int i = 0; i <= 40; ++i) {
+        float a = start + span * (float)i / 40, dx = cosf(a), dy = sinf(a);
+        float end = r + (i % 5 ? 10 : 15);
+        fcm_line(c,x + dx*(r+6),y + dy*(r+6),x + dx*end,y + dy*end,1.2f,
+                 t->muted,i % 5 ? .5f : 1);
+    }
+    float a = start + span * value;
+    fcm_circle(c,x + cosf(a)*r,y + sinf(a)*r,5,10,t->highlight,1);
+}
+
+void fcm_scope(FcmCanvas *c, int x, int y, int w, int h, const float *samples,
+               size_t count, uint32_t ink, float opacity)
+{
+    if (!samples || count < 2 || w < 2 || h < 2 || !(opacity > 0)) return;
+    FcmCanvas plot = *c;
+    fcm_clip(&plot, x, y, w, h);
+    if (plot.left < c->left) plot.left = c->left;
+    if (plot.top < c->top) plot.top = c->top;
+    if (plot.right > c->right) plot.right = c->right;
+    if (plot.bottom > c->bottom) plot.bottom = c->bottom;
+    if (plot.left >= plot.right || plot.top >= plot.bottom) return;
+    float step = (float)(w-1)/(float)(count-1), radius = (float)(h-1)*.5f;
+    float u = (float)x, v = (float)y + radius*(1-samples[0]);
+    for (size_t i=1; i<count; ++i) {
+        float a = (float)x + (float)i*step, b = (float)y + radius*(1-samples[i]);
+        if (opacity >= .5f) fcm_line(&plot,u,v,a,b,6,ink,.09f*opacity);
+        fcm_line(&plot,u,v,a,b,1.65f,ink,opacity);
+        u = a;
+        v = b;
+    }
+    c->calls = plot.calls;
+}
+
+bool fcm_button_at(FcmStage *s, const char *label, int x, int y, int w, int h,
+                   const char *file, int line)
+{
+    int ev = fcm_region_at(s,label,x,y,w,h,file,line);
+    const FcmTheme *t = fcm_theme(s->theme);
+    uint32_t ink = ev & FCM_HIT ? t->accent : t->panel;
+    fcm_box(&s->canvas,x,y,w,h,8,ink,ink,1);
+    fcm_label(&s->canvas,(float)x + ((float)w - fcm_text_width(label,12,1))*.5f,
+              (float)y + ((float)h - 12)*.5f,12,1.7f,1,ev & FCM_HIT ? t->background : t->text,label);
+    return (ev & FCM_PRESS) != 0;
+}
