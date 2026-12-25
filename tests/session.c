@@ -1,7 +1,7 @@
 /* In-process queue and backpressure controls. No shell, fork or PTY. */
 #include <errno.h>
 #include <poll.h>
-#include <assert.h>
+#include "require_assert.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <signal.h>

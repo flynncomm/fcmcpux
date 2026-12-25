@@ -177,7 +177,7 @@ class Client:
         except Exception as error:
             print(f"Weather: {URLS[kind]}: {error}", flush=True)
             stamp, packet = 0, None
-        self.finished.put((kind, stamp, packet))
+        self.finished.put((kind, stamp, packet, time.monotonic()))
 
     def inputs(self, request):
         """Only new packets enter the wire stream and the replay log."""
@@ -185,18 +185,18 @@ class Client:
             return []
         now, utc = time.monotonic(), int(time.time() // 60)
         updates = []
-        if not request:
-            return [utc, self.failed]
+        # Leaving Weather stops new requests. Completed downloads still belong
+        # in the cache and replay stream, including after sleep or a long pause.
         while not self.finished.empty():
-            kind, at, packet = self.finished.get()
+            kind, at, packet, finished = self.finished.get()
             if packet and self.last[kind] <= at <= utc+5:
                 self.last[kind] = at
                 self.failed &= ~(1 << kind)
-                self.due[kind] = now + PERIOD[kind]
+                self.due[kind] = finished + PERIOD[kind]
                 updates.append(base64.b64encode(packet).decode("ascii"))
             else:
                 self.failed |= 1 << kind
-                self.due[kind] = now + 60
+                self.due[kind] = finished + 60
         for kind, due in enumerate(self.due):
             if request & (1 << kind) and now >= due:
                 if self.offline:

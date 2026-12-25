@@ -25,6 +25,9 @@ with live preview. [Observatory](../observatory/README.md) uses a
 themes and an optional USB link. Build it with
 `make -C examples/display/android observatory` using the Android tools
 below. Observatory has its own app ID and can coexist with Showcase.
+Its **Sky** tab includes an offline chart and a rotatable comparison of
+galactic and solar planes. See `examples/observatory/SKY.md` for catalog
+credits and the separate CC BY-SA 4.0 data license.
 Its **Weather** tab fetches NOAA aurora, radio absorption, space weather
 and surface station data on demand. `./fcm dev --offline` disables those
 requests in Studio. The portable display and graphics libraries do no
@@ -50,8 +53,9 @@ cc -std=c11 -O2 -Iinclude src/display.c examples/display/demo.c -o display-demo
 Open `remote.ppm`, `capture.ppm`, `overlay.ppm` and `s3.ppm`. The host uses the same
 controller drawing code and color bars as the board examples. It passes
 one packet at a time directly to the receiver. The tests also compare
-every pixel on a rotated portrait canvas with the landscape reference
-and exercise S3 touch updates across all seven strips.
+every pixel on a rotated portrait canvas with the landscape reference,
+check P4 batch recovery after a corrupted command or boundary, and exercise
+S3 touch updates across all seven strips.
 
 ## Android touchscreen
 
@@ -415,9 +419,10 @@ idf.py -C examples/display/p4 -DFCM_INPUT="$mode" build
   `idf.py -C examples/display/p4 -DFCM_INPUT="$mode" -p PORT flash monitor`.
   Never force a revision mismatch.
 
-The kit ships original MIT sources only. Vendor SDKs, startup code, drivers
-and libraries used to build firmware carry their own licenses. Review
-their redistribution terms before shipping firmware.
+The board examples use the MIT-licensed display module. Observatory's
+separately licensed sky catalog is outside the firmware builds. Vendor
+SDKs, startup code, drivers and libraries carry their own licenses.
+Review their redistribution terms before shipping firmware.
 
 ## Proposed connections
 
@@ -484,6 +489,13 @@ The M7 uses 96,000 framebuffer bytes in `capture` and `both`, zero in
 application buffers and one driver discard buffer of the same size.
 `PRESENT` waits for the DMA copy to release the canvas. The copy can
 overlap panel refresh, so moving images may tear.
+
+On a rejected SPI transaction the P4 keeps the previous LCD image and
+discards the batch through the next valid `PRESENT`. A damaged `PRESENT`
+can therefore cost another frame. `both` starts the next overlay with a
+fresh capture. In `remote`, include a full-screen fill in the next complete
+redraw to replace all partial writes. The Nucleo example does this every
+frame. Protocol 1 cannot detect a transaction that never arrives.
 
 ## Protocol 1
 

@@ -12,6 +12,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -43,14 +44,25 @@ final class WeatherFeeds {
     static final class Result {
         final int kind;
         final byte[] packet;
-        Result(int k, byte[] data) { kind = k; packet = data; }
+        final long finished;
+        Result(int k, byte[] data, long when) { kind = k; packet = data; finished = when; }
     }
 
-    void request(int mask) {
-        long now = SystemClock.elapsedRealtime();
+    // A product is either scheduled, in flight, or awaiting UI-thread validation.
+    int begin(int mask, long now) {
+        int start = 0;
         for (int i=0; i<due.length; ++i) {
             if ((mask & (1<<i)) == 0 || now < due[i]) continue;
             due[i] = Long.MAX_VALUE;
+            start |= 1<<i;
+        }
+        return start;
+    }
+
+    void request(int mask) {
+        int start = begin(mask, SystemClock.elapsedRealtime());
+        for (int i=0; i<due.length; ++i) {
+            if ((start & (1<<i)) == 0) continue;
             final int kind = i;
             pool.execute(() -> {
                 byte[] packet = null;
@@ -59,15 +71,16 @@ final class WeatherFeeds {
                 } catch (IOException | JSONException | RuntimeException e) {
                     Log.w("Observatory", "Weather product " + kind + ": " + e);
                 }
-                ready.add(new Result(kind, packet));
+                ready.add(new Result(kind, packet, SystemClock.elapsedRealtime()));
             });
         }
     }
 
-    void complete(int kind, boolean ok) {
+    void complete(Result result, boolean ok) {
+        int kind = result.kind;
         if (ok) failed &= ~(1<<kind);
         else failed |= 1<<kind;
-        due[kind] = SystemClock.elapsedRealtime() + (ok ? PERIOD[kind] : 60)*1000L;
+        due[kind] = result.finished + (ok ? PERIOD[kind] : 60)*1000L;
     }
 
     void close() { pool.shutdownNow(); }
@@ -116,7 +129,9 @@ final class WeatherFeeds {
         case 0:
             JSONObject ovation = new JSONObject(text);
             at = minute(ovation.getString("Observation Time"));
-            out.putInt(minute(ovation.getString("Forecast Time")));
+            int forecast = minute(ovation.getString("Forecast Time"));
+            if (forecast < at || forecast > at + 180) throw new IOException("Invalid OVATION time");
+            out.putInt(forecast);
             JSONArray points = ovation.getJSONArray("coordinates");
             byte[] oval = new byte[360*181];
             if (points.length()!=oval.length) throw new IOException("Incomplete OVATION grid");
@@ -200,6 +215,7 @@ final class WeatherFeeds {
         default:
             throw new IOException("Unknown product");
         }
+        if (at <= 0) throw new IOException("No valid NOAA readings");
         out.putInt(1,at);
         return Arrays.copyOf(out.array(),out.position());
     }
@@ -220,28 +236,33 @@ final class WeatherFeeds {
     }
 
     private static int surface(String text, ByteBuffer out) throws IOException {
-        String[] rows = text.split("\n");
-        String[] fields = rows[0].trim().split(",");
-        if (fields.length<22 || !fields[1].equals("station_id") || !fields[2].equals("observation_time")
-                || !fields[3].equals("latitude") || !fields[4].equals("longitude")
-                || !fields[5].equals("temp_c") || !fields[8].equals("wind_speed_kt")
-                || !fields[9].equals("wind_gust_kt") || !fields[21].equals("wx_string"))
+        String[] rows = text.split("\\r?\\n");
+        if (rows.length == 0) throw new IOException("Missing METAR header");
+        List<String> fields = Arrays.asList(rows[0].trim().split(",", -1));
+        int id = fields.indexOf("station_id"), time = fields.indexOf("observation_time");
+        int latitude = fields.indexOf("latitude"), longitude = fields.indexOf("longitude");
+        int temperature = fields.indexOf("temp_c"), speed = fields.indexOf("wind_speed_kt");
+        int gusts = fields.indexOf("wind_gust_kt"), wx = fields.indexOf("wx_string");
+        if (id<0 || time<0 || latitude<0 || longitude<0 || temperature<0 || speed<0 || gusts<0 || wx<0)
             throw new IOException("Unknown METAR columns");
         int latest = 0;
         for (int i=1; i<rows.length; ++i) {
             // Only raw_text (the first column) can contain quoted commas.
             String[] f = rows[i].split(",",-1);
-            int j = f.length-fields.length;
-            if (j<0 || !f[j+1].matches("[A-Z0-9]{4}")) continue;
+            int j = f.length-fields.size();
+            if (j<0 || (j>0 && (!fields.get(0).equals("raw_text") ||
+                    !f[0].startsWith("\"") || !f[j].endsWith("\"")))) continue;
+            if (!f[j+id].matches("[A-Z0-9]{4}")) continue;
             try {
-                int at = minute(f[j+2]);
-                double lat = Double.parseDouble(f[j+3]), lon = Double.parseDouble(f[j+4]);
+                int at = minute(f[j+time]);
+                double lat = Double.parseDouble(f[j+latitude]), lon = Double.parseDouble(f[j+longitude]);
                 if (!(lat>=-90 && lat<=90 && lon>=-180 && lon<=180)) continue;
-                if (f[j+5].isEmpty() && f[j+8].isEmpty() && f[j+21].isEmpty()) continue;
-                byte temp = reading(f[j+5],100), wind = reading(f[j+8],0), gust = reading(f[j+9],0);
-                out.put(f[j+1].getBytes(StandardCharsets.US_ASCII)).putInt(at);
+                if (f[j+temperature].isEmpty() && f[j+speed].isEmpty() && f[j+wx].isEmpty()) continue;
+                byte temp = reading(f[j+temperature],100), wind = reading(f[j+speed],0), gust = reading(f[j+gusts],0);
+                if (out.remaining()<16) throw new IOException("Too many METAR stations");
+                out.put(f[j+id].getBytes(StandardCharsets.US_ASCII)).putInt(at);
                 out.putShort((short)(Math.round(lat*100)+9000)).putShort((short)(Math.round(lon*100)+18000));
-                out.put(temp).put(wind).put(gust).put((byte)condition(f[j+21]));
+                out.put(temp).put(wind).put(gust).put((byte)condition(f[j+wx]));
                 latest = Math.max(at,latest);
             } catch (NumberFormatException | java.time.DateTimeException missing) {
                 // Skip individual stations with incomplete metadata.

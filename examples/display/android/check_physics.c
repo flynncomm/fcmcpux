@@ -1,5 +1,5 @@
 #include "physics.h"
-#include <assert.h>
+#include "../../../tests/require_assert.h"
 #include <stdio.h>
 #include <string.h>
 

@@ -22,6 +22,18 @@ No desktop dependency checkout or Android SDK is needed for this preview.
 
 ![Observatory in the Tron theme, showing simulated satellite telemetry and a rotating globe](assets/observatory.png)
 
+Open **Sky** to explore 22,846 catalog entries offline. Toggle the
+Milky Way, ecliptic and solar equator, then use **Find** to center a
+galaxy, star, cluster or nebula. **Disks** selects the 2,621 galaxies
+with both position angle and inclination. **Compare planes** lets you
+rotate the diagram and see both possible tilts for Andromeda.
+[Controls](examples/observatory/README.md#sky-and-galaxy-planes) ·
+[Catalog sources and CC BY-SA 4.0 credits](examples/observatory/SKY.md)
+
+![Observatory Sky with the galactic equator, ecliptic and solar equator on a J2000 star chart](assets/sky.png)
+
+![Andromeda’s modeled disk compared with three reference planes at a common center](assets/planes.png)
+
 Open **Weather** for NOAA's aurora forecast, modeled HF radio absorption,
 and observed weather at reporting stations. Tap the globe to inspect a
 location. The charts show estimated planetary Kp or measured GOES solar
@@ -35,6 +47,11 @@ The [Studio guide](examples/observatory/README.md) covers the optional
 Motorola USB preview, standalone ARM64 app, creating your own scene,
 recording gestures and comparing rendered frames. The native app and the
 preview use the same C source. Studio is included in the display source kit.
+
+To start a separate instrument, run `./fcm new ../meter` and then
+`./fcm dev --app ../meter`. Edit `app.c` or list additional C files in
+[`fcm.json`](examples/observatory/README.md#your-first-instrument).
+The starter runs with host sampling and weather services disabled.
 
 ## Create your first console
 
@@ -212,7 +229,8 @@ jobs can outlive the window.
 - The bottom strip shows the shell PID, grid dimensions, history position
   and last nonzero repaint. The right panel plots bytes from Bash in cyan
   and bytes sent to Bash in amber. Each direction has its own scale.
-- Drag across cells to select. **Ctrl+Shift+C** copies a selection; with
+- Drag across cells to select. **Ctrl+Shift+C** joins soft-wrapped rows,
+  including those in scrollback, and preserves explicit line breaks. With
   nothing selected it shows **NO SELECTION**. **Ctrl+C** still sends the
   terminal interrupt. Typing, scrolling, new output and resizing clear the selection.
 - **Ctrl+Shift+V** sends a single line of UTF-8. Control characters, line
@@ -310,8 +328,8 @@ fails, the previous successful listing stays visible.
 | Command | Check |
 | --- | --- |
 | `make -j4 check-sdk` | Verify the display source kit, macOS starter archive, native linkage, local app signing and safe SDK updates. No window or PTY. |
-| `make test-display` | Check packets, touch, capture, rotated and padded buffers and overlays. No board or downloads. |
-| `make test-canvas test-studio` | Test the optional canvas, widgets, Observatory, tile updates, live recompilation, inspection and deterministic replay. No phone or browser. |
+| `make test-display` | Check packets, touch, capture, rotated and padded buffers, overlays and P4 recovery after a damaged command. No board or downloads. |
+| `make test-canvas test-studio` | Test the optional canvas, widgets, Observatory, input ownership, delayed USB replies, tile updates, live recompilation, inspection and deterministic replay. No phone or browser. |
 | `make -j4 check strict desktop-tests` | Run headless tests and strict Apple Clang checks; build the window tests without launching them. |
 | `make -j4 check-desktop` | Run the headless and window suites in sequence on a 2× Mac. Keep each window focused. The fault tests deliberately log initialization errors. |
 | `make smoke-input` | Check Cocoa composition and marked pixels at 1× and 2×, 201 reference key cases, 32 foreground colors, clipboard fixtures, directory navigation, measurement, refresh and labels. No shell. |
@@ -325,6 +343,7 @@ fails, the previous successful listing stays visible.
 | `make smoke-wide` | Repeats the isolated Bash resize and output check at 1,856 × 1,130 logical pixels, with a 145 × 33 shell. Requires room for the window and focus. |
 | `make benchmark` | Times cell comparisons on a 145 × 33 grid. Excludes drawing, shell I/O, and display latency. |
 
+Tests that use assertions reject `-DNDEBUG` and Python optimization.
 For the sanitizer suite on the same desktop:
 
 ```sh
@@ -340,6 +359,14 @@ entire executables. The [CI workflow](.github/workflows/check.yml) runs
 SDK, headless, ThreadSanitizer, clipboard and Cocoa text checks on a hosted
 Mac. The virtual Mac lacks an accelerated OpenGL pixel format. The 1× and
 2× graphics checks and live PTY suite run on a manually selected desktop Mac.
+An Ubuntu job compares the two weather adapters on the same offline samples,
+tests the Android host protocol and physics, and builds and verifies the
+Display, Showcase and Observatory test APKs. The local signing key and APKs
+stay on that runner.
+The [board workflow](.github/workflows/boards.yml) cross-compiles three
+Nucleo images, the S3 probe and panel, and three P4 modes for each of
+three minimum chip revisions. It runs when those sources change or by
+manual request. Wiring and panel behavior still require bench tests.
 
 On the hosted arm64 Mac, Apple's `ld-1167.5` produced two binaries from
 the same 12 inputs. The direct call stub and 178 Objective-C selector
@@ -391,8 +418,11 @@ make -C fcmcpux-starter run
 
 Get both files from a trusted source. The checksum detects corruption.
 The SDK contains native code for the architectures and deployment target
-listed in `fcmcpux/manifest.json`. Build packages with the default release
-flags. A starter app uses an ad hoc signature for local testing. Set your
+listed in `fcmcpux/manifest.json`. The default macOS deployment target is
+13.0. Override `MACOSX_DEPLOYMENT_TARGET` when building for a different
+minimum. The starter inherits the SDK's measured minimum from `fcmcpux.mk`.
+Each `make bundle` stages and verifies a fresh app before replacing the
+previous local build. It uses an ad hoc signature for testing. Set your
 own bundle identifier, signing identity and notarization process for public
 distribution.
 
@@ -404,6 +434,11 @@ restoring a clean SDK. Version the whole folder with your application or
 save the old archive for rollback. You can also swap in the `fcmcpux/`
 folder from a trusted package. Updates leave your app's `Makefile`,
 `Info.plist` and sources alone.
+
+When upgrading to 0.3.1, recompile against the new headers: `FcmStage`
+and `FcmTermView` grew. Existing starter projects can copy the `bundle`
+recipe and deployment settings from `tools/starter/Makefile` to pick up
+the new packaging behavior.
 
 ## Embedding
 
@@ -467,7 +502,9 @@ wait for its child; it is unsuitable for a host with another child reaper.
 The model accepts 2–2,048 columns and 2–1,024 rows. The example also clamps
 each backing dimension to 16,384 pixels before allocating. A smaller driver
 limit or resource exhaustion can defer resizing. The previous surface stays
-visible if the old model is usable.
+visible if the old model is usable. `FcmTermView.continuation[y]` records
+whether row `y` continues the previous row. This metadata can change without
+a pixel change. Recompile consumers with the matching headers and library.
 
 ## The first console
 
@@ -964,6 +1001,8 @@ Gabriel “Squared” Saillard created [eDEX-UI](https://github.com/GitSquared/e
 The FLYNNCOMM Globe builds on Robert Scanlon's [globe and hexasphere work][globe].
 
 Original FCMCPUx code and documentation are licensed under [MIT](LICENSE).
+The [adapted Sky catalog](examples/observatory/SKY.md) in the display
+kit and Observatory APK is CC BY-SA 4.0. The desktop SDK excludes it.
 eDEX-UI is licensed under [GPLv3][gpl]. Third-party code, fonts and
 artwork retain their applicable licenses and credits. The starter SDK
 excludes the example logo and fallback font, whose redistribution terms

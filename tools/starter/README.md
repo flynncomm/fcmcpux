@@ -14,6 +14,11 @@ readouts in `panels()` with your own data. `frame()` handles input and
 draws the window. `paint()` fills changed cells. No text goes to a shell.
 `make smoke` draws one frame on a desktop.
 
+The default deployment target comes from `FCMCPUX_MINIMUM_MACOS` in
+`fcmcpux/fcmcpux.mk`. You can set `MACOSX_DEPLOYMENT_TARGET` to a newer
+minimum. Each `make bundle` replaces the entire local `Console.app` after
+verification. Add your resources to the build recipe so they survive rebuilds.
+
 Your files are `main.c`, `Makefile`, `Info.plist` and this guide. Change
 the example bundle identifier before shipping. The local ad hoc signature
 is for testing; public distribution needs your own signing and notarization.

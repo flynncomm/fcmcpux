@@ -1,0 +1,68 @@
+name: Board builds
+on:
+  workflow_dispatch:
+  push:
+    paths: &board_paths
+      - .github/workflows/boards.yml
+      - include/fcmcpux_display.h
+      - src/display.c
+      - examples/display/pattern.h
+      - examples/display/nucleo/**
+      - examples/display/p4/**
+      - examples/display/s3/**
+  pull_request:
+    paths: *board_paths
+permissions:
+  contents: read
+jobs:
+  nucleo:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: STMicroelectronics/STM32CubeF7
+          ref: e5939c26775f313f376b68c80c2a212a795a2993 # v1.17.4
+          path: cube
+          sparse-checkout: Drivers/CMSIS/Include
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: STMicroelectronics/cmsis_device_f7
+          ref: 2352e888e821aa0f4fe549bd5ea81d29c67a3222 # STM32CubeF7 v1.17.4 gitlink
+          path: cube/Drivers/CMSIS/Device/ST/STM32F7xx
+          persist-credentials: false
+      - name: Link all three bare-metal STM32F746ZG images
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi libnewlib-arm-none-eabi
+          make -C examples/display/nucleo CUBE="$GITHUB_WORKSPACE/cube" all
+  esp:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    container: espressif/idf@sha256:a9231d0697ab8f7517cc072e93b7c83e04907bfbfba80b6440d7dbbf90665cf2 # v5.5.5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Link both S3 RAM images and all P4 modes and revision families
+        shell: bash
+        run: |
+          source "$IDF_PATH/export.sh"
+          make -C examples/display/s3 ESPTOOL=esptool.py probe panel
+          cd examples/display/p4
+          for rev in 301 300 0; do
+            cp sdkconfig.defaults sdkconfig
+            if [[ $rev == 0 ]]; then echo CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y >> sdkconfig; fi
+            echo "CONFIG_ESP32P4_REV_MIN_${rev}=y" >> sdkconfig
+            for mode in remote capture both; do
+              idf.py -DFCM_INPUT="$mode" build
+              grep -Fx "CONFIG_ESP32P4_REV_MIN_FULL=$rev" sdkconfig
+              grep -Fx "FCM_INPUT:STRING=$mode" build/CMakeCache.txt
+              test -s build/fcm_panel.bin
+            done
+          done
+          git diff --exit-code -- dependencies.lock

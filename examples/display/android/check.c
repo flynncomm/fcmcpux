@@ -2,7 +2,7 @@
 #include "panel.h"
 #include "game.h"
 #include "monitor.h"
-#include <assert.h>
+#include "../../../tests/require_assert.h"
 #include <stdio.h>
 
 static Panel demo, phone;

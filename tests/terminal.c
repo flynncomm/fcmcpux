@@ -444,6 +444,8 @@ static void wrapped(void)
     const FcmTermView *v=feed(t,"old\r\n123456\033[2;3;4:3;5;32;41m中́\033[0m"
                               "second\r\nthird\r\nfour");
     CHECK(v->history==1);
+    CHECK(!v->continuation[0] && v->continuation[1] &&
+          !v->continuation[2] && !v->continuation[3]);
     FcmCell saved[32];
     memcpy(saved,v->cells,sizeof(saved));
     CHECK(saved[6].width==2 && !saved[7].width && saved[6].chars[1]==0x301);
@@ -457,7 +459,15 @@ static void wrapped(void)
         if(!(i%2)) CHECK(fcm_terminal_resize(t,8,4));
         v=feed(t,"");
         CHECK(v->history==1 && !v->alternate && !memcmp(saved,v->cells,sizeof(saved)));
+        CHECK(!v->continuation[0] && v->continuation[1] && !v->continuation[2]);
     }
+    /* Erasing a margin changes the next row's wrap flag without touching
+     * its pixels. Reprinting and then using an explicit LF must clear it too. */
+    uint32_t id = v->ids[8];
+    v=feed(t,"\033[1;7H\033[K");
+    CHECK(!v->continuation[1] && id==v->ids[8]);
+    CHECK(feed(t,"\033[1;7Habc")->continuation[1]);
+    CHECK(!feed(t,"\033[H\r\n")->continuation[1]);
     feed(t,"\033[2m\033P$qm\033\\");
     expect(&out,"\033P1$r2m\033\\");
     fcm_terminal_destroy(t);

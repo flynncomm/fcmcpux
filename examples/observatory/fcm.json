@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "sources": ["sky.c", "catalog.c"],
+  "services": ["weather", "host_stats"],
+  "usb_button": true
+}

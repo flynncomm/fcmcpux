@@ -3,7 +3,7 @@
 #define GL_SILENCE_DEPRECATION
 #include <OpenGL/gl3.h>
 #include <CoreText/CoreText.h>
-#include <assert.h>
+#include "require_assert.h"
 #include <stdio.h>
 #include <string.h>
 #include "window.h"

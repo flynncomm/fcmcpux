@@ -1,15 +1,11 @@
 /* Composition at 2x and pixel-to-cell mapping at 1x and 2x. No PTY. */
 #include "dashboard.h"
 #include <rlgl.h>
-#include <assert.h>
+#include "require_assert.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-#ifdef NDEBUG
-#error "The tests require assertions"
-#endif
 
 static void layout(void)
 {

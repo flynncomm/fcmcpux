@@ -1,26 +1,20 @@
 #ifndef FCM_DEV_APP_H
 #define FCM_DEV_APP_H
 
-#include "fcmcpux_stage.h"
+#include "fcmcpux_app.h"
 
-/* One application boundary for the Android executable and Studio's reloadable
- * module. Keep persistent data in state, with no pointers into a module.
- * Increment schema when changing the meaning of fields without changing size. */
-enum { VIEW_W = 1200, VIEW_H = 540, VIEW_PIXELS = VIEW_W * VIEW_H, APP_ABI = 2 };
-struct Weather;
-typedef struct {
-    unsigned abi, schema;
-    size_t stage_size, state_size;
-    const char *name;
-    void (*frame)(FcmStage *, void *, struct Weather *);
-} FcmApplication;
-extern const FcmApplication fcm_app;
-
-#define FCM_APPLICATION(title, schema, type, draw) \
-    static void render_frame(FcmStage *s, void *state, struct Weather *weather) { \
-        (void)weather; draw(s, (type *)state); \
-    } \
-    const FcmApplication fcm_app = {APP_ABI, schema, sizeof(FcmStage), sizeof(type), title, render_frame}
+/* The adapters share this fixed Studio v1 surface. Direct C builds and
+ * projects predating fcm.json retain the original service defaults. */
+enum { VIEW_W = 1200, VIEW_H = 540, VIEW_PIXELS = VIEW_W * VIEW_H };
+#ifndef FCM_APP_WEATHER
+#define FCM_APP_WEATHER 1
+#endif
+#ifndef FCM_APP_HOST_STATS
+#define FCM_APP_HOST_STATS 1
+#endif
+#ifndef FCM_APP_USB_BUTTON
+#define FCM_APP_USB_BUTTON 1
+#endif
 
 static inline FcmFrame view_frame(uint16_t *pixels)
 {

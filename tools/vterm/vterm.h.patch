@@ -17,15 +17,23 @@
  
    VTERM_N_ATTRS
  } VTermAttr;
-@@ -498,6 +499,7 @@
+@@ -437,5 +438,6 @@
+   int (*resize)(int rows, int cols, VTermStateFields *fields, void *user);
+   int (*setlineinfo)(int row, const VTermLineInfo *newinfo, const VTermLineInfo *oldinfo, void *user);
+   int (*sb_clear)(void *user);
++  void (*sb_prepare)(int count, void *user);
+ } VTermStateCallbacks;
+
+@@ -498,6 +500,8 @@
  
  typedef struct {
      unsigned int bold      : 1;
 +    unsigned int dim       : 1;
++    unsigned int continuation : 1; /* Scrollback metadata in column zero. */
      unsigned int underline : 2;
      unsigned int italic    : 1;
      unsigned int blink     : 1;
-@@ -590,7 +592,8 @@
+@@ -590,7 +594,8 @@
    VTERM_ATTR_SMALL_MASK      = 1 << 10,
    VTERM_ATTR_BASELINE_MASK   = 1 << 11,
  

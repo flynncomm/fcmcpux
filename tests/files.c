@@ -2,7 +2,7 @@
  * filesystem return conditions. Pixel checks use actual Core Text labels. */
 #include <dirent.h>
 #include <errno.h>
-#include <assert.h>
+#include "require_assert.h"
 #include <stdio.h>
 #include <string.h>
 #include <time.h>

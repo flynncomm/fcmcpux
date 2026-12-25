@@ -70,12 +70,12 @@ static void quote(FILE *out, const char *p)
 
 static void report(FILE *out, const FcmStage *s, uint64_t elapsed, size_t bytes, const Weather *w)
 {
-    fprintf(out, "{\"weather\":%u,\"failed\":%u,\"updated\":[", w->request, w->failed);
-    for (int i=0; i<PRODUCTS; ++i) fprintf(out, "%s%u", i ? "," : "", w->at[i]);
-    fprintf(out, "],\"bytes\":%zu,\"ns\":%" PRIu64 ",\"calls\":%u,\"selected\":%d,"
+    fprintf(out, "{\"weather\":%u,\"failed\":%u,\"updated\":[", w ? w->request : 0, w ? w->failed : 0);
+    for (int i=0; w && i<PRODUCTS; ++i) fprintf(out, "%s%u", i ? "," : "", w->at[i]);
+    fprintf(out, "],\"bytes\":%zu,\"ns\":%" PRIu64 ",\"calls\":%u,\"selected\":%d,\"reused\":%d,"
             "\"overflow\":%d,\"cpu\":%.9g,\"ram\":%.9g,\"theme\":%u,\"speed\":%.9g,"
             "\"scale\":%.9g,\"paused\":%d,\"inspect\":%d,\"regions\":[",
-            bytes, elapsed, s->canvas.calls, s->selected, s->overflow,
+            bytes, elapsed, s->canvas.calls, s->selected, s->reused, s->overflow,
             (double)s->input.cpu, (double)s->input.ram, s->theme, (double)s->speed,
             (double)s->scale, s->paused, s->inspecting);
     for (int i=0; i<s->count; ++i) {
@@ -92,7 +92,8 @@ static void report(FILE *out, const FcmStage *s, uint64_t elapsed, size_t bytes,
 
 static int render(FILE *in, FILE *out, void *state)
 {
-    fprintf(out, "{\"schema\":%u,\"size\":%zu,\"name\":", fcm_app.schema, fcm_app.state_size);
+    fprintf(out, "{\"schema\":%u,\"size\":%zu,\"weather\":%d,\"name\":",
+            fcm_app.schema, fcm_app.state_size, FCM_APP_WEATHER);
     quote(out, fcm_app.name);
     fputs("}\n", out);
     fflush(out);
@@ -100,39 +101,58 @@ static int render(FILE *in, FILE *out, void *state)
 
     static uint16_t pixels[VIEW_PIXELS], previous[VIEW_PIXELS];
     static uint8_t tiles[MAX_FRAME];
-    static Weather weather;
+#if FCM_APP_WEATHER
+    static Weather cache;
+    Weather *weather = &cache;
+#else
+    Weather *weather = NULL;
+#endif
     FcmStage s = {.clock_ns = now_ns};
     bool first = true;
     char line[512];
     while (fgets(line, sizeof line, in)) {
         FcmInput input = {0};
         int down, remote, studio, paused, inspect;
-        unsigned count;
+        unsigned utc, failed, count;
         if (sscanf(line, "%f %hu %hu %d %d %d %f %f %u %f %f %d %d %u %u %u", &input.seconds,
                    &input.touch.x, &input.touch.y, &down, &remote, &studio, &input.cpu,
                    &input.ram, &s.theme, &s.speed, &s.scale, &paused, &inspect,
-                   &weather.now, &weather.failed, &count) != 16 || count > PRODUCTS) return 1;
+                   &utc, &failed, &count) != 16 || count > PRODUCTS || (count && !weather)) return 1;
+        if (weather) {
+            weather->now = utc;
+            weather->failed = failed;
+            weather->request = 0;
+        }
         for (unsigned i=0; i<count; ++i) {
             if (fread(tiles,1,4,in) != 4) return 1;
             unsigned n = weather_u32(tiles);
-            if (n>MAX_UPDATE || fread(tiles,1,n,in)!=n || !weather_update(&weather,tiles,n)) return 1;
+            if (n>MAX_UPDATE || fread(tiles,1,n,in)!=n || !weather_update(weather,tiles,n)) return 1;
         }
-        weather.request = 0;
-        input.touch.pressed = down != 0;
+        /* A disconnected input device must not turn a pending tap into a click. */
+        if (down == 2) fcm_cancel(&s);
+        input.touch.pressed = down == 1;
         input.remote = remote != 0;
         input.studio = studio != 0;
-        if (input.cpu == -2) sample(&input);
+        if (input.cpu == -2) {
+            if (FCM_APP_HOST_STATS) sample(&input);
+            else input.cpu = input.ram = -1;
+        }
         s.paused = paused != 0;
         s.inspecting = inspect != 0;
         uint64_t start = now_ns();
         if (!fcm_begin(&s, view_frame(pixels), input)) return 1;
-        fcm_app.frame(&s, state, &weather);
+        fcm_app.frame(&s, state, weather);
         fcm_end(&s);
         uint64_t elapsed = now_ns() - start;
-        size_t size = encode_tiles(tiles, pixels, first ? NULL : previous);
+        size_t size = MAP_BYTES;
+        if (s.reused) memset(tiles, 0, MAP_BYTES);
+        else {
+            size = encode_tiles(tiles, pixels, first ? NULL : previous);
+            memcpy(previous, pixels, sizeof pixels);
+        }
+        s.retained = !s.inspecting && !s.overflow;
         first = false;
-        memcpy(previous, pixels, sizeof pixels);
-        report(out, &s, elapsed, size, &weather);
+        report(out, &s, elapsed, size, weather);
         fwrite(state, 1, fcm_app.state_size, out);
         fwrite(tiles, 1, size, out);
         if (fflush(out) != 0) break;
@@ -142,9 +162,7 @@ static int render(FILE *in, FILE *out, void *state)
 
 int main(int argc, char **argv)
 {
-    if (argc != 2 || fcm_app.abi != APP_ABI || fcm_app.stage_size != sizeof(FcmStage) ||
-        !fcm_app.name || !fcm_app.frame || !fcm_app.state_size || fcm_app.state_size > 262144)
-        return 1;
+    if (argc != 2 || !fcm_application_valid(&fcm_app)) return 1;
     int fd = atoi(argv[1]);
     if (fd < 0) return 1;
     FILE *in = fdopen(fd, "rb");

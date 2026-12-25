@@ -45,7 +45,7 @@ def display_kit(work, version):
     run("shasum", "-a", "256", "-c", "SHA256SUMS", cwd=kit)
     meta = json.loads((kit / "manifest.json").read_text())
     assert meta["version"] == version and meta["protocol"] == 1 and meta["packet_bytes"] == 64
-    for path in ("nucleo/main.c", "nucleo/Makefile", "nucleo/memory.ld", "p4/main/panel.c",
+    for path in ("nucleo/main.c", "nucleo/Makefile", "nucleo/memory.ld", "p4/main/panel.c", "p4/main/batch.h",
                  "p4/CMakeLists.txt", "p4/dependencies.lock", "p4/main/idf_component.yml",
                  "s3/Makefile", "s3/board.h", "s3/scene.h", "s3/start.S", "s3/memory.ld",
                  "s3/main.c", "s3/panel.c", "s3/run.py"):
@@ -67,11 +67,17 @@ def display_kit(work, version):
     assert "--serial" in run(sys.executable, "-B", "usb.py", "--help", cwd=android)
     assert "PASS: Android" in run("make", "check", cwd=android)
     assert "apk.py observatory" in run("make", "-n", "observatory", cwd=android)
-    assert (kit / "examples/observatory/android/WeatherFeeds.java").is_file()
+    for item in ("examples/observatory/android/WeatherFeeds.java", "examples/observatory/android/Contacts.java",
+                 "examples/observatory/fcm.json", "tests/WeatherTest.java", "include/fcmcpux_app.h",
+                 "examples/observatory/catalog.inc", "tools/sky.py", meta["catalog"]["notice"]):
+        assert (kit / item).is_file()
+    assert meta["catalog"]["license"] == "CC-BY-SA-4.0"
     assert "--offline" in run("./fcm", "dev", "--help", cwd=kit)
     graphics = meta["graphics"]
+    obs = Path("examples/observatory")
+    project = json.loads((kit / obs / "fcm.json").read_text())
     run("cc", "-std=c11", "-O2", "-I", meta["include"], "-Iexamples/observatory",
-        *graphics["sources"], "examples/observatory/app.c", "tests/canvas.c",
+        *graphics["sources"], obs / "app.c", *(obs / path for path in project["sources"]), "tests/canvas.c",
         *graphics["ldflags"], "-o", "canvas", cwd=kit)
     assert "PASS:" in run("./canvas", cwd=kit)
     assert "PASS: Observatory" in run("./fcm", "test", "--out", "frame.png", cwd=kit)
@@ -121,7 +127,7 @@ def test(work):
         "raylib.LICENSE", "glfw.LICENSE", "raylib-third-party.txt"}
     assert (sdk / "licenses/LICENSE").read_bytes() == (root / "LICENSE").read_bytes()
     assert set(p.name for p in (sdk / "include").iterdir()) == {
-        "fcmcpux.h", "fcmcpux_display.h", "fcmcpux_canvas.h", "fcmcpux_stage.h",
+        "fcmcpux.h", "fcmcpux_display.h", "fcmcpux_canvas.h", "fcmcpux_stage.h", "fcmcpux_app.h",
         "fcmcpux_raylib.h", "fcmcpux_terminal.h", "raylib.h"}
     display_kit(work, info["version"])
     assert snapshot(sdk) == snapshot(build / "sdk")
@@ -136,10 +142,25 @@ def test(work):
     run(*tool, "package", work)
     assert (work / archive.name).read_bytes() == archive.read_bytes()
 
-    assert "PASS:" in run("make", "bundle", cwd=app)
+    # An extracted starter should inherit the packaged deployment floor.
+    local = env.copy()
+    local.pop("MACOSX_DEPLOYMENT_TARGET", None)
+    assert "PASS:" in run("make", "bundle", cwd=app, settings=local)
+    obsolete = app / "build/Console.app/Contents/Resources/licenses/obsolete.txt"
+    obsolete.write_text("left by an older SDK")
+    run("make", "bundle", cwd=app, settings=local)
+    assert not obsolete.exists()
+    previous = snapshot(app / "build/Console.app")
+    (app / "Info.plist").rename(app / "missing.plist")
+    run("make", "bundle", cwd=app, settings=local, fails=True)
+    assert snapshot(app / "build/Console.app") == previous
+    assert not list((app / "build").glob(".bundle.*"))
+    (app / "missing.plist").rename(app / "Info.plist")
     bundle = work / "Moved Console.app"
     (app / "build/Console.app").rename(bundle)
     run("codesign", "--verify", "--strict", bundle)
+    commands = run("otool", "-l", bundle / "Contents/MacOS/console")
+    assert any(line.split() == ["minos", info["minimum_macos"]] for line in commands.splitlines())
     assert "PASS:" in run(bundle / "Contents/MacOS/console", "--check", cwd=work)
     assert snapshot(bundle / "Contents/Resources/licenses") == snapshot(sdk / "licenses")
     print("PASS: reproducible SDK package, offline starter and relocated signed app")
@@ -147,6 +168,9 @@ def test(work):
     # The link contract works without Make, pkg-config or private headers.
     inc, lib = sdk / info["include"], sdk / info["archive"]
     for compiler, language, standard in (("cc", "c", "c11"), ("c++", "c++", "c++17")):
+        diagnostic = run(compiler, "-x", language, "-std=" + standard, "-DNDEBUG", "-I", inc,
+                         "-fsyntax-only", root / "tests/consumer.c", cwd=work, fails=True)
+        assert "tests require assertions" in diagnostic
         run(compiler, "-x", language, "-std=" + standard, "-pedantic-errors", "-I", inc,
             root / "tests/consumer.c", "-x", "none", lib, "-o", "consumer", cwd=work)
         assert "PASS:" in run("./consumer", cwd=work)

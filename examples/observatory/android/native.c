@@ -8,17 +8,31 @@
 /* Only the activity thread touches the stage, frame and native surface. */
 typedef struct {
     FcmStage stage;
-    Weather weather;
+    Weather *weather;
     uint16_t pixels[VIEW_PIXELS];
     void *state;
+    bool posted;
 } View;
+
+JNIEXPORT jint METHOD(options)(JNIEnv *env, jclass cls)
+{
+    (void)env;
+    (void)cls;
+    return FCM_APP_WEATHER | (FCM_APP_USB_BUTTON << 1);
+}
 
 JNIEXPORT jlong METHOD(create)(JNIEnv *env, jclass cls)
 {
     (void)env;
     (void)cls;
+    if (!fcm_application_valid(&fcm_app)) return 0;
     View *v = calloc(1, sizeof *v);
-    if (v && !(v->state = calloc(1, fcm_app.state_size))) {
+    if (!v) return 0;
+    v->state = calloc(1, fcm_app.state_size);
+    if (FCM_APP_WEATHER) v->weather = calloc(1, sizeof *v->weather);
+    if (!v->state || (FCM_APP_WEATHER && !v->weather)) {
+        free(v->state);
+        free(v->weather);
         free(v);
         return 0;
     }
@@ -30,8 +44,22 @@ JNIEXPORT void METHOD(destroy)(JNIEnv *env, jclass cls, jlong handle)
     (void)env;
     (void)cls;
     View *v = (View *)(uintptr_t)handle;
-    if (v) free(v->state);
+    if (v) {
+        free(v->state);
+        free(v->weather);
+    }
     free(v);
+}
+
+JNIEXPORT void METHOD(invalidate)(JNIEnv *env, jclass cls, jlong handle)
+{
+    (void)env;
+    (void)cls;
+    View *v = (View *)(uintptr_t)handle;
+    if (v) {
+        fcm_cancel(&v->stage);
+        v->posted = false;
+    }
 }
 
 static bool present(JNIEnv *env, jobject surface, const uint16_t *pixels)
@@ -65,13 +93,13 @@ JNIEXPORT jboolean METHOD(update)(JNIEnv *env, jclass cls, jlong handle, jint ut
 {
     (void)cls;
     View *v = (View *)(uintptr_t)handle;
-    if (!v || !data) return false;
+    if (!v || !v->weather || !data) return false;
     jsize size = (*env)->GetArrayLength(env,data);
     if (size > MAX_UPDATE) return false;
     jbyte *bytes = (*env)->GetByteArrayElements(env,data,NULL);
     if (!bytes) return false;
-    v->weather.now = (unsigned)utc;
-    bool ok = weather_update(&v->weather,(const uint8_t *)bytes,(size_t)size);
+    v->weather->now = (unsigned)utc;
+    bool ok = weather_update(v->weather,(const uint8_t *)bytes,(size_t)size);
     (*env)->ReleaseByteArrayElements(env,data,bytes,JNI_ABORT);
     return ok;
 }
@@ -82,15 +110,25 @@ JNIEXPORT jint METHOD(draw)(JNIEnv *env, jclass cls, jlong handle, jobject surfa
     (void)cls;
     View *v = (View *)(uintptr_t)handle;
     if (!v) return false;
+    if (touch == INT32_MAX) {
+        fcm_cancel(&v->stage);
+        touch = 0;
+    }
     FcmInput input = {.seconds=seconds, .cpu=-1, .ram=-1,
                       .touch={(uint16_t)((touch>>16)&32767), (uint16_t)touch, touch<0}};
     if (!fcm_begin(&v->stage, view_frame(v->pixels), input)) return false;
-    v->weather.now = (unsigned)utc;
-    v->weather.failed = (unsigned)failed;
-    v->weather.request = 0;
-    fcm_app.frame(&v->stage, v->state, &v->weather);
+    if (v->weather) {
+        v->weather->now = (unsigned)utc;
+        v->weather->failed = (unsigned)failed;
+        v->weather->request = 0;
+    }
+    fcm_app.frame(&v->stage, v->state, v->weather);
     fcm_end(&v->stage);
-    return present(env, surface, v->pixels) ? (jint)v->weather.request : 0;
+    if (!v->stage.reused) v->posted = present(env, surface, v->pixels);
+    v->stage.retained = v->posted && !v->stage.inspecting;
+    /* Low bits request products; bit 16 lets the UI throttle idle scenes. */
+    unsigned request = v->posted && v->weather ? v->weather->request : 0;
+    return (jint)(request | (v->stage.reused ? 1u<<16 : 0));
 }
 
 JNIEXPORT jboolean METHOD(receive)(JNIEnv *env, jclass cls, jlong handle, jobject surface,
@@ -103,5 +141,8 @@ JNIEXPORT jboolean METHOD(receive)(JNIEnv *env, jclass cls, jlong handle, jobjec
     if (!data) return false;
     bool ok = apply_tiles(v->pixels, (const uint8_t *)data, (size_t)length, first != 0);
     (*env)->ReleaseByteArrayElements(env, buffer, data, JNI_ABORT);
-    return ok && (length == MAP_BYTES || present(env, surface, v->pixels));
+    if (!ok) return false;
+    v->stage.retained = false;
+    if (!v->posted || length != MAP_BYTES) v->posted = present(env, surface, v->pixels);
+    return v->posted;
 }

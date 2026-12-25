@@ -1,6 +1,6 @@
 /* Real scanner and shell observer. Inject stalled directory operations
  * without touching a remote volume. No window, shell or PTY. */
-#include <assert.h>
+#include "require_assert.h"
 #include <dirent.h>
 #include <stdatomic.h>
 #include <sys/attr.h>

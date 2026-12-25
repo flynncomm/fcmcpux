@@ -22,7 +22,9 @@ import subprocess
 import sys
 import tempfile
 
-assert __debug__ and len(sys.argv) == 3
+if not __debug__:
+    sys.exit("Terminal tests require Python assertions")
+assert len(sys.argv) == 3
 build = Path(sys.argv[1]).resolve()
 vterm = Path(sys.argv[2]).resolve()
 harness = (build / "vterm-t-harness").resolve()

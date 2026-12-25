@@ -1,13 +1,17 @@
 """Compile, supervise and replay a native Studio scene without a device."""
 import base64
+from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import shlex
 import socket
 import struct
 import subprocess
 import time
 import zlib
+import project
 from weather import MAX_PACKET, URLS
 
 HERE = Path(__file__).resolve().parent
@@ -27,6 +31,13 @@ DEFAULTS = dict(zip(KEYS, (0, 1, 1, 0, 0)))
 
 def sources(app):
     paths = [app, SCENE / "app.h", SCENE / "tiles.h", SCENE / "weather.h", *(ROOT / s for s in SOURCES)]
+    descriptor = app.with_name("fcm.json")
+    if descriptor.exists():
+        paths.append(descriptor)
+        try:
+            paths.extend(project.load(app).sources)
+        except ValueError:
+            pass  # Report an invalid save through the normal compiler error path.
     for directory in (app.parent, ROOT / "include"):
         paths.extend(p for p in directory.iterdir() if p.suffix in (".h", ".inc"))
     return sorted(set(paths))
@@ -39,16 +50,46 @@ def signature(app):
         return None  # an editor may be replacing a file
 
 
-def compile_app(app, output):
-    start = time.monotonic()
-    pending = output.with_suffix(".next")
-    command = [os.environ.get("CC", "cc"), "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
-               "-Iinclude", "-Iexamples/observatory", *SOURCES, "./" + os.path.relpath(app, ROOT),
-               "-lm", "-o", pending]
-    result = subprocess.run(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            timeout=45, text=True, errors="replace")
+def compiler(args):
+    result = subprocess.run(args, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=45)
     if result.returncode:
-        raise RuntimeError(result.stdout.strip() or "Compiler failed")
+        raise RuntimeError(result.stderr.decode(errors="replace").strip() or "Compiler failed")
+    return result.stdout
+
+
+def compile_app(app, output, cache=None):
+    start = time.monotonic()
+    config = project.load(app)
+    pending = output.with_suffix(".next")
+    cc = os.environ.get("CC", "cc")
+    flags = shlex.split(os.environ.get("CFLAGS", "-O2"))
+    command = [cc, *shlex.split(os.environ.get("CPPFLAGS", "")), *flags, "-std=c11", "-Wall",
+               "-Wextra", "-Werror", "-Iinclude", "-Iexamples/observatory", *config.flags()]
+    inputs = [*SOURCES, *("./" + os.path.relpath(p, ROOT) for p in (app, *config.sources))]
+    link = [*shlex.split(os.environ.get("LDFLAGS", "")), "-lm", "-o", pending]
+    if cache is None:
+        compiler([*command, *inputs, *link])
+    else:
+        # Live sessions keep one object per source in their private temp
+        # directory. Compare preprocessed C so nested includes, macros and
+        # source locations all participate without parsing Make depfiles.
+        before = signature(app)
+
+        def build(item):
+            i, src = item
+            obj = output.with_suffix(f".{i}.o")
+            key = (command, src, sha256(compiler([*command, "-E", src])).digest())
+            if cache.get(obj) != key or not obj.is_file():
+                cache.pop(obj, None)
+                compiler([*command, "-c", src, "-o", obj])
+            return obj, key
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            objects = dict(pool.map(build, enumerate(inputs)))
+        # A save during compilation can change the input between -E and -c.
+        if before is not None and before == signature(app):
+            cache.update(objects)
+        compiler([cc, *flags, *objects, *link])
     pending.replace(output)
     return round((time.monotonic() - start) * 1000)
 
@@ -62,6 +103,10 @@ class Worker:
         self.process = None
         self.state = b""
         self.restored = False
+        # The replacement stage has no capture. A held physical contact cannot
+        # start a second gesture, even across multiple consecutive reloads.
+        self.held = False
+        self.wait_for_lift = bool(old and old.held)
         try:
             with child:
                 fd = child.fileno()
@@ -70,8 +115,9 @@ class Worker:
             size = self.app["size"]
             if not 0 < size <= 262144:
                 raise RuntimeError("App state must occupy 1–262144 bytes")
-            self.restored = bool(old and old.app == self.app and len(old.state) == size)
-            self.products = dict(old.products) if old else {}
+            self.restored = bool(old and len(old.state) == size and
+                                 all(old.app[k] == self.app[k] for k in ("name", "schema", "size")))
+            self.products = dict(old.products) if old and self.app["weather"] else {}
             self.sync = bool(self.products)
             self.socket.sendall(old.state if self.restored else bytes(size))
         except BaseException:
@@ -86,6 +132,9 @@ class Worker:
 
     def frame(self, values):
         utc, failed = values[13:15] if len(values)>13 else (0, 0)
+        if not self.app["weather"]:
+            values = values[:13]
+            utc = failed = 0
         updates = {}
         for encoded in values[15:]:
             packet = base64.b64decode(encoded, validate=True)
@@ -97,6 +146,10 @@ class Worker:
             updates = self.products  # the new renderer has no local cache yet
             self.sync = False
         header = [*values[:13], utc, failed, len(updates)]
+        self.held = values[3] == 1
+        if self.wait_for_lift:
+            self.wait_for_lift = self.held
+            header[3] = 0
         self.socket.sendall((" ".join(map(str, header)) + "\n").encode("ascii"))
         for packet in updates.values():
             self.socket.sendall(struct.pack(">I", len(packet)) + packet)
@@ -141,6 +194,17 @@ class Screen:
     def full(self):
         return FULL + b"".join(self.tiles)
 
+    def changed(self, mask):
+        """Latest contents of every tile touched since a subscriber's last frame."""
+        if mask == (1 << COUNT) - 1:
+            return self.full()
+        blocks = [mask.to_bytes(MAP, "little")]
+        while mask:
+            bit = mask & -mask
+            blocks.append(self.tiles[bit.bit_length()-1])
+            mask ^= bit
+        return b"".join(blocks)
+
     def png(self):
         def chunk(kind, payload):
             return (struct.pack(">I", len(payload)) + kind + payload +
@@ -169,7 +233,8 @@ def record(file, values, meta, data):
 
 
 def replay(file):
-    limits = [(0, .1), (0, WIDTH-1), (0, HEIGHT-1), (0, 1), (0, 1), (0, 1),
+    # Contact 2 cancels capture without dispatching a release (e.g. a lost tab).
+    limits = [(0, 86400), (0, WIDTH-1), (0, HEIGHT-1), (0, 2), (0, 1), (0, 1),
               (-1, 1), (-1, 1), (0, 4), (.01, 100), (.01, 100), (0, 1), (0, 1)]
     with file.open() as stream:
         for n, line in enumerate(stream, 1):

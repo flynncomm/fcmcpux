@@ -22,6 +22,15 @@ Observatory's optional Weather view uses runtime data from NOAA's
 [Aviation Weather Center](https://aviationweather.gov/). The weather
 screenshot shows NOAA data rendered by Observatory. No live data cache
 is packaged.
+
+Observatory's [Sky catalog and credits](examples/observatory/SKY.md)
+cover the separately licensed `catalog.inc` in the display kit and
+Observatory APK. The adapted data is [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/):
+David Nash's HYG 4.1, Mattia Verga's OpenNGC, NASA/IPAC CS4G, NASA's
+Hubble Messier Catalog and published galaxy parameters cited in the guide.
+The sky and plane comparison screenshots use that data. The desktop
+SDK and the rendering libraries exclude the catalog.
+
 Firmware builds separately use STM32CubeF7 CMSIS and
 startup files or ESP-IDF and the dependencies in
 `examples/display/p4/dependencies.lock`. Preserve applicable vendor notices
@@ -55,7 +64,7 @@ The terminal also links Paul Evans’s MIT-licensed libvterm 0.3.3,
 `libvterm.LICENSE` accompanies the program. This is a **modified build**:
 the downstream diffs in `tools/vterm/` change parser argument bounds, numeric
 saturation and string-fragment bounds, streaming UTF-8 and character-set
-selection, screen reset and scrollback handling,
+selection, screen reset, scrollback and soft-wrap tracking,
 character width, cell capacity, combining marks, bounded repeat-character
 work, insertion, CSI/DECRQSS arithmetic safety, resize margins and faint text.
 Use the matching private engine and headers together. Bash and the

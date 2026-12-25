@@ -1,12 +1,8 @@
 #include "fcmcpux.h"
-#include <assert.h>
+#include "require_assert.h"
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
-
-#ifdef NDEBUG
-#error "The tests require assertions"
-#endif
 
 static size_t layouts, comparisons;
 

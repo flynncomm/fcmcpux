@@ -19,7 +19,7 @@ typedef struct {
 } Station;
 
 typedef struct Weather {
-    unsigned now, request, failed, at[PRODUCTS], forecast;
+    unsigned now, request, failed, at[PRODUCTS], forecast, generation;
     uint8_t oval[181*360], kp[360], scales[3];
     uint16_t radio[90*90]; /* tenths of MHz */
     unsigned max_radio;
@@ -105,6 +105,7 @@ static inline bool weather_update(Weather *w, const uint8_t *p, size_t size)
         break;
     }
     w->at[kind] = at;
+    ++w->generation; /* A correction can carry the same observation time. */
     return true;
 }
 

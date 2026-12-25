@@ -2,7 +2,7 @@
  * go to an in-memory sink. No PTY or user input. Only the hosted macOS
  * runner can opt into an additional system pasteboard check. */
 #include "input.h"
-#include <assert.h>
+#include "require_assert.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -109,6 +109,38 @@ static void panels(FcmUi *ui)
             (grid.width-16)*SCALE/CELL_W,(grid.height-66)*SCALE/CELL_H);
     }
 }
+static void copy_rows(void)
+{
+    Console c={.session.master=-1};
+    c.term=fcm_terminal_create(8,3,buffer,NULL);
+    assert(c.term && fcm_terminal_feed(c.term,"abcdefghij",10));
+    char *text=selected_text(fcm_terminal_view(c.term,true),9,0);
+    assert(text && !strcmp(text,"abcdefghij") && paste(&c,text));
+    assert(length==10 && !memcmp(data,text,length));
+    length=0;
+    free(text);
+    const char hard[]="\033cabcdefgh\r\nij";
+    assert(fcm_terminal_feed(c.term,hard,sizeof hard-1));
+    text=selected_text(fcm_terminal_view(c.term,true),0,9);
+    assert(text && !strcmp(text,"abcdefgh\nij") && !paste(&c,text));
+    free(text);
+    /* Both ends of a wrap can be in history, or straddle the live screen.
+     * An early wrap before a wide character leaves a padding cell. */
+    const char lines[]="\033c1234567中abcdefghi\r\nnext\r\nlast";
+    assert(fcm_terminal_feed(c.term,lines,sizeof lines-1));
+    fcm_terminal_scroll(c.term,2);
+    const FcmTermView *v=fcm_terminal_view(c.term,true);
+    assert(v && v->offset==2);
+    text=selected_text(v,0,18);
+    assert(text && !strcmp(text,"1234567中abcdefghi"));
+    free(text);
+    assert(fcm_terminal_resize(c.term,10,5));
+    text=selected_text(fcm_terminal_view(c.term,true),0,23);
+    assert(text && !strcmp(text,"1234567中abcdefghi"));
+    free(text);
+    fcm_terminal_destroy(c.term);
+    puts("PASS: soft wrap copy, explicit breaks, wide characters, history and resize");
+}
 static void hosted_clipboard(void)
 {
     /* The hosted Mac has no accelerated OpenGL pixel format. The pinned
@@ -136,6 +168,10 @@ static void hosted_clipboard(void)
 }
 int main(int argc, char **argv)
 {
+    if (argc==2 && !strcmp(argv[1],"--copy-rows")) {
+        copy_rows();
+        return 0;
+    }
     if (argc>2 || (argc==2 && strcmp(argv[1],"--hosted-clipboard"))) return 2;
     if (argc==2) {
         const char *host=getenv("RUNNER_ENVIRONMENT"), *ci=getenv("GITHUB_ACTIONS");

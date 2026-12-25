@@ -33,6 +33,7 @@ struct FcmTerminal {
     FcmCell *cells;
     uint32_t *ids;
     FcmTermView view;
+    bool continuation[FCM_MAX_ROWS];
     Line lines[HISTORY];
     int next, first_row, end_row;
     bool visible, blink, failed;
@@ -361,6 +362,15 @@ const FcmTermView *fcm_terminal_view(FcmTerminal *t, bool blink_on)
     if (!t || t->failed) return NULL;
     vterm_screen_flush_damage(t->screen);
     FcmTermView *v = &t->view;
+    /* Erasing the end of a line may clear the next row's wrap flag without
+     * causing any damage to its pixels. Keep metadata independent of IDs. */
+    v->continuation = t->continuation;
+    for (int y = 0; y < v->rows; ++y) {
+        int row = y - v->offset;
+        t->continuation[y] = row < 0
+            ? t->lines[(t->next + HISTORY + row) % HISTORY].cells[0].attrs.continuation
+            : vterm_state_get_lineinfo(t->state, row)->continuation;
+    }
     VTermPos pos;
     vterm_state_get_cursorpos(t->state, &pos);
     if (pos.row < 0 || pos.row >= v->rows || pos.col < 0 || pos.col >= v->columns)

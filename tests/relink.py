@@ -58,11 +58,18 @@ def compare(a, b):
 
 
 def main():
-    assert __debug__ and len(sys.argv) == 2
+    if not __debug__:
+        sys.exit("Relink tests require Python assertions")
+    assert len(sys.argv) == 2
     os.chdir(sys.argv[1])
     for command in (["cc", "--version"], ["xcrun", "ld", "-v"], ["xcrun", "--show-sdk-version"]):
         sp.run(command, check=True)
     a, b = Path("sanitized"), Path("fresh-sanitized")
+    # The Makefile exports its deployment target to the compiler. Reproduce
+    # that environment when executing the extracted command outside Make.
+    commands = sp.check_output(["otool", "-l", a/"terminal"], text=True)
+    target, = [line.split()[1] for line in commands.splitlines() if line.strip().startswith("minos ")]
+    os.environ["MACOSX_DEPLOYMENT_TARGET"] = target
     out = Path("relinks")
     out.mkdir()
     inputs = (a/"terminal.inputs").read_text().splitlines()

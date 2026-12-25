@@ -6,7 +6,7 @@
 #include "composition.h"
 #include <GLFW/glfw3native.h>
 #include <rlgl.h>
-#include <assert.h>
+#include "require_assert.h"
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>

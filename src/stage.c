@@ -1,12 +1,28 @@
 #include "fcmcpux_stage.h"
 #include <math.h>
 
+void fcm_cancel(FcmStage *s)
+{
+    if (!s) return;
+    s->capture = 0;
+    s->input.touch.pressed = false;
+    s->retained = false;
+}
+
 bool fcm_begin(FcmStage *s, FcmFrame frame, FcmInput input)
 {
-    if (!s || !fcm_canvas(&s->canvas, frame)) return false;
-    if (!(s->speed > 0)) s->speed = 1;
-    if (!(s->scale > 0)) s->scale = 1;
-    if (!(input.seconds >= 0)) input.seconds = 0;
+    if (!s) return false;
+    FcmFrame old = s->canvas.frame;
+    if (!fcm_canvas(&s->canvas, frame)) return false;
+    s->retained = s->retained && !s->overflow && old.pixels == frame.pixels &&
+                  old.stride == frame.stride && old.width == frame.width &&
+                  old.height == frame.height && old.clockwise == frame.clockwise;
+    s->reused = false;
+    s->previous_count = s->count;
+    if (!(s->speed > 0 && isfinite(s->speed))) s->speed = 1;
+    if (!(s->scale > 0 && isfinite(s->scale))) s->scale = 1;
+    if (!(input.seconds >= 0 && isfinite(input.seconds))) input.seconds = 0;
+    s->elapsed = input.seconds;
     if (input.seconds > .1f) input.seconds = .1f;
     s->previous = s->input.touch;
     s->input = input;
@@ -15,6 +31,26 @@ bool fcm_begin(FcmStage *s, FcmFrame frame, FcmInput input)
     s->overflow = false;
     s->selected = 0;
     if (!s->inspecting || (input.touch.pressed && !s->previous.pressed)) s->selected_id = 0;
+    return true;
+}
+
+double fcm_advance(const FcmStage *s, double seconds, double period)
+{
+    if (s->paused) return seconds;
+    seconds += (double)s->elapsed * (double)s->speed;
+    return period > 0 && seconds >= period ? fmod(seconds, period) : seconds;
+}
+
+bool fcm_reuse(FcmStage *s)
+{
+    if (!s || !s->retained || s->inspecting || s->previous.pressed || s->input.touch.pressed ||
+        s->count || s->canvas.calls || s->reused) return false;
+    s->reused = true;
+    s->count = s->previous_count;
+    for (int i = 0; i < s->count; ++i) {
+        s->regions[i].calls = 0;
+        s->regions[i].ns = 0;
+    }
     return true;
 }
 
@@ -33,20 +69,33 @@ static uint32_t identity(const char *id)
     return key ? key : 1;
 }
 
+static bool start(FcmStage *s, FcmRegion region)
+{
+    if (!region.id || !region.file || s->reused) return false;
+    if (s->count == FCM_STAGE_REGIONS) { s->overflow = true; return false; }
+    finish(s);
+    s->regions[s->count++] = region;
+    s->first_call = s->canvas.calls;
+    if (s->clock_ns) s->started = s->clock_ns();
+    return true;
+}
+
+void fcm_profile_at(FcmStage *s, const char *id, const char *file, int line)
+{
+    start(s,(FcmRegion){id,file,line,0,0,0,0,0,0});
+}
+
 int fcm_region_at(FcmStage *s, const char *id, int x, int y, int w, int h,
                   const char *file, int line)
 {
-    if (!id || !file || w <= 0 || h <= 0) return 0;
-    if (s->count == FCM_STAGE_REGIONS) { s->overflow = true; return 0; }
-    finish(s);
-    s->regions[s->count++] = (FcmRegion){id,file,line,x,y,w,h,0,0};
-    s->first_call = s->canvas.calls;
-    if (s->clock_ns) s->started = s->clock_ns();
+    if (w <= 0 || h <= 0 || !start(s,(FcmRegion){id,file,line,x,y,w,h,0,0})) return 0;
     FcmTouch t = s->input.touch;
     uint32_t key = identity(id);
     if (t.pressed && !s->previous.pressed && t.x >= x && t.y >= y &&
         t.x < (int64_t)x + w && t.y < (int64_t)y + h) {
-        if (s->inspecting) s->selected_id = key;
+        if (s->inspecting) {
+            if (!s->selected_id) s->selected_id = key;
+        }
         else if (!s->capture) s->capture = key;
     }
     if (s->selected_id == key) s->selected = s->count;
@@ -57,6 +106,7 @@ int fcm_region_at(FcmStage *s, const char *id, int x, int y, int w, int h,
 
 void fcm_end(FcmStage *s)
 {
+    if (s->reused) return;
     finish(s);
     if (!s->selected) s->selected_id = 0;
     if (!s->inspecting) return;
@@ -64,6 +114,7 @@ void fcm_end(FcmStage *s)
     fcm_clip(c, 0, 0, c->frame.width, c->frame.height);
     for (int i = 0; i < s->count; ++i) {
         const FcmRegion *r = &s->regions[i];
+        if (!r->w) continue; /* Timing only. */
         bool chosen = s->selected == i + 1;
         uint32_t ink = chosen ? 0xffc250 : 0x44fde1;
         float x = (float)r->x, y = (float)r->y;

@@ -19,11 +19,13 @@ import time
 import webbrowser
 
 import runtime as rt
+import project
 import weather
 
 PACKAGE = "com.flynncomm.fcmcpux.observatory"
 PORT = 47683
 IDLE = (0, 0, 0)
+CANCEL = (0, 0, 2)
 FAILURES = (OSError, ValueError, RuntimeError, subprocess.SubprocessError)
 
 
@@ -73,6 +75,9 @@ def reverse(args, listener):
 class Device:
     def __init__(self, stack, args):
         self.peer = self.listener = None
+        self.pool = stack.enter_context(ThreadPoolExecutor(max_workers=1))
+        self.pending = None
+        self.changed = 0
         self.touch = IDLE
         self.first = False
         self.count = self.sent = 0
@@ -86,12 +91,29 @@ class Device:
 
     def close(self):
         if self.peer:
+            try:
+                self.peer.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
             self.peer.close()
             self.peer = None
-            self.touch = IDLE
+            self.pending = None
+            self.changed = 0
+            self.touch = CANCEL if self.touch[2] else IDLE
             print("USB disconnected. Tap USB / Studio to reconnect.", flush=True)
 
     def accept(self):
+        if self.touch == CANCEL:
+            self.touch = IDLE
+        if self.pending and self.pending.done():
+            try:
+                self.touch, size = self.pending.result()
+            except (OSError, ValueError):
+                self.close()
+                return
+            self.pending = None
+            self.count += 1
+            self.sent += size
         if self.listener and not self.peer:
             try:
                 self.peer, _ = self.listener.accept()
@@ -105,26 +127,35 @@ class Device:
     def send(self, data, screen):
         if not self.peer:
             return
+        # Never queue frames behind the one awaiting its ACK. Track just the
+        # dirty bits; the render thread owns the authoritative tile contents.
+        if self.pending:
+            self.changed |= int.from_bytes(data[:rt.MAP], "little")
+            return
         if self.first:
             data = screen.full()
             self.first = False
-        try:
-            self.peer.sendall(struct.pack(">4sI", b"FCS1", len(data)) + data)
-            reply = bytearray()
-            while len(reply) < 4:
-                chunk = self.peer.recv(4-len(reply))
-                if not chunk:
-                    raise ConnectionError("USB link closed")
-                reply.extend(chunk)
-            point, y = struct.unpack(">HH", reply)
-            x = point & 32767
-            if x >= rt.WIDTH or y >= rt.HEIGHT:
-                raise ValueError("Invalid device coordinates")
-            self.touch = (x, y, point >> 15)
-            self.count += 1
-            self.sent += len(data) + 8
-        except (OSError, ValueError):
-            self.close()
+        elif self.changed:
+            data = screen.changed(self.changed | int.from_bytes(data[:rt.MAP], "little"))
+        self.changed = 0
+        self.pending = self.pool.submit(self.exchange, self.peer, data)
+
+    @staticmethod
+    def exchange(peer, data):
+        peer.sendall(struct.pack(">4sI", b"FCS1", len(data)) + data)
+        reply = bytearray()
+        while len(reply) < 4:
+            chunk = peer.recv(4-len(reply))
+            if not chunk:
+                raise ConnectionError("USB link closed")
+            reply.extend(chunk)
+        point, y = struct.unpack(">HH", reply)
+        if point == 32767 and y == 65535:  # Reserved FCS1 cancellation sample.
+            return CANCEL, len(data) + 8
+        x = point & 32767
+        if x >= rt.WIDTH or y >= rt.HEIGHT:
+            raise ValueError("Invalid device coordinates")
+        return (x, y, point >> 15), len(data) + 8
 
 
 class Preview:
@@ -133,7 +164,12 @@ class Preview:
         self.pending = {}
         self.touches = deque(maxlen=64)
         self.touch = IDLE
+        self.browser = None
+        self.expires = 0
+        self.phone_active = self.phone_blocked = False
+        self.phone_waiting = None
         self.seq = 0
+        self.history = deque(maxlen=60)
         self.info = b""
         self.delta = bytes(rt.MAP)
         self.screen = rt.Screen()
@@ -143,6 +179,7 @@ class Preview:
             self.seq += 1
             self.screen.update(delta)
             self.delta = delta
+            self.history.append(int.from_bytes(delta[:rt.MAP], "little"))
             # Preserve the true change map even if a slow browser needs a full image.
             frame = dict(info, seq=self.seq, changed=delta[:rt.MAP].hex())
             self.info = json.dumps(frame, separators=(",", ":")).encode() + b"\n"
@@ -151,18 +188,61 @@ class Preview:
         with self.mutex:
             if self.seq == after or not self.seq:
                 return b""
-            return self.info + (self.delta if after == self.seq-1 else self.screen.full())
+            missed = self.seq - after
+            if after == 0 or not 1 <= missed <= len(self.history):
+                data = self.screen.full()
+            elif missed == 1:
+                data = self.delta
+            else:
+                mask = 0
+                for bits in list(self.history)[-missed:]:
+                    mask |= bits
+                data = self.screen.changed(mask)
+            return self.info + data
 
-    def control(self, values):
+    def cancel_browser(self):
+        """Caller holds mutex. Keep completed taps, discard the unfinished one."""
+        self.browser = None
+        while self.touches and self.touches[-1][2] == 1:
+            self.touches.pop()
+        if not self.touches and self.touch[2]:
+            self.touches.append(CANCEL)
+
+    def expire(self, now):
+        if self.browser is not None and now >= self.expires:
+            self.cancel_browser()
+
+    def control(self, values, client=""):
         if not isinstance(values, dict) or not values:
             raise ValueError
         choices = {"theme": range(5), "paused": (0, 1), "inspect": (0, 1), "speed": (1, 2, 4)}
         with self.mutex:
-            if set(values) == {"touch"}:
-                t = values["touch"]
+            now = time.monotonic()
+            self.expire(now)
+            if values == {"hold": 1} or values == {"cancel": 1}:
+                if self.browser == client:
+                    if "cancel" in values:
+                        self.cancel_browser()
+                    else:
+                        self.expires = now + 2
+                return
+            if set(values) in ({"touch"}, {"move"}):
+                t = values.get("touch", values.get("move"))
                 if not (isinstance(t, list) and len(t) == 3 and all(type(i) is int for i in t)
-                        and 0 <= t[0] < rt.WIDTH and 0 <= t[1] < rt.HEIGHT and t[2] in (0, 1)):
+                        and 0 <= t[0] < rt.WIDTH and 0 <= t[1] < rt.HEIGHT and t[2] in (0, 1)
+                        and ("move" not in values or t[2])):
                     raise ValueError
+                if self.browser is None:
+                    if "move" in values or not t[2]:
+                        return
+                    # Reserve room for down, coalesced motion and up. A flood
+                    # of taps must never evict an earlier gesture's release.
+                    if len(self.touches) > self.touches.maxlen - 3:
+                        return
+                elif self.browser != client:
+                    return
+                self.browser = client if t[2] else None
+                self.expires = now + 2
                 if len(self.touches) > 1 and self.touches[-1][2] == self.touches[-2][2] == t[2]:
                     self.touches.pop()  # coalesce motion without dropping the press
                 self.touches.append(tuple(t))
@@ -178,10 +258,40 @@ class Preview:
         with self.mutex:
             controls.update(self.pending)
             self.pending.clear()
+            self.expire(time.monotonic())
+            if self.phone_waiting is not None:
+                # A phone down arrived on the browser's release tick. Keep
+                # that edge even if the next USB reply already reports up.
+                edge = self.phone_waiting
+                self.phone_waiting = phone if phone[2] != edge[2] else None
+                phone = edge
+                if edge[2] == 1:
+                    self.phone_active = True
+            if self.phone_active:
+                self.phone_active = phone[2] == 1
+                if self.phone_active:
+                    # Do not replay competing browser presses after a long drag.
+                    self.browser = None
+                    self.touches.clear()
+                return phone
+            if phone[2] != 1:
+                self.phone_blocked = False
             if self.touches:
-                self.touch = self.touches.popleft()
+                event = self.touches.popleft()
+                self.touch = event if event[2] == 1 else IDLE
+                if phone[2] == 1:
+                    if self.touch[2]:
+                        self.phone_blocked = True
+                    elif not self.phone_blocked:
+                        self.phone_waiting = phone
+                return event
+            if self.touch[2]:
+                self.phone_blocked = phone[2] == 1
                 return self.touch
-            return self.touch if self.touch[2] else phone
+            if self.phone_blocked or phone == CANCEL:
+                return IDLE
+            self.phone_active = phone[2] == 1
+            return phone
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -227,7 +337,10 @@ class Handler(BaseHTTPRequestHandler):
             data = self.rfile.read(length)
             if self.path != "/control" or not self.allowed():
                 raise ValueError
-            self.server.preview.control(json.loads(data))
+            client = self.headers.get("X-FCM-Client", "")
+            if len(client) > 64:
+                raise ValueError
+            self.server.preview.control(json.loads(data), client)
         except ValueError:
             self.reply(status=400)
             return
@@ -239,7 +352,8 @@ class Builds:
         self.app, self.program = app, program
         self.pool = stack.enter_context(ThreadPoolExecutor(max_workers=1))
         self.stamp = rt.signature(app)
-        self.ms = rt.compile_app(app, program)
+        self.objects = {}
+        self.ms = rt.compile_app(app, program, self.objects)
         self.worker = rt.Worker(program)
         stack.callback(self.close)
         self.number = 1
@@ -247,7 +361,11 @@ class Builds:
         self.future = None
         self.error = ""
         self.stalled = False
-        self.lines = app.read_text(errors="replace").splitlines()
+        self.lines = self.source_lines()
+
+    def source_lines(self):
+        return {p.resolve(): p.read_text(errors="replace").splitlines()
+                for p in (self.app, *project.load(self.app).sources)}
 
     def close(self):
         self.worker.close()
@@ -263,7 +381,7 @@ class Builds:
             self.future = None
         if self.future is None and self.due and now >= self.due:
             self.due = 0
-            self.future = self.pool.submit(rt.compile_app, self.app, self.program)
+            self.future = self.pool.submit(rt.compile_app, self.app, self.program, self.objects)
 
     def draw(self, values):
         if self.future and self.future.done():
@@ -272,7 +390,7 @@ class Builds:
                 ms = self.future.result()
                 candidate = rt.Worker(self.program, self.worker)
                 result = candidate.frame(values)
-                lines = self.app.read_text(errors="replace").splitlines()
+                lines = self.source_lines()
             except FAILURES as error:
                 if candidate:
                     candidate.close()
@@ -301,10 +419,10 @@ class Builds:
     def describe(self, meta):
         region = meta["regions"][meta["selected"]-1] if meta["selected"] else None
         snippet = ""
-        if region and (rt.ROOT / region["file"]).resolve() == self.app:
+        lines = self.lines.get((rt.ROOT / region["file"]).resolve()) if region else None
+        if lines:
             n = region["line"]
-            snippet = "\n".join(f"{i+1:4}  {self.lines[i]}" for i in
-                                range(max(0, n-2), min(n+2, len(self.lines))))
+            snippet = "\n".join(f"{i+1:4}  {lines[i]}" for i in range(max(0, n-2), min(n+2, len(lines))))
         meta.update(build=self.number, ms=self.ms, building=self.future is not None,
                     error=self.error, name=self.worker.app["name"], source=snippet)
 
@@ -321,7 +439,7 @@ def dev(args, program):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         stack.callback(server.shutdown)
         device = Device(stack, args)
-        feeds = weather.Client(args.offline)
+        feeds = None
         url = f"http://127.0.0.1:{server.server_port}/"
         print(f"FCMCPUx Studio · {builds.worker.app['name']} · {builds.ms} ms\n{url}", flush=True)
         if not args.no_open:
@@ -337,8 +455,13 @@ def dev(args, program):
             builds.watch(now)
             device.accept()
             touch = preview.input(controls, device.touch)
-            values = rt.frame_input(min(.1, now-last), touch, bool(device.peer), True, controls)
-            values.extend(feeds.inputs(meta.get("weather", 0)))
+            values = rt.frame_input(min(86400, now-last), touch, bool(device.peer), True, controls)
+            if builds.worker.app["weather"]:
+                if feeds is None:
+                    feeds = weather.Client(args.offline)
+                values.extend(feeds.inputs(meta.get("weather", 0)))
+            else:
+                feeds = None
             last = now
             result = builds.draw(values)
             if result:
@@ -392,7 +515,7 @@ def main():
                             ("deploy", "install and open the last built APK on the selected device")):
         p = commands.add_parser(name, help=help_text)
         if name != "deploy":
-            p.add_argument("--app", type=Path, default=rt.DEFAULT_APP, help="C source (default: Observatory)")
+            p.add_argument("--app", type=Path, default=rt.DEFAULT_APP, help="C source or project directory (default: Observatory)")
         if name in ("dev", "inspect", "deploy"):
             target = p.add_mutually_exclusive_group(required=name == "deploy")
             target.add_argument("-s", "--serial", help="ADB serial")
@@ -411,12 +534,15 @@ def main():
     args = parser.parse_args()
     try:
         if hasattr(args, "app"):
+            if args.app.is_dir():
+                args.app /= "app.c"
             args.app = args.app.resolve(strict=True)
         if args.command == "new":
             args.directory.mkdir(parents=True)
             path = args.directory / "app.c"
             shutil.copyfile(rt.HERE / "starter.c", path)
-            print(f"Created {path}. Run ./fcm dev --app \"{path}\"")
+            project.new(args.directory)
+            print(f"Created {path}. Run ./fcm dev --app \"{args.directory}\"")
         elif args.command == "devices":
             subprocess.run([*adb(args), "devices", "-l"], check=True)
         elif args.command == "build":

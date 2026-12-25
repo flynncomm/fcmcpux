@@ -19,7 +19,6 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
-import java.util.ArrayDeque;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 
@@ -27,20 +26,23 @@ import java.util.concurrent.FutureTask;
 public final class ObservatoryActivity extends Activity implements
         SurfaceHolder.Callback, Choreographer.FrameCallback {
     static { System.loadLibrary("fcmcpux"); }
+    private static native int options();
     private static native long create();
     private static native void destroy(long handle);
+    private static native void invalidate(long handle);
     private static native int draw(long handle, Surface surface, float seconds, int touch, int utc, int failed);
     private static native boolean update(long handle, int utc, byte[] packet);
     private static native boolean receive(long handle, Surface surface, byte[] data, int size, boolean first);
 
-    private static final int W = 1200, H = 540;
+    private static final int W = 1200, H = 540, REUSED = 1 << 16;
     private SurfaceView panel;
     private long handle, last, activeUntil;
     private boolean running, ready, connect;
     private Link link;
-    private int touch, finger = -1;
-    private final ArrayDeque<Integer> edges = new ArrayDeque<>();
-    private final WeatherFeeds weather = new WeatherFeeds();
+    private int finger = -1;
+    private final Contacts contacts = new Contacts();
+    private final WeatherFeeds weather = (options() & 1) != 0 ? new WeatherFeeds() : null;
+    private final boolean usbButton = (options() & 2) != 0;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -79,6 +81,7 @@ public final class ObservatoryActivity extends Activity implements
     @SuppressWarnings("deprecation")
     @Override public void onWindowFocusChanged(boolean focus) {
         super.onWindowFocusChanged(focus);
+        if (!focus) cancelGesture();
         if (focus) getWindow().getDecorView().setSystemUiVisibility(
                 View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION |
                 View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_STABLE |
@@ -99,9 +102,10 @@ public final class ObservatoryActivity extends Activity implements
     private void stopLink() {
         if (link != null) link.cancel();
         link = null;
-        last = touch = 0;
+        last = 0;
         finger = -1;
-        edges.clear();
+        contacts.clear();
+        invalidate(handle);
     }
 
     @Override protected void onResume() {
@@ -116,13 +120,16 @@ public final class ObservatoryActivity extends Activity implements
         super.onPause();
     }
     @Override protected void onDestroy() {
-        weather.close();
+        if (weather != null) weather.close();
         destroy(handle);
         handle = 0;
         super.onDestroy();
     }
     @Override public void surfaceCreated(SurfaceHolder h) {}
     @Override public void surfaceChanged(SurfaceHolder h, int f, int w, int height) {
+        cancelGesture();
+        invalidate(handle);
+        last = 0;
         ready = w == W && height == H;
         schedule();
     }
@@ -133,55 +140,63 @@ public final class ObservatoryActivity extends Activity implements
     }
     @Override public void doFrame(long now) {
         if (!running || !ready || link != null) return;
-        // Weather is static between gestures and updates. Keep input responsive
-        // without repainting an idle map at the display refresh rate.
-        if (last==0 || finger>=0 || !edges.isEmpty()) activeUntil = now+750000000L;
-        boolean idle = now>activeUntil && weather.ready.isEmpty();
+        // A retained scene can sleep between gestures and data updates.
+        if (last==0 || finger>=0 || contacts.pending()) activeUntil = now+750000000L;
+        boolean idle = now>activeUntil && (weather == null || weather.ready.isEmpty());
         if (last == 0 || now-last >= (idle ? 500000000L : 15000000L)) {
             float dt = last == 0 ? 0 : (now-last)*1e-9f;
             last = now;
-            int utc = (int)(System.currentTimeMillis()/60000L);
-            int request = draw(handle, panel.getHolder().getSurface(), dt, sample(), utc, weather.failed);
-            if (request != 0) {
-                weather.request(request);
+            int utc = 0, failed = 0;
+            if (weather != null) {
+                utc = (int)(System.currentTimeMillis()/60000L);
                 WeatherFeeds.Result result;
-                while ((result = weather.ready.poll()) != null) {
-                    weather.complete(result.kind, update(handle, utc, result.packet));
-                }
-            } else activeUntil = now+750000000L;
+                while ((result = weather.ready.poll()) != null)
+                    weather.complete(result, update(handle, utc, result.packet));
+                failed = weather.failed;
+            }
+            int status = draw(handle, panel.getHolder().getSurface(), dt, contacts.sample(), utc, failed);
+            int request = status & ~REUSED;
+            if (weather != null && request != 0) weather.request(request);
+            if ((status & REUSED) == 0) activeUntil = now+750000000L;
         }
         schedule();
     }
 
-    // Retain short taps even when down and up arrive between two USB frames.
-    private int sample() { return edges.isEmpty() ? touch : edges.removeFirst(); }
+    private void cancelGesture() {
+        finger = -1;
+        contacts.cancel();
+    }
+
     private boolean onTouch(View view, MotionEvent e) {
         int action = e.getActionMasked();
         if (action == MotionEvent.ACTION_CANCEL) {
-            finger = -1;
-            touch &= 0x7fffffff;
-            edges.clear();
+            cancelGesture();
             return true;
         }
-        if (action == MotionEvent.ACTION_DOWN) finger = e.getPointerId(0);
+        if (action == MotionEvent.ACTION_DOWN) {
+            if (finger >= 0) cancelGesture();
+            finger = e.getPointerId(0);
+        }
+        if (finger < 0) return true;
         int i = e.findPointerIndex(finger);
         if (i < 0) return true;
         int x = Math.max(0, Math.min(W-1, (int)(e.getX(i)*W/view.getWidth())));
         int y = Math.max(0, Math.min(H-1, (int)(e.getY(i)*H/view.getHeight())));
-        if (action == MotionEvent.ACTION_DOWN && x >= 950 && x < 1160 && y >= 473) {
+        if (usbButton && action == MotionEvent.ACTION_DOWN && x >= 950 && x < 1160 && y >= 473) {
             connect = link == null;
             stopLink();
             schedule();
             return true;
         }
         if (action == MotionEvent.ACTION_UP ||
-                (action == MotionEvent.ACTION_POINTER_UP && i == e.getActionIndex())) finger = -1;
-        int next = (finger < 0 ? 0 : 0x80000000) | (x<<16) | y;
-        if ((next ^ touch) < 0) {
-            if (edges.size() >= 16) edges.clear();
-            edges.add(next);
+                (action == MotionEvent.ACTION_POINTER_UP && i == e.getActionIndex())) {
+            if (android.os.Build.VERSION.SDK_INT >= 33 && (e.getFlags() & MotionEvent.FLAG_CANCELED) != 0) {
+                cancelGesture();
+                return true;
+            }
+            finger = -1;
         }
-        touch = next;
+        contacts.set(x,y,finger >= 0);
         return true;
     }
 
@@ -209,7 +224,7 @@ public final class ObservatoryActivity extends Activity implements
                         if (link != this || !running || !ready ||
                                 !receive(handle, panel.getHolder().getSurface(), data, size, first)) return null;
                         first = false;
-                        return sample();
+                        return contacts.sample();
                     });
                     runOnUiThread(show);
                     Integer ack = show.get();

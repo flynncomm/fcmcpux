@@ -198,7 +198,8 @@ char *selected_text(const FcmTermView *v, int first, int last)
             }
         }
         if (i < last && (i + 1) % v->columns == 0) {
-            text[end++] = '\n';
+            int next = (i + 1) / v->columns;
+            if (!v->continuation || !v->continuation[next]) text[end++] = '\n';
             n = end;
         }
     }

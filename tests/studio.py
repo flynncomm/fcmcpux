@@ -1,11 +1,11 @@
 """End-to-end Studio regression. Localhost only; no browser, adb or Android tools."""
 from http.client import HTTPConnection
 from contextlib import ExitStack
-from concurrent.futures import ThreadPoolExecutor
 import base64
 import json
 import os
 from pathlib import Path
+import shlex
 import signal
 import socket
 import struct
@@ -22,9 +22,63 @@ sys.path.insert(0, str(ROOT / "tools/studio"))
 import studio
 import runtime as rt
 import weather
+import project
 
 FCM = [sys.executable, "-B", ROOT / "fcm"]
 ENV = dict(os.environ, ADB="/no/implicit/device")
+
+
+def preview_input():
+    view = studio.Preview()
+    controls = {}
+    with patch.object(studio.time, "monotonic", return_value=1) as clock:
+        view.control({"touch": [120, 50, 1]}, "tab")
+        assert view.input(controls, studio.IDLE) == (120, 50, 1)
+        clock.return_value += 1
+        view.control({"hold": 1}, "tab")
+        clock.return_value += 1.5
+        assert view.input(controls, (500, 50, 1)) == (120, 50, 1)
+        view.control({"hold": 1}, "other")
+        clock.return_value += 1
+        assert view.input(controls, studio.IDLE) == studio.CANCEL
+        assert view.input(controls, (500, 50, 1)) == (500, 50, 1)
+        view.control({"touch": [133, 460, 1]}, "other")
+        assert view.input(controls, (500, 50, 0)) == (500, 50, 0)
+        assert view.input(controls, studio.IDLE) == (133, 460, 1)
+        view.control({"cancel": 1}, "tab")
+        assert view.input(controls, studio.IDLE) == (133, 460, 1)
+        view.control({"cancel": 1}, "other")
+        assert view.input(controls, studio.IDLE) == studio.CANCEL
+        assert view.input(controls, studio.IDLE) == studio.IDLE
+        assert view.input(controls, (700, 90, 1)) == (700, 90, 1)
+        assert view.input(controls, studio.CANCEL) == studio.CANCEL
+        view.control({"touch": [110, 22, 1]}, "tab")
+        assert view.input(controls, studio.IDLE) == (110, 22, 1)
+        view.control({"touch": [110, 22, 0]}, "tab")
+        assert view.input(controls, (330, 45, 1)) == (110, 22, 0)
+        assert view.input(controls, (331, 46, 0)) == (330, 45, 1)
+        assert view.input(controls, studio.IDLE) == (331, 46, 0)
+        # A competing drag cannot turn into a click when the owner lifts.
+        view.control({"touch": [100, 50, 1]}, "tab")
+        assert view.input(controls, (77, 88, 1)) == (100, 50, 1)
+        view.control({"touch": [100, 50, 0]}, "tab")
+        assert view.input(controls, (77, 88, 1)) == (100, 50, 0)
+        assert view.input(controls, (77, 88, 1)) == studio.IDLE
+        assert view.input(controls, (77, 88, 0))[2] == 0
+        assert view.input(controls, (77, 88, 1)) == (77, 88, 1)
+
+    view.update({}, view.screen.full())
+    view.update({}, bytes(rt.MAP))
+    view.update({}, bytes(rt.MAP))
+    assert view.snapshot(1).split(b"\n",1)[1] == bytes(rt.MAP)
+    for tile, color in ((2, 75), (0, 30), (2, 80)):
+        view.update({}, (1<<tile).to_bytes(rt.MAP,"little") + bytes([color])*rt.BLOCK)
+    payload = view.snapshot(3).split(b"\n",1)[1]
+    assert payload == (5).to_bytes(rt.MAP,"little") + b"\x1e"*rt.BLOCK + b"P"*rt.BLOCK
+    assert view.snapshot(0).split(b"\n",1)[1] == view.screen.full()
+    for _ in range(view.history.maxlen):
+        view.update({}, bytes(rt.MAP))
+    assert view.snapshot(3).split(b"\n",1)[1] == view.screen.full()
 
 
 def device_link():
@@ -37,21 +91,62 @@ def device_link():
         link.peer.settimeout(3)
         panel.settimeout(3)
         wire = stack.enter_context(panel.makefile("rb"))
-        pool = stack.enter_context(ThreadPoolExecutor(max_workers=1))
         link.first = True
         image = rt.Screen()
         delta = bytes([1]) + bytes(rt.MAP-1) + b"\xab"*rt.BLOCK
         image.update(delta)
-        for expected, x in ((image.full(), 1199), (delta, 1200)):
-            sent = pool.submit(link.send, delta, image)
+        def receive(expected):
             assert wire.read(8) == struct.pack(">4sI", b"FCS1", len(expected))
             assert wire.read(len(expected)) == expected
-            panel.sendall(struct.pack(">H", 32768 | x))
-            panel.sendall(struct.pack(">H", 539))
-            sent.result(timeout=4)
-            if x == 1199:
-                assert link.touch == (1199, 539, 1)
-        assert link.count == 1 and link.peer is None and link.touch == studio.IDLE
+
+        link.send(delta, image)
+        receive(image.full())
+        # Withhold the ACK while the host publishes three more frames.
+        for tile, color in ((1, 4), (0, 5), (1, 6)):
+            update = (1<<tile).to_bytes(rt.MAP, "little") + bytes([color])*rt.BLOCK
+            image.update(update)
+            link.send(update, image)
+        assert link.count == 0
+        panel.sendall(struct.pack(">H", 32768 | 1199))
+        panel.sendall(struct.pack(">H", 539))
+        link.pending.result(timeout=4)
+        link.accept()
+        assert link.touch == (1199,539,1) and link.count == 1
+        link.send(bytes(rt.MAP), image)
+        receive((3).to_bytes(rt.MAP, "little") + b"\5"*rt.BLOCK + b"\6"*rt.BLOCK)
+        panel.sendall(struct.pack(">I", 0x7fffffff))
+        link.pending.result(timeout=4)
+        link.accept()
+        assert link.touch == studio.CANCEL and link.count == 2
+        link.send(bytes(rt.MAP), image)
+        receive(bytes(rt.MAP))
+        panel.sendall(struct.pack(">HH", 32768, 10))
+        link.pending.result(timeout=4)
+        link.accept()
+        assert link.touch == (0,10,1)
+        link.send(bytes(rt.MAP), image)
+        receive(bytes(rt.MAP))
+        panel.sendall(struct.pack(">HH", 1200, 539))
+        assert link.pending.exception(timeout=4)
+        link.accept()
+        assert link.count == 3 and link.peer is None and link.touch == studio.CANCEL
+        link.accept()
+        assert link.touch == studio.IDLE
+        # Actual listener rejoin after failure: full sync, then a stalled ACK.
+        link.listener = stack.enter_context(socket.socket())
+        link.listener.bind(("127.0.0.1", 0))
+        link.listener.listen(1)
+        link.listener.setblocking(False)
+        panel = stack.enter_context(socket.create_connection(link.listener.getsockname(), timeout=3))
+        wire = stack.enter_context(panel.makefile("rb"))
+        link.accept()
+        link.peer.settimeout(.5)
+        link.send(bytes(rt.MAP), image)
+        receive(image.full())
+        assert isinstance(link.pending.exception(timeout=4), socket.timeout)
+        link.accept()
+        assert link.count == 3 and link.peer is None and link.touch == studio.IDLE
+    print("PASS: gesture ownership, cancellation, tile history, USB delay, reconnect and timeout")
 
 
 def run(*args, fails=False):
@@ -60,7 +155,7 @@ def run(*args, fails=False):
     return result.stderr if fails else result.stdout
 
 
-def weather_packets():
+def weather_packets(java_jar=None):
     """Build the six NOAA shapes locally, with deliberate gaps and bad records."""
     stamp = "2026-12-25T02:35:00Z"
     utc = weather.minute(stamp)
@@ -93,19 +188,53 @@ def weather_packets():
     assert packets[5][-4:] == struct.pack(">I", 13000)
     assert [weather.condition(s) for s in ("-RA BR","FZRA","VCTS","FG","")] == [1,2,3,4,0]
     oval["coordinates"][0] = oval["coordinates"][1]
-    for kind, bad in ((0, json.dumps(oval)), (1, radio.replace("-178", "-180")),
-                      (2, metar.splitlines()[0]), (3, "[]"), (4, feeds[4].replace('"3"', 'null')),
-                      (5, "[]")):
+    invalid = (json.dumps(oval), radio.replace("-178", "-180"), metar.splitlines()[0],
+               "[]", feeds[4].replace('"3"', 'null'), "[]")
+    for kind, bad in enumerate(invalid):
         try:
             weather.decode(kind, bad.encode())
         except ValueError:
             continue
         raise AssertionError(f"Accepted invalid weather product {kind}")
+    if java_jar:
+        check_android(java_jar, feeds, invalid, packets)
     return utc, packets
+
+
+def check_android(jar, feeds, invalid, packets):
+    """Run the native Android adapter's Java parser on the same offline samples."""
+    sdk = Path(os.environ["ANDROID_HOME"]) / "platforms/android-35/android.jar"
+    java = Path(os.environ["JAVA_HOME"]) / "bin"
+    with tempfile.TemporaryDirectory(prefix="Weather test ") as folder:
+        work = Path(folder)
+        for kind, text in enumerate(feeds):
+            (work / f"{kind}.txt").write_text(text)
+            (work / f"{kind}.bad").write_text(invalid[kind])
+            (work / f"{kind}.bin").write_bytes(packets[kind])
+        subprocess.run([java / "javac", "--release", "8", "-cp", os.pathsep.join((jar, str(sdk))),
+                        "-d", work, ROOT / "examples/observatory/android/WeatherFeeds.java",
+                        ROOT / "examples/observatory/android/Contacts.java",
+                        ROOT / "tests/WeatherTest.java"], check=True)
+        subprocess.run([java / "java", "-cp", os.pathsep.join((jar, folder)),
+                        "com.flynncomm.fcmcpux.observatory.WeatherTest", work], check=True)
 
 
 def weather_session(root):
     utc, packets = weather_packets()
+    client = weather.Client()
+    client.due[0] = client.due[1] = float("inf")
+    client.finished.put((0, utc, packets[0], 30))
+    client.finished.put((1, 0, None, 50))
+    with patch.object(weather.time, "time", return_value=(utc+60)*60), \
+         patch.object(weather.time, "monotonic", return_value=3600), \
+         patch.object(weather.threading, "Thread") as threads:
+        inactive = client.inputs(0)
+        assert inactive[:2] == [utc+60, 2] and base64.b64decode(inactive[2]) == packets[0]
+        threads.assert_not_called()
+        client.inputs(3)
+        assert threads.call_count == 2
+        client.inputs(3)
+        assert threads.call_count == 2
     with patch.object(weather, "fetch", side_effect=AssertionError("unexpected network call")) as fetch:
         offline = weather.Client(offline=True)
         assert not offline.inputs(0)
@@ -113,21 +242,36 @@ def weather_session(root):
         client = weather.Client()
         client.due = [float("inf")]*len(packets)
         for k, packet in enumerate(packets):
-            client.finished.put((k, utc, packet))
+            client.finished.put((k, utc, packet, time.monotonic()))
         with patch.object(weather.time, "time", return_value=utc*60):
             update = client.inputs(25)
             assert update[:2] == [utc, 0] and list(map(base64.b64decode, update[2:])) == packets
             assert client.inputs(25) == [utc, 0]
-            client.finished.put((0, 0, None))
+            client.finished.put((0, 0, None, time.monotonic()))
             assert client.inputs(25) == [utc, 1] and client.last[0] == utc
-            client.finished.put((0, utc-1, packets[0]))
+            client.finished.put((0, utc-1, packets[0], time.monotonic()))
             assert client.inputs(25) == [utc, 1]
-            client.finished.put((0, utc, packets[0]))
+            client.finished.put((0, utc, packets[0], time.monotonic()))
             assert client.inputs(25) == [utc, 0, update[2]]
         fetch.assert_not_called()
 
     program, trace = root / "wx", root / "wx.jsonl"
-    rt.compile_app(rt.DEFAULT_APP, program)
+    # Replay below uses a clean one-shot build. The live build should
+    # reuse all seven translation units, including the large catalog.
+    cache = {}
+    rt.compile_app(rt.DEFAULT_APP, program, cache)
+    objects = {obj: obj.stat().st_mtime_ns for obj in cache}
+    assert len(objects) == len(rt.SOURCES) + 1 + len(project.load(rt.DEFAULT_APP).sources)
+    rt.compile_app(rt.DEFAULT_APP, program, cache)
+    assert all(obj.stat().st_mtime_ns == stamp for obj, stamp in objects.items())
+    if sys.platform == "darwin":
+        flags = shlex.split(os.environ.get("CFLAGS", ""))
+        enabled = {s for f in flags if f.startswith("-fsanitize=") for s in f.split("=")[1].split(",")}
+        for sanitizer, lib in (("address","asan"), ("thread","tsan")):
+            if sanitizer in enabled:
+                assert f"libclang_rt.{lib}" in subprocess.check_output(["otool", "-L", program], text=True)
+        if "undefined" in enabled:
+            assert "__ubsan_handle_" in subprocess.check_output(["nm", "-u", program], text=True)
     with ExitStack() as stack:
         worker = rt.Worker(program)
         stack.callback(worker.close)
@@ -143,20 +287,60 @@ def weather_session(root):
             return meta, data
 
         assert frame(850,30,1,[])[0]["weather"] == 25
-        assert frame(850,30,0,update)[0]["updated"] == [utc]*6
+        meta = frame(850,30,0,update)[0]
+        assert meta["updated"] == [utc]*6
+        calls = {r["id"]: r["calls"] for r in meta["regions"]}
+        assert not calls["Surface"] and calls["Layer details"] > 300 and calls["Weather readout"]
+        for _ in range(40):
+            frame(0,0,0,[utc,0])
+        meta, idle = frame(0,0,0,[utc,0])
+        assert meta["reused"] and meta["weather"] == 25 and meta["calls"] == 0
+        assert idle == bytes(rt.MAP) and all(not r["ns"] and not r["calls"] for r in meta["regions"])
+        # Same-minute corrections, presentation controls and leaving Inspect
+        # all require repainting, even if the final RGB values happen to match.
+        assert not frame(0,0,0,[utc,0,update[2]])[0]["reused"]
+        for key, value in (("theme",2), ("scale",.95), ("inspect",1), ("inspect",0)):
+            controls[key] = value
+            meta, delta = frame(0,0,0,[utc,0])
+            assert not meta["reused"] and len(delta)>rt.MAP
+        assert frame(0,0,0,[utc,0])[0]["reused"]
+        assert not frame(0,0,0,[utc+1,0])[0]["reused"]
+        frame(720,260,1,[utc,0])
+        assert frame(*studio.CANCEL,[utc,0])[1] == bytes(rt.MAP)
         for x,y,mask in [(510,500,25), (620,500,25), (210,130,50), (690,280,50),
                          (320,130,28), (644,270,28), (1080,28,25)]:
             assert frame(x,y,1,[utc,0])[0]["weather"] == mask
             frame(x,y,0,[utc,0])
         assert frame(0,0,0,[utc,1])[0]["failed"] == 1
         assert len(frame(0,0,0,[utc+16,0])[1]) > rt.MAP
+        # Switch away with all six products cached. The static sky should
+        # stop requests, survive minute changes and keep precise Inspect IDs.
+        assert not frame(358,30,1,[utc+16,0])[0]["weather"]
+        for _ in range(40):
+            meta, _ = frame(358,30,0,[utc+16,0])
+        assert meta["reused"] and frame(0,0,0,[utc+17,1])[0]["reused"]
+        for x,y,region in [(1060,90,"Plane model"), (870,503,"Flip tilt"),
+                           (1060,90,"Star chart"), (963,30,"Search results"),
+                           (963,30,"Star chart")]:
+            meta, _ = frame(x,y,1,[utc+17,0])
+            assert not meta["weather"] and not meta["reused"]
+            assert any(r["id"] == region and r["file"].endswith("sky.c") for r in meta["regions"])
+            frame(x,y,0,[utc+17,0])
+        sky = rt.Worker(program, worker)
+        stack.callback(sky.close)
+        assert sky.restored
+        resumed, tiles = sky.frame(rt.frame_input(.05, (0,0,0), False, False, controls)+[utc+17,0])
+        assert tiles[:rt.MAP] == rt.FULL and not resumed["weather"]
+        assert any(r["id"] == "Star chart" for r in resumed["regions"])
+        assert frame(850,30,1,[utc+17,0])[0]["weather"] == 25
+        frame(850,30,0,[utc+17,0])
         new = rt.Worker(program, worker)
         stack.callback(new.close)
         assert new.restored
         meta, _ = new.frame(rt.frame_input(.05, (0,0,0), False, False, controls)+[utc+16,0])
         assert meta["updated"] == [utc]*6 and meta["weather"] == 25
     assert "PASS: Observatory" in run("test", "--replay", trace)
-    print("PASS: offline weather products, refresh failures, six feeds, reload and replay")
+    print("PASS: offline weather products, refresh failures, six feeds, Sky controls, reload and replay")
 
 
 def session(app, trace):
@@ -176,10 +360,10 @@ def session(app, trace):
             assert response.status == status
             response.read()
 
-        seq = 0
+        seq = build = 0
 
         def until(matches):
-            nonlocal seq
+            nonlocal seq, build
             deadline = time.monotonic() + 12
             frame = None
             while time.monotonic() < deadline:
@@ -194,19 +378,25 @@ def session(app, trace):
                 frame = json.loads(line)
                 assert frame["seq"] > seq and not frame["usb"] and not frame["overflow"]
                 assert len(tile_data) == 203 + 800*bin(int.from_bytes(tile_data[:203], "little")).count("1")
-                if seq == 0:
-                    assert len(tile_data) == 1296203
-                seq = frame["seq"]
+                if build != frame["build"]:
+                    # Polling can skip the first tick of a new build. Inspect
+                    # the delivered union, not just the last C draw's stats.
+                    assert tile_data[:rt.MAP] == rt.FULL
+                seq, build = frame["seq"], frame["build"]
+                if holding:
+                    send({"hold": 1})
                 if matches(frame):
                     return frame
             raise AssertionError(frame)
 
+        holding = False
         http.request("GET", "/")
         assert b"FCMCPUx Studio" in http.getresponse().read()
         send({"theme": 2}, 400, {})
         send({"scale": 999}, 400)
         send({"touch": [1200, 0, 1]}, 400)
-        until(lambda f: f["recording"] and f["name"] == "Meter")
+        first = until(lambda f: f["recording"] and f["name"] == "Meter")
+        assert first["cpu"] == first["ram"] == -1 and not first["updated"]
         send({"speed": 4, "scale": .9, "inspect": 1})
         until(lambda f: f["inspect"] and f["speed"] == 4)
         send({"touch": [133, 460, 1]})
@@ -215,8 +405,8 @@ def session(app, trace):
         assert selected["theme"] == 0 and "fcm_button" in selected["source"]
         assert selected["regions"][selected["selected"]-1]["id"] == "Theme"
         send({"inspect": 0})
+        holding = True
         send({"touch": [133, 460, 1]})
-        send({"touch": [133, 460, 0]})
         until(lambda f: f["theme"] == 1)
         send({"paused": 1})
         until(lambda f: f["bytes"] == 203)
@@ -226,9 +416,38 @@ def session(app, trace):
         app.write_text(source.replace("MY FIRST INSTRUMENT", "UPDATED"))
         repaired = until(lambda f: f["build"] == 2)
         assert not repaired["error"] and not repaired["recording"] and repaired["paused"]
-        assert repaired["theme"] == 1 and repaired["bytes"] == 1296203
+        assert repaired["theme"] == 1, repaired
+        holding = False
+        send({"touch": [133, 460, 0]})
+        send({"touch": [133, 460, 1]})
+        send({"touch": [133, 460, 0]})
+        until(lambda f: f["theme"] == 2)
         app.write_text(source.replace('"Meter", 1', '"Meter", 2'))
         until(lambda f: f["build"] == 3)
+        descriptor = app.with_name("fcm.json")
+        descriptor.write_text('{"schema":1,"services":["typo"]}')
+        assert until(lambda f: "fcm.json" in f["error"])["build"] == 3
+        helper = app.with_name("Extra view.c")
+        helper.write_text('#include "fcmcpux_app.h"\nvoid extra(FcmStage *s) {\n'
+                          '    fcm_region(s,"Example",24,12,50,40);\n}\n')
+        app.write_text(source.replace("static void draw", "void extra(FcmStage *);\nstatic void draw")
+                       .replace("FcmCanvas *c", "extra(stage);\n    FcmCanvas *c"))
+        descriptor.write_text(json.dumps(dict(schema=1, sources=[helper.name], services=[])))
+        until(lambda f: f["build"] == 4 and not f["error"])
+        send({"inspect": 1})
+        until(lambda f: f["inspect"])
+        send({"touch": [30, 20, 1]})
+        send({"touch": [30, 20, 0]})
+        assert "Example" in until(lambda f: f["selected"])["source"]
+        helper.write_text(helper.read_text().replace("Example", "Changed"))
+        until(lambda f: f["build"] == 5 and any(r["id"] == "Changed" for r in f["regions"]))
+        header = app.with_name("label.inc")
+        header.write_text('#define LABEL "From header"\n')
+        helper.write_text('#include "label.inc"\n' + helper.read_text().replace('"Changed"', "LABEL"))
+        until(lambda f: any(r["id"] == "From header" for r in f["regions"]))
+        header.write_text('#define LABEL "Changed include"\n')
+        until(lambda f: any(r["id"] == "Changed include" for r in f["regions"]))
+        descriptor.write_text(json.dumps(dict(schema=1, services=[])))
         http.close()
     finally:
         proc.send_signal(signal.SIGINT)
@@ -239,6 +458,12 @@ def session(app, trace):
 
 if not __debug__:
     sys.exit("Studio tests require Python assertions")
+if len(sys.argv) == 3 and sys.argv[1] == "--weather-java":
+    weather_packets(sys.argv[2])
+    sys.exit(0)
+if len(sys.argv) != 1:
+    sys.exit("Usage: tests/studio.py [--weather-java PATH_TO_ANDROID_JSON_JAR]")
+preview_input()
 device_link()
 with tempfile.TemporaryDirectory(prefix="Studio test ") as tmp:
     weather_session(Path(tmp))
@@ -247,10 +472,16 @@ with tempfile.TemporaryDirectory(prefix="Studio test ") as tmp:
     run("new", folder, fails=True)
     assert "required" in run("deploy", fails=True)
     path, recording = folder / "app.c", folder / "touch.jsonl"
+    assert project.load(path) == project.Project((), (), True)
+    assert "PASS: Meter" in run("test", "--app", folder)
+    for bad in (["../other.c"], ["app.c"], ["x.c", "x.c"], ["bad.h"], "x.c"):
+        (folder / "fcm.json").write_text(json.dumps(dict(schema=1, sources=bad)))
+        assert "fcm.json" in run("test", "--app", path, fails=True)
+    project.new(folder)
     session(path, recording)
     assert "PASS: Meter" in run("test", "--app", path, "--replay", recording)
     first = json.loads(recording.read_text().splitlines()[0])
     first[1] ^= 1
     recording.write_text(json.dumps(first) + "\n")
     assert "Frame 1 differs" in run("test", "--app", path, "--replay", recording, fails=True)
-    print("PASS: Studio starter, live controls, inspection, rebuild recovery, state migration and replay")
+    print("PASS: Studio projects, optional services, multi-file reload and inspection, state migration and replay")

@@ -93,16 +93,19 @@ def build(version=None, checksum=None, *, application=None):
     sources = ["native.c", "panel.c", "../../../src/display.c"]
     java = ["DisplayActivity.java", "DisplayLink.java"]
     if application:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "tools/studio"))
+        import project
         apk = out / "Observatory.apk"
         scene = Path("../../observatory")
         resources = scene / "android"
         # Region file names are embedded in the native code. Remap the
         # editor's local directory, including when building an external app.
         application = application.resolve(strict=True)
+        config = project.load(application)
         sources = ["-O3", "-flto", f"-fmacro-prefix-map={application.parent}=app",
-                   "-I", scene, resources / "native.c", application,
+                   *config.flags(), "-I", scene, resources / "native.c", application, *config.sources,
                    "../../../src/canvas.c", "../../../src/stage.c", "../../../src/display.c"]
-        java = [resources / "ObservatoryActivity.java", resources / "WeatherFeeds.java"]
+        java = [resources / "ObservatoryActivity.java", resources / "WeatherFeeds.java", resources / "Contacts.java"]
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         stage = Path(tmp)
         lib = stage / "libfcmcpux.so"
@@ -132,6 +135,11 @@ def build(version=None, checksum=None, *, application=None):
                 package.writestr(zipfile.ZipInfo(name), path.read_bytes())
             if version:
                 package.writestr(zipfile.ZipInfo("assets/Box2D.LICENSE"), (root / "LICENSE").read_bytes())
+            if application and application.with_name("catalog.c") in config.sources:
+                # A copied Observatory project can have its own data credits.
+                notice = application.with_name("SKY.md")
+                if notice.is_file() or application.parent == scene.resolve():
+                    package.writestr(zipfile.ZipInfo("assets/SKY.md"), notice.read_bytes())
         run(tools / "zipalign", "-P", "16", "4", stage / "base.apk", stage / "aligned.apk")
         # Local test identity only. Reuse it so subsequent builds can update this install.
         if not key.exists():
@@ -163,5 +171,5 @@ if __name__ == "__main__":
             action(*sys.argv[2:])
         else:
             sys.exit("Use make apk, make observatory, make showcase or make check-physics.")
-    except (OSError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
         sys.exit(str(error))

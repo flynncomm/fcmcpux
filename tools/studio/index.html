@@ -75,7 +75,7 @@ footer {padding-top:18px}
   <nav>
     <h1 id="name">Live preview</h1>
     <button class="push" id="inspect" aria-pressed="false"><svg width="16" height="16" viewBox="0 0 16 16" stroke="currentColor" fill="none" stroke-width="1.5"><path d="M6 2H2V6 M10 2H14V6 M2 10V14H6 M8 8L10.5 15L12 12L15 10.5Z"/></svg>Inspect</button>
-    <button id="damage" aria-pressed="false" title="Highlight the 20 × 20 tiles sent this frame"><svg width="16" height="16" viewBox="0 0 16 16" stroke="currentColor" fill="none" stroke-width="1.4"><path d="M2 2H7V7H2Z M9 2H14V7H9Z M2 9H7V14H2Z M9 9H14V14H9Z"/></svg>Changes</button>
+    <button id="damage" aria-pressed="false" title="Highlight the 20 × 20 tiles changed this frame"><svg width="16" height="16" viewBox="0 0 16 16" stroke="currentColor" fill="none" stroke-width="1.4"><path d="M2 2H7V7H2Z M9 2H14V7H9Z M2 9H7V14H2Z M9 9H14V14H9Z"/></svg>Changes</button>
     <button id="pause">Pause</button>
   </nav>
   <pre id="error" hidden></pre>
@@ -111,7 +111,7 @@ footer {padding-top:18px}
         <span id="source"></span>
       </div>
       <div>
-        <div class="row"><h2>Region timings</h2></div>
+        <div class="row"><h2>Draw timings</h2></div>
         <div id="costs"></div>
       </div>
     </aside>
@@ -123,8 +123,9 @@ footer {padding-top:18px}
 const $=id=>document.getElementById(id), view=$("view"), ctx=view.getContext("2d",{alpha:false});
 const image=ctx.createImageData(1200,540), plot=$("plot").getContext("2d");
 const themes=["Tron","Phosphor","Apollo","Obsidian","Blueprint"], history=[];
-const headers={"X-FCM":"studio"}, decoder=new TextDecoder();
-let seq=0, meta={}, dirty=false, pointer=null, pending=Promise.resolve(), lastUpdate=-1000;
+const headers={"X-FCM":"studio","X-FCM-Client":crypto.getRandomValues(new Uint32Array(4)).join("-")};
+const decoder=new TextDecoder();
+let seq=0, meta={}, dirty=false, highlighted=false, pointer=null, pending=Promise.resolve(), lastUpdate=-1000;
 const pressed=(el,v)=>el.setAttribute("aria-pressed",String(!!v));
 function send(changes){
   pending=pending.then(()=>fetch("/control",{method:"POST",headers,body:JSON.stringify(changes)}))
@@ -151,17 +152,27 @@ function input(e,down) {
   const r=view.getBoundingClientRect();
   const x=Math.max(0,Math.min(1199,Math.floor((e.clientX-r.left)*1200/r.width)));
   const y=Math.max(0,Math.min(539,Math.floor((e.clientY-r.top)*540/r.height)));
-  send({touch:[x,y,down]});
+  send({[e.type==="pointermove"?"move":"touch"]:[x,y,down]});
 }
 view.onpointerdown=e=>{
   if(pointer!==null || e.button!==0)return;
   pointer=e.pointerId;view.setPointerCapture(pointer);input(e,1);
 };
 view.onpointermove=e=>{if(e.pointerId===pointer)input(e,1)};
-view.onpointerup=view.onpointercancel=view.onlostpointercapture=e=>{
+view.onpointerup=e=>{
   if(e.pointerId===pointer){pointer=null;input(e,0)}
 };
+function cancel(){
+  if(pointer!==null){pointer=null;send({cancel:1})}
+}
+view.onpointercancel=view.onlostpointercapture=e=>{if(e.pointerId===pointer)cancel()};
+window.addEventListener("blur",cancel);
+window.addEventListener("pagehide",cancel);
+document.addEventListener("visibilitychange",()=>{if(document.hidden)cancel()});
+setInterval(()=>{if(pointer!==null)send({hold:1})},500);
 function draw(data) {
+  if(data.length===203 && !highlighted)return;
+  highlighted=false;
   let p=203, pixels=image.data;
   for(let k=0;k<1620;k++){
     if(!(data[k>>3]&(1<<(k&7))))continue;
@@ -176,6 +187,7 @@ function draw(data) {
   if(dirty){
     ctx.fillStyle="rgba(255,173,62,.26)";
     const mask=meta.changed.match(/../g).map(x=>parseInt(x,16));
+    highlighted=mask.some(Boolean);
     for(let k=0;k<1620;k++)if(mask[k>>3]&(1<<(k&7)))ctx.fillRect(k%60*20,(k/60|0)*20,19,19);
   }
 }
@@ -210,7 +222,7 @@ function details(m) {
   $("fps").textContent=m.fps||"—"; $("draw").textContent=(m.ns/1e6).toFixed(2)+" ms";
   $("tiles").textContent=((m.bytes-203)/12960).toFixed(1)+"%";
   $("rate").textContent=m.usb?m.mb.toFixed(2)+" MB/s":"—";
-  $("calls").textContent=m.calls.toLocaleString()+" draw calls";
+  $("calls").textContent=m.reused?"Frame reused":m.calls.toLocaleString()+" draw calls";
   $("frames").textContent=`Frame ${m.seq} · ${m.ack} USB acknowledgements`;
   plot.clearRect(0,0,1250,110);plot.fillStyle="#26323f";
   for(let y=5;y<=106;y+=25)plot.fillRect(0,y,1250,1);
@@ -220,6 +232,7 @@ function details(m) {
     let h=Math.max(1,ms/max*98);plot.fillRect((120-history.length+i)*10.42,105-h,7,h);
   });
   $("costs").replaceChildren();
+  if(m.reused){$("costs").textContent="No redraw needed";return}
   for(const r of [...m.regions].sort((a,b)=>b.ns-a.ns).slice(0,5)){
     const row=document.createElement("div");row.className="row";
     const label=document.createElement("span");label.textContent=r.id;label.title=r.file+":"+r.line;

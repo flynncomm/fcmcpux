@@ -19,7 +19,7 @@ typedef struct {
 
 typedef struct {
     FcmTouch touch;
-    float seconds;
+    float seconds; /* Supply elapsed time. fcm_begin caps this UI step at 0.1 s. */
     bool remote, studio;
     float cpu, ram; /* Host samples in [0,1], negative when unavailable. */
 } FcmInput;
@@ -38,15 +38,32 @@ typedef struct {
     uint64_t started;
     uint32_t first_call;
     uint32_t capture, selected_id;
+    float elapsed; /* Full finite frame interval for simulation clocks. */
+    int previous_count;
+    bool retained, reused;
 } FcmStage;
 
 bool fcm_begin(FcmStage *s, FcmFrame frame, FcmInput input);
+/* Advance a caller-owned simulation clock by elapsed * speed unless paused.
+ * A positive period wraps the clock; use zero for continuous time. */
+double fcm_advance(const FcmStage *s, double seconds, double period);
+/* Forget a lost contact between frames without generating FCM_RELEASE. */
+void fcm_cancel(FcmStage *s);
+/* To opt in, the adapter sets retained before fcm_begin when the same pixels
+ * and region strings are still valid. If the scene is unchanged, call this
+ * before drawing. On success return immediately and still call fcm_end.
+ * reused then lets the adapter omit comparison, copying and presentation. */
+bool fcm_reuse(FcmStage *s);
 /* Each region measures the calls up to the next region or fcm_end. Use
  * stable unique names. FCM_HIT stays set on a drag beyond the original box.
- * Inspect mode selects a region without dispatching its gesture to the app. */
+ * The first matching region wins, including in Inspect mode. Inspect selects
+ * that region without dispatching its gesture to the app. */
 int fcm_region_at(FcmStage *s, const char *id, int x, int y, int w, int h,
                   const char *file, int line);
 #define fcm_region(s,id,x,y,w,h) fcm_region_at(s,id,x,y,w,h,__FILE__,__LINE__)
+/* Start a measurement without a hit rectangle or an Inspect overlay. */
+void fcm_profile_at(FcmStage *s, const char *id, const char *file, int line);
+#define fcm_profile(s,id) fcm_profile_at(s,id,__FILE__,__LINE__)
 void fcm_end(FcmStage *s);
 
 void fcm_gauge(FcmCanvas *c, float x, float y, float radius, float fraction,

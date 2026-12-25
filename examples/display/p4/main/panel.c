@@ -1,5 +1,6 @@
 /* Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3, ESP-IDF 5.5.5. */
 #include "pattern.h"
+#include "batch.h"
 #include "bsp/esp-bsp.h"
 #include "bsp/touch.h"
 #include "driver/pulse_cnt.h"
@@ -27,7 +28,6 @@ static QueueHandle_t available, completed;
 static pcnt_unit_handle_t pixel_counter;
 static int active_clocks;
 static FcmTouch touch;
-static bool presented;
 
 static bool IRAM_ATTR copy_done(esp_lcd_panel_handle_t panel,
                                 esp_lcd_dpi_panel_event_data_t *event, void *user)
@@ -43,7 +43,6 @@ static bool present(const FcmFrame *frame, void *user)
     /* The BSP copies from our canvas asynchronously. Never draw over it
      * until DMA2D has released the source, including on a slow frame. */
     ESP_ERROR_CHECK(xSemaphoreTake(copied, pdMS_TO_TICKS(1000)) ? ESP_OK : ESP_ERR_TIMEOUT);
-    presented = true;
     return true;
 }
 
@@ -78,24 +77,24 @@ static void start_spi(void)
     ESP_ERROR_CHECK(spi_slave_initialize(SPI2_HOST, &bus, &slave, SPI_DMA_CH_AUTO));
 }
 
-static void commands(FcmDisplay *d)
+static void commands(FcmDisplay *d, P4Batch *batch)
 {
     /* DMA needs cache-line alignment for both addresses and lengths. The
      * extra space distinguishes overlong transactions from valid ones. */
     static DRAM_DMA_ALIGNED_ATTR uint8_t tx[2 * FCM_DISPLAY_PACKET];
     static DRAM_DMA_ALIGNED_ATTR uint8_t rx[2 * FCM_DISPLAY_PACKET];
-    presented = false;
     read_touch();
     fcm_touch_encode(tx, FCM_DISPLAY_PACKET, touch);
-    while (!presented) {
+    for (;;) {
         spi_slave_transaction_t t = {
             .length = sizeof rx * 8, .tx_buffer = tx, .rx_buffer = rx
         };
         ESP_ERROR_CHECK(spi_slave_transmit(SPI2_HOST, &t, portMAX_DELAY));
-        if (t.trans_len != FCM_DISPLAY_PACKET * 8 ||
-            !fcm_display_receive(rx, FCM_DISPLAY_PACKET, d))
-            ESP_LOGW("FCM", "Rejected SPI packet");
+        P4Result result = p4_packet(batch, d, rx, t.trans_len);
+        if (result == P4_REJECTED) ESP_LOGW("FCM", "Rejected SPI packet");
+        if (result == P4_DROPPED) ESP_LOGW("FCM", "Dropped incomplete SPI batch");
         vTaskDelay(1);
+        if (result == P4_PRESENTED || result == P4_DROPPED) return;
     }
 }
 
@@ -207,6 +206,7 @@ void app_main(void)
     if (d.inputs & FCM_DISPLAY_REMOTE) start_spi();
     if (d.inputs & FCM_DISPLAY_CAPTURE) start_capture();
     bool sync = false;
+    P4Batch batch = {0};
     for (;;) {
         if (d.inputs & FCM_DISPLAY_CAPTURE) {
             Capture frame;
@@ -228,7 +228,7 @@ void app_main(void)
             if (!ok) continue;
         }
         if (d.inputs & FCM_DISPLAY_REMOTE) {
-            commands(&d);  /* Keep the base stable through the next PRESENT. */
+            commands(&d, &batch);  /* Keep the base stable through the next PRESENT. */
         } else {
             read_touch();
             if (touch.pressed) capture_label(local);

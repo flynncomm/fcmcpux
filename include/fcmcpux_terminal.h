@@ -48,6 +48,9 @@ typedef struct {
     const uint32_t *ids;
     /* Cell occupied even during blink-off; both -1 when hidden or scrolled. */
     int cursor_row, cursor_col;
+    /* One flag per visible row. True joins this row to its soft-wrapped
+     * predecessor when copying. Row zero may continue offscreen text. */
+    const bool *continuation;
 } FcmTermView;
 
 FcmTerminal *fcm_terminal_create(int columns, int rows, FcmWrite write, void *user);

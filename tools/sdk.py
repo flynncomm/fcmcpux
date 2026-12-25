@@ -14,20 +14,22 @@ import tempfile
 
 
 HEADERS = ("fcmcpux.h", "fcmcpux_terminal.h", "fcmcpux_raylib.h", "fcmcpux_display.h",
-           "fcmcpux_canvas.h", "fcmcpux_stage.h")
-STUDIO = ("fcm", "include/fcmcpux_canvas.h", "include/fcmcpux_stage.h", "src/canvas.c",
+           "fcmcpux_canvas.h", "fcmcpux_stage.h", "fcmcpux_app.h")
+STUDIO = ("fcm", "include/fcmcpux_canvas.h", "include/fcmcpux_stage.h", "include/fcmcpux_app.h", "src/canvas.c",
           "src/stage.c", "tools/studio/worker.c", "tools/studio/starter.c",
           "tools/studio/runtime.py", "tools/studio/studio.py", "tools/studio/weather.py",
-          "tools/studio/index.html",
-          "tests/canvas.c", "tests/studio.py")
-OBSERVATORY = ("README.md", "app.c", "app.h", "land.inc", "tiles.h", "weather.h",
+          "tools/studio/index.html", "tools/studio/project.py", "tools/sky.py",
+          "tests/canvas.c", "tests/studio.py", "tests/WeatherTest.java", "tests/require_assert.h")
+OBSERVATORY = ("README.md", "app.c", "app.h", "fcm.json", "land.inc", "tiles.h", "weather.h",
+               "sky.h", "sky.c", "catalog.c", "catalog.inc", "SKY.md",
                "android/AndroidManifest.xml", "android/native.c",
-               "android/ObservatoryActivity.java", "android/WeatherFeeds.java",
+               "android/ObservatoryActivity.java", "android/WeatherFeeds.java", "android/Contacts.java",
                "android/res/drawable/orbit.xml")
 DISPLAY = ("demo.c", "pattern.h", "nucleo/.gitignore", "nucleo/Makefile",
            "nucleo/main.c", "nucleo/memory.ld", "p4/.gitignore", "p4/CMakeLists.txt",
            "p4/sdkconfig.defaults", "p4/dependencies.lock", "p4/main/CMakeLists.txt",
-           "p4/main/idf_component.yml", "p4/main/panel.c", "s3/.gitignore", "s3/Makefile",
+           "p4/main/idf_component.yml", "p4/main/panel.c", "p4/main/batch.h",
+           "s3/.gitignore", "s3/Makefile",
            "s3/board.h", "s3/scene.h", "s3/main.c", "s3/panel.c", "s3/start.S",
            "s3/memory.ld", "s3/run.py",
            "android/.gitignore", "android/Makefile", "android/apk.py", "android/AndroidManifest.xml",
@@ -76,6 +78,7 @@ def assemble(build, version, flags, *checkouts):
     files[ARCHIVE] = library.read_bytes()
     files["manifest.json"] = (json.dumps(manifest, sort_keys=True, indent=2) + "\n").encode()
     files["fcmcpux.mk"] = f"""FCMCPUX_DIR ?= fcmcpux
+FCMCPUX_MINIMUM_MACOS := {manifest["minimum_macos"]}
 FCMCPUX_CPPFLAGS = -I"$(FCMCPUX_DIR)/include"
 FCMCPUX_LIBS = "$(FCMCPUX_DIR)/{ARCHIVE}" {flags}
 """.encode()
@@ -166,6 +169,7 @@ def display_kit(version):
         path = Path("examples/observatory") / item
         files[path.as_posix()] = path.read_bytes()
     manifest = {"schema": 1, "name": "FCMCPUx Display", "version": version,
+                "catalog": {"license": "CC-BY-SA-4.0", "notice": "examples/observatory/SKY.md"},
                 "project_license": "MIT", "protocol": 1, "packet_bytes": 64,
                 "include": "include", "sources": ["src/display.c"],
                 "graphics": {"sources": ["src/canvas.c", "src/stage.c"], "ldflags": ["-lm"]},

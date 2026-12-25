@@ -1,5 +1,6 @@
 #include "fcmcpux_display.h"
 #include "pattern.h"
+#include "p4/main/batch.h"
 #include "s3/scene.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -232,6 +233,54 @@ static void boards(void)
     }
 }
 
+static void p4_batches(void)
+{
+    static uint16_t lcd[WIDTH * HEIGHT];
+    static uint8_t video[VIDEO_W * VIDEO_H];
+    uint8_t fill[64], text[64], present[64], bad[64];
+    CHECK(fcm_draw_fill((FcmDraw){save, fill}, 40, 42, 434, 70, 0x08c4));
+    CHECK(fcm_draw_text((FcmDraw){save, text}, 60, 62, 4, 0xffff, "RGB332 / 400x240"));
+    CHECK(fcm_draw_present((FcmDraw){save, present}));
+    int shown = 0;
+    FcmDisplay d = {{lcd, WIDTH * HEIGHT, HEIGHT, WIDTH, HEIGHT, true},
+                    FCM_DISPLAY_REMOTE | FCM_DISPLAY_CAPTURE, show, NULL, &shown};
+    P4Batch batch = {0};
+    /* A damaged label or boundary must never reach the LCD callback. */
+    CHECK(fcm_display_capture(&d, video, sizeof video, VIDEO_W, VIDEO_H, VIDEO_W));
+    CHECK(p4_packet(&batch, &d, fill, 512) == P4_MORE);
+    memcpy(bad, text, sizeof bad);
+    bad[14] ^= 1;
+    CHECK(p4_packet(&batch, &d, bad, 512) == P4_REJECTED);
+    memcpy(bad, present, sizeof bad);
+    bad[62] ^= 1;
+    CHECK(p4_packet(&batch, &d, bad, 512) == P4_REJECTED);
+    CHECK(p4_packet(&batch, &d, present, 512) == P4_DROPPED && !shown);
+    CHECK(fcm_display_capture(&d, video, sizeof video, VIDEO_W, VIDEO_H, VIDEO_W));
+    CHECK(p4_packet(&batch, &d, fill, 512) == P4_MORE);
+    CHECK(p4_packet(&batch, &d, text, 512) == P4_MORE);
+    CHECK(p4_packet(&batch, &d, present, 512) == P4_PRESENTED && shown == 1);
+    int white = 0;
+    for (int i = 0; i < WIDTH * HEIGHT; ++i) white += lcd[i] == 0xffff;
+    CHECK(white == 3440);
+
+    /* Without a new capture, require a full redraw after a failed batch.
+     * Incremental commands alone would leak the previously rejected pixels. */
+    d.inputs = FCM_DISPLAY_REMOTE;
+    shown = 0;
+    CHECK(p4_packet(&batch, &d, fill, 512) == P4_MORE);
+    CHECK(p4_packet(&batch, &d, text, 511) == P4_REJECTED);
+    CHECK(p4_packet(&batch, &d, present, 512) == P4_DROPPED);
+    CHECK(p4_packet(&batch, &d, text, 512) == P4_MORE);
+    CHECK(p4_packet(&batch, &d, present, 512) == P4_DROPPED && !shown);
+    CHECK(fcm_draw_fill((FcmDraw){save, fill}, 0, 0, WIDTH, HEIGHT, 0x1234));
+    CHECK(p4_packet(&batch, &d, fill, 513) == P4_REJECTED);
+    CHECK(p4_packet(&batch, &d, fill, 512) == P4_MORE);
+    CHECK(p4_packet(&batch, &d, present, 512) == P4_DROPPED && !shown);
+    CHECK(p4_packet(&batch, &d, fill, 512) == P4_MORE);
+    CHECK(p4_packet(&batch, &d, present, 512) == P4_PRESENTED && shown == 1);
+    for (int i = 0; i < WIDTH * HEIGHT; ++i) CHECK(lcd[i] == 0x1234);
+}
+
 static void amoled(void)
 {
     static uint16_t tile[S3_WORDS], screen[S3_WIDTH * S3_HEIGHT];
@@ -275,7 +324,8 @@ int main(void)
     capture();
     palette();
     boards();
+    p4_batches();
     amoled();
-    puts("PASS: display packets, touch, RGB332 capture, rotation, overlays and S3 strips");
+    puts("PASS: display packets, touch, RGB332 capture, rotation, P4 batch recovery and S3 strips");
     return 0;
 }

@@ -12,7 +12,8 @@ import shutil
 import subprocess
 import sys
 
-assert __debug__
+if not __debug__:
+    sys.exit("Build tests require Python assertions")
 root = Path(__file__).resolve().parents[1]
 work = Path(sys.argv[1]).resolve()
 work.mkdir(parents=True)

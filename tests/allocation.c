@@ -1,5 +1,5 @@
 /* Inject failures into the wrapper and the engine's custom allocator. */
-#include <assert.h>
+#include "require_assert.h"
 #include <stdlib.h>
 #include <stdint.h>
 #include <stdio.h>

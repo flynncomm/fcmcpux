@@ -1,6 +1,7 @@
 #include "tiles.h"
 #include "weather.h"
-#include <assert.h>
+#include "sky.h"
+#include "require_assert.h"
 #include <limits.h>
 #include <math.h>
 #include <stdio.h>
@@ -159,15 +160,255 @@ static void events(void)
     assert(!fcm_button(&s,"B",7,2,3,4));
     fcm_end(&s);
     assert(s.selected==2);
+    /* Inspect must find the same region that would receive this press. */
+    input.touch.pressed=false;
+    assert(fcm_begin(&s,f,input));
+    fcm_end(&s);
+    input.touch=(FcmTouch){1,2,true};
+    assert(fcm_begin(&s,f,input));
+    assert(!fcm_region(&s,"A",1,2,4,4));
+    assert(!fcm_button(&s,"B",1,2,4,4));
+    fcm_end(&s);
+    assert(s.selected==1 && !s.capture);
     assert(fcm_begin(&s,f,input));
     for (int i=0;i<=FCM_STAGE_REGIONS;++i) fcm_region(&s,"over",0,0,1,1);
     fcm_end(&s);
     assert(s.overflow && s.count==FCM_STAGE_REGIONS && !s.selected);
 }
 
+static void retained_frames(void)
+{
+    uint16_t pixels[100] = {0}, other[100] = {0};
+    FcmStage s = {.clock_ns=tick};
+    FcmFrame f = {pixels,100,10,10,10,false};
+    FcmInput input = {0};
+    assert(fcm_begin(&s,f,input) && !fcm_reuse(&s));
+    fcm_profile(&s,"Background");
+    fcm_dot(&s.canvas,0,0,0xffffff,1);
+    assert(!fcm_region(&s,"Action",0,0,10,10));
+    fcm_profile(&s,"Label");
+    fcm_dot(&s.canvas,0,1,0xffffff,1);
+    fcm_end(&s);
+    assert(s.count==3 && !s.regions[0].w && s.regions[0].calls==1 &&
+           s.regions[1].calls==0 && s.regions[2].calls==1);
+    s.retained=true;
+    assert(fcm_begin(&s,f,input) && fcm_reuse(&s));
+    fcm_end(&s);
+    assert(s.reused && !s.canvas.calls && s.count==3 && pixels[0]==0xffff);
+    for (int i=0; i<s.count; ++i) assert(!s.regions[i].calls && !s.regions[i].ns);
+    assert(!strcmp(s.regions[1].id,"Action"));
+    input.touch.pressed=true;
+    assert(fcm_begin(&s,f,input) && !fcm_reuse(&s));
+    assert(fcm_region(&s,"Action",0,0,10,10) & FCM_PRESS);
+    fcm_end(&s);
+    fcm_cancel(&s);
+    input.touch.pressed=false;
+    assert(fcm_begin(&s,f,input) && !fcm_reuse(&s));
+    assert(!fcm_region(&s,"Action",0,0,10,10));
+    fcm_end(&s);
+    s.retained=true;
+    f.pixels=other;
+    assert(fcm_begin(&s,f,input) && !fcm_reuse(&s));
+    fcm_end(&s);
+}
+
+static void simulation_time(void)
+{
+    uint16_t pixel = 0;
+    FcmFrame f = {&pixel,1,1,1,1,false};
+    FcmStage s = {0};
+    const int rates[] = {1,5,10,30,60,120};
+    for (size_t i=0; i<sizeof rates/sizeof *rates; ++i) {
+        int hz = rates[i];
+        assert(fcm_begin(&s,f,(FcmInput){.seconds=1.f/(float)hz}));
+        assert(s.input.seconds<=.1f && s.elapsed==1.f/(float)hz);
+        double clock = 0, lon = .25;
+        for (int n=0; n<21600*hz; ++n) {
+            clock = fcm_advance(&s,clock,86400);
+            lon = fmod(lon+.058*fcm_advance(&s,0,0),6.283185307179586);
+        }
+        assert(fabs(clock-21600)<.002);
+        assert(fabs(lon-fmod(.25+.058*21600,6.283185307179586))<.0001);
+        fcm_end(&s);
+    }
+    s.speed=4;
+    assert(fcm_begin(&s,f,(FcmInput){.seconds=.5f}));
+    assert(fcm_advance(&s,86399,86400)==1 && fcm_advance(&s,1,0)==3);
+    s.paused=true;
+    assert(fcm_advance(&s,1,0)==1);
+    fcm_end(&s);
+    assert(fcm_begin(&s,f,(FcmInput){.seconds=INFINITY}) && s.elapsed==0);
+    fcm_end(&s);
+}
+
 static uint16_t a[VIEW_PIXELS], b[VIEW_PIXELS];
 static uint8_t data[MAX_FRAME];
 static Weather weather;
+
+static const SkyObject *find_object(const char *id)
+{
+    int matches[SKY_RESULTS];
+    assert(sky_find(id,0,matches)>0);
+    return &sky_objects[matches[0]];
+}
+
+static void astronomy(void)
+{
+    int galaxies=0, angled=0, disks=0, stars=0, distances=0, messier=0;
+    bool seen[111]={false};
+    for (int i=0; i<sky_count; ++i) {
+        const SkyObject *o=&sky_objects[i];
+        assert(*o->id && *o->kind && o->source && o->ra>=0 && o->ra<360 && fabsf(o->dec)<=90);
+        assert(isnan(o->pa) || (o->pa>=0 && o->pa<180));
+        assert(isnan(o->image_pa) || (o->image_pa>=0 && o->image_pa<180));
+        assert(isnan(o->major) || o->major>0);
+        assert(isnan(o->minor) || (o->minor>0 && o->minor<=o->major));
+        assert(isnan(o->mag) ? !o->band : (o->band=='V' || o->band=='B'));
+        if (isfinite(o->pc)) { assert(o->pc>0); ++distances; }
+        if (o->messier) {
+            assert(o->messier<=110 && !seen[o->messier]);
+            seen[o->messier]=true;
+            ++messier;
+        }
+        if (o->source&HYG) { ++stars; assert(isnan(o->pc) || o->pc<100000); }
+        if (!strcmp(o->kind,"G")) { ++galaxies; angled+=isfinite(o->pa)!=0; }
+        assert(sky_matches(o,ALL_SKY) && (sky_matches(o,GALAXIES) || sky_matches(o,STARS) ||
+               sky_matches(o,CLUSTERS) || sky_matches(o,NEBULAE)));
+        if (!sky_matches(o,DISKS)) { assert(isnan(o->incl)); continue; }
+        ++disks;
+        assert(!strcmp(o->kind,"G") && o->subtype[0]=='S' && (o->source&(VDM|CS4G|CLOUDS)));
+        assert(o->incl>=0 && o->incl<=90);
+        SkyBasis local=sky_basis(o->ra,o->dec);
+        for (int side=0; side<2; ++side) {
+            SkyVector normal=sky_disk(o,side!=0);
+            assert(fabsf(sky_angle(normal,local.sight)-o->incl)<.05f);
+        }
+        SkyPoint u=sky_axis(local,o);
+        assert(fabsf(u.x+sinf(o->pa*.017453293f))<.00001f);
+        assert(fabsf(u.y+cosf(o->pa*.017453293f))<.00001f);
+    }
+    assert(sky_count==22846 && galaxies==11935 && angled==11921 && disks==2621);
+    assert(stars==9026 && distances==12107 && messier==109 && !seen[102]);
+    int r[SKY_RESULTS], second[SKY_RESULTS];
+    assert(!sky_find("bogus",0,r) && sky_find("",0,r)==sky_count);
+    int count=sky_find("M1",0,r);
+    assert(count>SKY_RESULTS && sky_objects[r[0]].messier==1);
+    assert(sky_find("M1",SKY_RESULTS,second)==count);
+    for (int i=0; i<SKY_RESULTS; ++i)
+        for (int j=0; j<SKY_RESULTS; ++j) assert(r[i]!=second[j]);
+    const SkyObject *m31=find_object("M31");
+    assert(m31==find_object("ngc 0224") && m31==find_object("andromeda") && m31->pc==770000);
+    assert(m31==find_object("Messier 031") && m31->image_pa==35);
+    assert(m31->pa==37.5f && m31->incl==77.5f && m31->rv<0);
+    const SkyObject *lmc=find_object("LMC");
+    assert(lmc==find_object("large magellanic cloud") && lmc->pc==49590);
+    assert(lmc->pa==122.5f && lmc->image_pa==170 && lmc->incl==34.7f);
+    assert(find_object("SMC")->pc==62440 && isnan(find_object("SMC")->incl));
+    assert(find_object("M104")->incl==84 && find_object("M104")->pa==90);
+    assert(isnan(find_object("NGC4343")->incl) && isfinite(find_object("NGC4343")->pa));
+    const SkyObject *m87=find_object("M87");
+    assert(isfinite(m87->pa) && isnan(m87->incl) && isnan(sky_angle(sky_disk(m87,false),sky_pole(0))));
+    assert(find_object("ngc7592a")->messier==0 && isnan(find_object("NGC7592A")->pa));
+    assert(find_object("M42")->source&HUBBLE);
+    assert(find_object("Sirius")->mag<0 && find_object("M2")->dec<0);
+    assert(find_object("M51")->incl==32.6f && find_object("M51")->pa==163);
+    SkyVector gal=sky_pole(MILKY_WAY), ecl=sky_pole(ECLIPTIC);
+    assert(fabsf(sky_angle(gal,ecl)-60.19f)<.02f);
+    assert(fabsf(sky_angle(ecl,sky_pole(SOLAR_EQUATOR))-7.25f)<.02f);
+    assert(fabsf(sky_angle(gal,sky_pole(SOLAR_EQUATOR))-67.2f)<.1f);
+    assert(fabsf(sky_angle(gal,sky_disk(m31,false))-48.8f)<.1f);
+    assert(fabsf(sky_angle(gal,sky_disk(m31,true))-60.1f)<.1f);
+    SkyObject flat=*m31;
+    for (int i=0; i<=90; i+=90) {
+        flat.incl=(float)i;
+        assert(sky_angle(sky_disk(&flat,false),sky_disk(&flat,true))<.05f);
+    }
+    SkyBasis view=sky_basis(359,0);
+    SkyPoint q;
+    assert(sky_project(view,sky_basis(1,0).sight,100,&q) && q.x<0 && fabsf(q.y)<.001f);
+    assert(sky_project(view,sky_basis(359,1).sight,100,&q) && q.y<0);
+    assert(!sky_project(view,sky_basis(179,0).sight,100,&q));
+    /* An off-center local north axis follows the projected meridian. */
+    SkyObject sample={.ra=80,.dec=45,.pa=0};
+    SkyPoint u=sky_axis(view,&sample), p;
+    assert(sky_project(view,sky_basis(80,45).sight,100,&p));
+    assert(sky_project(view,sky_basis(80,45.1f).sight,100,&q));
+    float len=hypotf(q.x-p.x,q.y-p.y);
+    assert(fabsf(u.x-(q.x-p.x)/len)<.002f && fabsf(u.y-(q.y-p.y)/len)<.002f);
+}
+
+static void sky_touch(FcmStage *s, SkyView *v, int x, int y, bool down)
+{
+    FcmInput in={.touch={(uint16_t)x,(uint16_t)y,down}};
+    assert(fcm_begin(s,view_frame(a),in));
+    sky_view(s,v,fcm_theme(0));
+    fcm_end(s);
+    assert(!s->overflow && s->canvas.right==VIEW_W && s->canvas.bottom==VIEW_H);
+}
+
+static void sky_tap(FcmStage *s, SkyView *v, int x, int y)
+{
+    sky_touch(s,v,x,y,true);
+    sky_touch(s,v,x,y,false);
+}
+
+static void sky_controls(void)
+{
+    FcmStage s={0};
+    SkyView v;
+    sky_reset(&v);
+    assert(sky_objects[v.selected].messier==31);
+    sky_tap(&s,&v,1040,86);
+    assert(v.compare);
+    sky_tap(&s,&v,870,500);
+    assert(v.flip);
+    sky_tap(&s,&v,724,500);
+    assert(v.yaw==sky_objects[0].ra && v.pitch==sky_objects[0].dec);
+    sky_touch(&s,&v,745,225,true);
+    sky_touch(&s,&v,932,134,false);
+    assert(v.yaw!=sky_objects[0].ra);
+    sky_tap(&s,&v,1040,86);
+    assert(!v.compare);
+    for (int j=0; j<SKY_PLANES; ++j) {
+        sky_tap(&s,&v,455+j*188,88);
+        assert(v.hidden[j]);
+    }
+    sky_tap(&s,&v,1102,444);
+    sky_tap(&s,&v,599,503);
+    assert(v.filter==DISKS && sky_objects[v.selected].messier==33);
+    sky_tap(&s,&v,965,30);
+    assert(v.search);
+    sky_tap(&s,&v,450,105);
+    assert(v.offset==SKY_RESULTS);
+    sky_tap(&s,&v,343,105);
+    assert(!v.offset);
+    sky_tap(&s,&v,1023,410);
+    sky_tap(&s,&v,746,180);
+    sky_tap(&s,&v,630,180);
+    assert(!strcmp(v.query,"M42"));
+    sky_tap(&s,&v,210,168);
+    assert(!v.search && v.filter==ALL_SKY && sky_objects[v.selected].messier==42);
+    sky_tap(&s,&v,329,446);
+    assert(v.guide);
+    sky_tap(&s,&v,1091,29);
+    assert(!v.guide);
+    sky_tap(&s,&v,1091,29);
+    assert(!v.zoom && !v.filter && !v.hidden[0] && !v.selected);
+    sky_touch(&s,&v,740,279,true); /* Pleiades */
+    fcm_cancel(&s);
+    sky_touch(&s,&v,740,279,false);
+    assert(!v.selected);
+    sky_tap(&s,&v,740,279);
+    assert(sky_objects[v.selected].messier==45);
+    for (int j=0; j<9; ++j) sky_tap(&s,&v,916,504);
+    assert(v.zoom==7);
+    sky_touch(&s,&v,680,311,true);
+    sky_touch(&s,&v,1160,22,false);
+    assert(v.panned && v.ra!=sky_objects[v.selected].ra);
+    sky_tap(&s,&v,701,501);
+    assert(!v.panned && v.ra==sky_objects[v.selected].ra);
+    puts("PASS: sky catalog, J2000 planes, projected axes, both disk tilts, search and gestures");
+}
 
 static void put32(uint8_t *p, unsigned n)
 {
@@ -296,10 +537,10 @@ static void scene(void)
     void *state = calloc(1,fcm_app.state_size);
     assert(state);
     FcmStage s = {0};
-    const char *const regions[] = {"Earth","Waterfall","Oscilloscope","Weather map"};
+    const char *const regions[] = {"Star chart","Earth","Waterfall","Oscilloscope","Weather map"};
     for (unsigned t=0; t<FCM_THEME_COUNT; ++t) {
         s.theme = t;
-        for (int page=0; page<4; ++page) {
+        for (int page=-1; page<4; ++page) {
             for (int frame=0; frame<6; ++frame) {
                 int x = frame<2 ? 472+page*126 : frame==3 ? 1199 : 679;
                 int y = frame<2 ? 26 : frame==3 ? 539 : 130;
@@ -312,8 +553,9 @@ static void scene(void)
                 assert(!s.overflow && s.canvas.calls>2000 && s.theme==t);
                 bool found = false;
                 for (int i=0; i<s.count; ++i)
-                    if (!strcmp(s.regions[i].id,regions[page])) found = true;
+                    if (!strcmp(s.regions[i].id,regions[page+1])) found = true;
                 assert(found);
+                assert((weather.request!=0)==(page==3));
                 size_t n = encode_tiles(data,a,b);
                 assert(apply_tiles(b,data,n,false) && !memcmp(a,b,sizeof a));
             }
@@ -327,8 +569,12 @@ int main(void)
     geometry();
     clipping_stress();
     events();
+    retained_frames();
+    simulation_time();
     products();
     tiles();
+    astronomy();
+    sky_controls();
     scene();
     puts("PASS: canvas, clipping, input, inspection, tile deltas, weather grids and Observatory");
     return 0;

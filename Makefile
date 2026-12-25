@@ -2,7 +2,7 @@ CC ?= cc
 CFLAGS ?= -O2
 BUILD ?= build
 APP ?= $(BUILD)/my-console
-SDK_VERSION := 0.3.0
+SDK_VERSION := 0.3.1
 .DELETE_ON_ERROR:
 
 # Fetch exact revisions into a project-local checkout. No system installation.
@@ -44,6 +44,8 @@ GRID := $(BUILD)/grid.o $(BUILD)/type.o $(NOTICES) \
          $(addprefix $(BUILD)/fonts/,$(FONTS))
 
 ifeq ($(shell uname -s),Darwin)
+    MACOSX_DEPLOYMENT_TARGET ?= 13.0
+    export MACOSX_DEPLOYMENT_TARGET
     PLATFORM_LIBS := -framework OpenGL -framework Cocoa -framework IOKit \
                      -framework CoreAudio -framework CoreVideo -framework QuartzCore
     FONT_LIBS := -framework CoreText -framework CoreGraphics -framework CoreFoundation
@@ -114,7 +116,7 @@ $(BUILD):
 	mkdir -p $@
 
 OBJECTS := $(VTERM_OBJS) $(RAY_OBJS) $(addprefix $(BUILD)/,clay.o layout.o row.o row-portable.o \
- surface.o display.o display-demo.o test-display.o canvas.o stage.o test-canvas.o observatory.o \
+ surface.o display.o display-demo.o test-display.o canvas.o stage.o test-canvas.o observatory.o sky.o catalog.o \
  preview.o test.o benchmark.o terminal.o test-terminal.o test-grid.o \
  session.o btop-host.o input.o grid.o type.o dashboard.o console.o window.o smoke.o render-test.o \
   test-consumer.o test-allocation.o test-session.o test-input.o test-files.o \
@@ -213,7 +215,9 @@ $(BUILD)/test-canvas.o: tests/canvas.c | $(BUILD)
 	$(C11) -Iexamples/observatory -c $<
 $(BUILD)/observatory.o: examples/observatory/app.c | $(BUILD)
 	$(C11) -c $<
-$(BUILD)/test-canvas: $(BUILD)/test-canvas.o $(BUILD)/observatory.o $(BUILD)/stage.o $(BUILD)/canvas.o
+$(BUILD)/sky.o $(BUILD)/catalog.o: $(BUILD)/%.o: examples/observatory/%.c | $(BUILD)
+	$(C11) -c $<
+$(BUILD)/test-canvas: $(BUILD)/test-canvas.o $(BUILD)/observatory.o $(BUILD)/sky.o $(BUILD)/catalog.o $(BUILD)/stage.o $(BUILD)/canvas.o
 	$(call link,-lm)
 test-canvas: $(BUILD)/test-canvas
 	$<
@@ -402,7 +406,8 @@ check: test test-display test-canvas test-studio test-terminal test-vterm $(HOST
 ifeq ($(shell uname -s),Darwin)
 	$(BUILD)/test-session
 	$(BUILD)/test-workers
-check: $(BUILD)/test-workers
+	$(BUILD)/test-input --copy-rows
+check: $(BUILD)/test-workers $(BUILD)/test-input
 endif
 desktop-tests: $(WINDOW_TESTS) $(TEXT_TEST) $(BUILD)/render-test $(BUILD)/preview $(BUILD)/terminal $(BUILD)/test-grid $(BUILD)/test-failures btop-host
 smoke-input: $(BUILD)/test-input $(BUILD)/test-files $(TEXT_TEST)
@@ -436,6 +441,7 @@ strict: $(VT_DIR)/vterm.h $(RAYLIB)/raylib.h $(CLAY)/clay.h
 	    -isystem $(CLAY) -isystem $(RAYLIB) -isystem $(RAYLIB)/external/glfw/include \
 	    $(VT_INCLUDES) src/layout.c src/row.c src/terminal.c src/surface.c src/display.c \
 	    -Iexamples/observatory src/canvas.c src/stage.c examples/observatory/app.c \
+	    examples/observatory/sky.c examples/observatory/catalog.c \
 	    tools/studio/worker.c tools/studio/starter.c tests/canvas.c \
 	    examples/*.c -Iexamples/display examples/display/demo.c examples/display/android/btop.c \
 	    tests/display.c tests/smoke.c
