@@ -10,11 +10,22 @@
 #include <rlgl.h>
 
 enum Fault { OK, FONT_DATA, DESCRIPTOR, FONT, CONTEXT, ATLAS, LABELS, STRING,
-             ATTRS, LINE, LAND, LOGO, SHADER, FBO, COLOR, INCOMPLETE };
+             ATTRS, LINE, LAND, LOGO, SHADER, FBO, COLOR, INCOMPLETE,
+             QUADS, VAO, VBO, STORAGE };
 static enum Fault fault;
 static unsigned int framebuffer, texture, map_id, logo_id;
 static int loads;
 static bool fail_surface;
+static unsigned panel_array, panel_buffer;
+static int panel_uploads, panel_draws;
+
+static unsigned checked_buffer(const void *data, int size, bool dynamic)
+{
+    if (fault==VBO) return 0;
+    if (fault==STORAGE) return panel_buffer=rlLoadVertexBuffer(NULL,0,dynamic);
+    ++panel_uploads;
+    return rlLoadVertexBuffer(data,size,dynamic);
+}
 
 static unsigned int checked_texture(const void *data, int w, int h, int format, int levels)
 {
@@ -46,7 +57,15 @@ static Texture2D load_asset(const char *path)
 #define rlLoadFramebuffer() (fault==FBO ? 0 : (framebuffer=rlLoadFramebuffer()))
 #define rlFramebufferComplete(id) (fault!=INCOMPLETE && rlFramebufferComplete(id))
 #include "examples/type.c"
+#define malloc(n) (fault==QUADS ? NULL : malloc(n))
+#define rlLoadVertexArray() (fault==VAO ? 0 : (panel_array=rlLoadVertexArray()))
+#define rlLoadVertexBuffer checked_buffer
+#define rlDrawVertexArray(i,n) (++panel_draws,rlDrawVertexArray(i,n))
 #include "examples/grid.c"
+#undef rlDrawVertexArray
+#undef rlLoadVertexBuffer
+#undef rlLoadVertexArray
+#undef malloc
 #define malloc(n) (fail_surface ? NULL : malloc(n))
 #include "src/surface.c"
 #undef malloc
@@ -308,6 +327,89 @@ static void surface_state(void)
     puts("PASS: opaque and transparent updates, partial clears, no-op state and destination clipping");
 }
 
+static Image panel_image(RenderTexture2D dst, const FcmLayout *l, PanelMesh *mesh, int scale)
+{
+    BeginTextureMode(dst);
+    ClearBackground(ground);
+    rlScalef(scale,scale,1);
+    DrawRectangle(0,0,64,64,amber); /* Pending draw must stay behind the panels. */
+    if (mesh) {
+        draw_plates(mesh,l);
+        GLint array, shader, texture_id;
+        glGetIntegerv(GL_VERTEX_ARRAY_BINDING,&array);
+        glGetIntegerv(GL_CURRENT_PROGRAM,&shader);
+        glGetIntegerv(GL_TEXTURE_BINDING_2D,&texture_id);
+        assert(!array && !shader && !texture_id && glGetError()==GL_NO_ERROR);
+    } else plates(NULL,l);
+    DrawRectangle(27,16,4,5,cyan);
+    EndTextureMode();
+    Image image=LoadImageFromTexture(dst.texture);
+    assert(IsImageValid(image) && image.format==PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
+    return image;
+}
+
+static void panel_cache(Type *t)
+{
+    Texture2D saved=GetShapesTexture();
+    Rectangle source=GetShapesTextureRectangle();
+    Grid *g=grid_create(t);
+    FcmUi *ui=fcm_create();
+    RenderTexture2D dst=fcm_target(2720,1700);
+    assert(g && ui && dst.id && GetShapesTexture().id==rlGetTextureIdDefault());
+    const FcmLayout *l=fcm_layout(ui,1360,850);
+    assert(l);
+    Image ref=panel_image(dst,l,NULL,2);
+    size_t bytes=(size_t)ref.width*ref.height*4;
+    for (fault=QUADS;fault<=STORAGE;++fault) {
+        Image fallback=panel_image(dst,l,&g->mesh,2);
+        assert(!memcmp(ref.data,fallback.data,bytes));
+        assert(!g->mesh.vao && !g->mesh.vbo && !panel_uploads && !panel_draws);
+        if (fault>=VBO) assert(panel_array && !glIsVertexArray(panel_array));
+        if (fault==STORAGE) assert(panel_buffer && !glIsBuffer(panel_buffer));
+        UnloadImage(fallback);
+    }
+    fault=OK;
+    for (int pass=0;pass<3;++pass) {
+        if (pass==2) {
+            UnloadImage(ref);
+            ref=panel_image(dst,l,NULL,1);
+        }
+        Image actual=panel_image(dst,l,&g->mesh,pass==2 ? 1 : 2);
+        assert(!memcmp(ref.data,actual.data,bytes));
+        assert(panel_uploads==1 && panel_draws==pass+1);
+        UnloadImage(actual);
+    }
+    UnloadImage(ref);
+    /* The same layout pointer is reused. Exercise the real application
+     * entry point, including a layout larger than the first vertex buffer. */
+    const FcmLayout *next=fcm_layout(ui,1856,1130);
+    assert(next);
+    grid_update(g,(GridInfo){.cols=145,.rows=33,.lab=true});
+    for (int pass=0;pass<2;++pass) {
+        BeginTextureMode(dst);
+        ClearBackground(ground);
+        grid_panels(g,next,false);
+        EndTextureMode();
+        assert(panel_uploads==2 && panel_draws==4+pass);
+    }
+    next=fcm_layout(ui,8192,4096);
+    assert(next);
+    ref=panel_image(dst,next,NULL,1);
+    Image large=panel_image(dst,next,&g->mesh,1);
+    assert(g->mesh.vertices>1024*6 && !memcmp(ref.data,large.data,bytes));
+    UnloadImage(large);
+    UnloadImage(ref);
+    unsigned vao=g->mesh.vao, vbo=g->mesh.vbo;
+    assert(glIsVertexArray(vao) && glIsBuffer(vbo));
+    grid_destroy(g);
+    assert(!glIsVertexArray(vao) && !glIsBuffer(vbo));
+    Rectangle restored=GetShapesTextureRectangle();
+    assert(GetShapesTexture().id==saved.id && !memcmp(&restored,&source,sizeof(source)));
+    UnloadRenderTexture(dst);
+    fcm_destroy(ui);
+    puts("PASS: panel pixels, one draw per frame, one upload per layout, fallback, retry and cleanup");
+}
+
 /* Compare cached coverage against drawing the glyph masks straight onto the
  * destination. Allow one unit of RGB rounding for the 8-bit intermediate. */
 static void layers(Type *t)
@@ -418,6 +520,7 @@ int main(void)
     styles(t);
     surface_state();
     layers(t);
+    panel_cache(t);
     type_destroy(t);
     CloseWindow();
     puts("PASS: font, mask, rasterizer, asset, shader and framebuffer failures; successful resize retry");

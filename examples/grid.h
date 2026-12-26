@@ -24,6 +24,8 @@ static const Color ground = {5, 8, 13, 255}, ink = {205, 244, 252, 255};
 static const Color cyan = {81, 230, 255, 255}, muted = {127, 173, 190, 255};
 static const Color wire = {29, 72, 91, 255}, amber = {255, 171, 79, 255};
 
+/* One Grid per window. It owns raylib's shape texture setting until
+ * grid_destroy restores it. Destroy the Grid before closing the window. */
 Grid *grid_create(Type *type);
 void grid_destroy(Grid *g);
 /* Prepare cached layers before BeginDrawing, then draw around the surface. */

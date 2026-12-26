@@ -1,13 +1,17 @@
 /* Original instrument panel, with cached optical layers and live measurements. */
 #include "grid.h"
 #include "../src/target.h"
+#include <raymath.h>
 #include <rlgl.h>
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 #ifdef __APPLE__
+#define GL_SILENCE_DEPRECATION
+#include <OpenGL/gl3.h>
 #include <libproc.h>
 #include <mach/mach.h>
 #include <mach/processor_info.h>
@@ -21,9 +25,17 @@
 enum { FRAMES = 120, MAX_BARS = 128, ORBIT = 512, MAX_LINKS = 64 };
 typedef struct { unsigned index; uint64_t rx, tx; } Link;
 typedef struct { Link links[MAX_LINKS]; int count; double time; } Counters;
+typedef struct {
+    FcmRect panels[FCM_PANEL_COUNT];
+    unsigned vao, vbo;
+    int vertices;
+} PanelMesh;
 struct Grid {
     Type *type;
     GridInfo status;
+    PanelMesh mesh;
+    Texture2D saved_shapes;
+    Rectangle saved_source;
     RenderTexture2D panorama, globe;
     Shader earth, sky;
     Vector4 towers[GRID_TOWERS];
@@ -90,11 +102,27 @@ void grid_arrow(int x, int y, int dx, int dy, int size, Color color)
         line(x+size*dx,y+size*dy,x+i*dy*size*.85f,y+i*dx*size*.85f,1.6f,color);
 }
 
-/* Horizontal slices let the bevels, cut-outs and highlights share the
- * white texture. The panel geometry needs no full-window render target. */
-static void band(float y, float left, float right, float bottom, float lower_left,
-                 float lower_right, Color top, Color base)
+/* Keep the same diagonal and painter's order as rlgl's quads. A layout
+ * change counts the quads first, then fills an exactly sized upload. */
+typedef struct { float x, y; Color color; } Corner;
+typedef struct { Corner v[6]; } Quad;
+typedef struct { Quad *quads; int count; } Plates;
+
+static void quad(Plates *p, Corner a, Corner b, Corner c, Corner d)
 {
+    if (p->quads) p->quads[p->count]=(Quad){{a,b,c,a,c,d}};
+    ++p->count;
+}
+
+/* Controls and the allocation fallback draw straight into raylib's batch. */
+static void plate_band(Plates *p, float y, float left, float right, float bottom,
+                       float lower_left, float lower_right, Color top, Color base)
+{
+    if (p) {
+        quad(p,(Corner){left,y,top},(Corner){lower_left,bottom,base},
+             (Corner){lower_right,bottom,base},(Corner){right,y,top});
+        return;
+    }
     rlSetTexture(rlGetTextureIdDefault());
     rlBegin(RL_QUADS);
     rlTexCoord2f(.5f, .5f);
@@ -109,6 +137,12 @@ static void band(float y, float left, float right, float bottom, float lower_lef
     rlSetTexture(0);
 }
 
+static void band(float y, float left, float right, float bottom, float lower_left,
+                 float lower_right, Color top, Color base)
+{
+    plate_band(NULL,y,left,right,bottom,lower_left,lower_right,top,base);
+}
+
 static void bevel(int x, int y, int w, int h, int cut, Color top, Color base)
 {
     int right=x+w, bottom=y+h;
@@ -119,36 +153,36 @@ static void bevel(int x, int y, int w, int h, int cut, Color top, Color base)
 
 /* Only the one-pixel rim is visible under an inset face. Leave the middle
  * empty, matching the end colors and gradient of a filled bevel. */
-static void contour(FcmRect r, int inset, int cut, Color top, Color base, bool badge)
+static void contour(Plates *p, FcmRect r, int inset, int cut, Color top, Color base, bool badge)
 {
     int x=r.x+inset, y=r.y+inset;
     int right=r.x+r.width-inset, bottom=r.y+r.height-inset;
     int start=badge ? r.x+43 : x+cut;
-    band(y,start,right-cut,y+1,start,right-cut,top,top);
-    band(y,x+cut,x+cut+1,y+cut,x,x+1,top,top);
-    band(y,right-cut-1,right-cut,y+cut,right-1,right,top,top);
-    band(y+cut,x,x+1,bottom-cut,x,x+1,top,base);
-    band(y+cut,right-1,right,bottom-cut,right-1,right,top,base);
-    band(bottom-cut,x,x+1,bottom,x+cut,x+cut+1,base,base);
-    band(bottom-cut,right-1,right,bottom,right-cut-1,right-cut,base,base);
-    band(bottom-1,x+cut,right-cut,bottom,x+cut,right-cut,base,base);
+    plate_band(p,y,start,right-cut,y+1,start,right-cut,top,top);
+    plate_band(p,y,x+cut,x+cut+1,y+cut,x,x+1,top,top);
+    plate_band(p,y,right-cut-1,right-cut,y+cut,right-1,right,top,top);
+    plate_band(p,y+cut,x,x+1,bottom-cut,x,x+1,top,base);
+    plate_band(p,y+cut,right-1,right,bottom-cut,right-1,right,top,base);
+    plate_band(p,bottom-cut,x,x+1,bottom,x+cut,x+cut+1,base,base);
+    plate_band(p,bottom-cut,right-1,right,bottom,right-cut-1,right-cut,base,base);
+    plate_band(p,bottom-1,x+cut,right-cut,bottom,x+cut,right-cut,base,base);
 }
 
-static void stripes(int x, int y, int count, int h, Color color)
+static void stripes(Plates *p, int x, int y, int count, int h, Color color)
 {
     for (int i=0;i<count;i++,x+=6)
-        band(y,x+4,x+7,y+h,x,x+3,color,color);
+        plate_band(p,y,x+4,x+7,y+h,x,x+3,color,color);
 }
 
 /* A broad reflected light and the narrow rim beside it. Both fall away
  * with the same slope, so resizing never changes the apparent light angle. */
-static void reflection(int x, int y, int width, int height, int opacity)
+static void reflection(Plates *p, int x, int y, int width, int height, int opacity)
 {
     Color light={174,240,255,255};
     int shift=height*2/3;
-    band(y,x,x+width,y+height,x-shift,x+width-shift,alpha(light,opacity),alpha(light,0));
-    band(y,x+width+4,x+width+7,y+height,x+width+4-shift,x+width+7-shift,
-         alpha(light,opacity+10),alpha(light,0));
+    plate_band(p,y,x,x+width,y+height,x-shift,x+width-shift,alpha(light,opacity),alpha(light,0));
+    plate_band(p,y,x+width+4,x+width+7,y+height,x+width+4-shift,x+width+7-shift,
+               alpha(light,opacity+10),alpha(light,0));
 }
 
 void grid_key(FcmRect r, bool active, bool hover, Color accent)
@@ -157,13 +191,13 @@ void grid_key(FcmRect r, bool active, bool hover, Color accent)
     if (w<10 || h<10) return;
     int cut=w>110 && h>=30 ? 7 : 4;
     bool lit=hover || active;
-    contour(r,0,cut,lit ? accent : (Color){56,115,132,255},lit ? accent : wire,false);
+    contour(NULL,r,0,cut,lit ? accent : (Color){56,115,132,255},lit ? accent : wire,false);
     bevel(x+1,y+1,w-2,h-2,cut-1,lit ? (Color){20,73,85,255} : (Color){15,42,55,255},
           (Color){5,16,25,255});
     int mid=y+h*2/5;
     band(y+1,x+cut,x+w-cut,y+cut,x+1,x+w-1,alpha(ink,37),alpha(ink,12));
     band(y+cut,x+1,x+w-1,mid,x+1,x+w-1,alpha(ink,12),alpha(ink,5));
-    if (cut==7) reflection(x+w*2/3,y+1,w/5,h/2,17);
+    if (cut==7) reflection(NULL,x+w*2/3,y+1,w/5,h/2,17);
     if (lit) {
         bevel(x+1,y+1,w-2,h-2,cut-1,alpha(accent,active ? 72 : 26),alpha(accent,8));
         rail(x+cut,y+h-2,w-2*cut,accent);
@@ -194,20 +228,20 @@ void grid_action(FcmRect r, bool hover, Color accent)
     }
     int x=r.x, y=r.y, w=r.width, right=x+w, bottom=y+r.height;
     Color edge=hover ? accent : (Color){60,125,146,255};
-    contour(r,0,12,wire,wire,false);
-    contour(r,1,11,ground,ground,false);
+    contour(NULL,r,0,12,wire,wire,false);
+    contour(NULL,r,1,11,ground,ground,false);
     band(bottom-22,right-97,right-1,bottom-12,right-97,right-1,ground,ground);
     band(bottom-12,right-97,right-1,bottom-1,right-97,right-12,ground,ground);
     action_face(x+2,y+2,right-2,bottom-2,10,edge,edge,true);
     action_face(x+3,y+3,right-3,bottom-3,9,hover ? (Color){29,92,109,255} : (Color){18,54,70,255},
                 hover ? (Color){13,49,62,255} : (Color){6,20,30,255},false);
     band(y+3,x+12,right-12,y+12,x+3,right-3,alpha(ink,28),alpha(ink,0));
-    reflection(right-w/3,y+3,w/6,r.height-17,20);
+    reflection(NULL,right-w/3,y+3,w/6,r.height-17,20);
     band(y+3,x+4+w/4,x+4+w/2,y+6,x+7+w/4,x+1+w/2,accent,alpha(accent,85));
     band(y+4,x+57,x+58,bottom-4,x+49,x+50,wire,edge);
     band(y+4,right-68,right-67,bottom-13,right-78,right-77,edge,wire);
     band(bottom-5,right-160,right-92,bottom-2,right-157,right-95,alpha(accent,90),accent);
-    stripes(right-77,bottom-9,6,6,alpha(accent,160));
+    stripes(NULL,right-77,bottom-9,6,6,alpha(accent,160));
     if (hover) rail(x+15,bottom-4,w-116,accent);
 }
 
@@ -275,12 +309,27 @@ Grid *grid_create(Type *type)
     if (sysctlbyname("machdep.cpu.brand_string",g->chip,&length,NULL,0))
         g->chip[0]=0;
 #endif
+    /* Our labels have their own atlas. Batch raylib shapes with band()
+     * using the same white pixel instead of the default font texture. */
+    g->saved_shapes=GetShapesTexture();
+    g->saved_source=GetShapesTextureRectangle();
+    SetShapesTexture((Texture2D){rlGetTextureIdDefault(),1,1,1,PIXELFORMAT_UNCOMPRESSED_R8G8B8A8},
+                     (Rectangle){0,0,1,1});
     return g;
+}
+
+static void free_mesh(PanelMesh *mesh)
+{
+    if (mesh->vao) rlUnloadVertexArray(mesh->vao);
+    if (mesh->vbo) rlUnloadVertexBuffer(mesh->vbo);
+    *mesh=(PanelMesh){0};
 }
 
 void grid_destroy(Grid *g)
 {
     if (!g) return;
+    free_mesh(&g->mesh);
+    if (g->saved_shapes.id) SetShapesTexture(g->saved_shapes,g->saved_source);
     if (g->panorama.id) UnloadRenderTexture(g->panorama);
     if (g->globe.id) UnloadRenderTexture(g->globe);
     if (IsTextureValid(g->land)) UnloadTexture(g->land);
@@ -619,58 +668,70 @@ void grid_update(Grid *g, GridInfo status)
     g->status=status;
 }
 
+static void plate_fill(Plates *p, int x, int y, int w, int h, Color color)
+{
+    plate_band(p,y,x,x+w,y+h,x,x+w,color,color);
+}
+
+static void plate_fade(Plates *p, int x, int y, int w, int h, Color left, Color right)
+{
+    if (p) quad(p,(Corner){x,y,left},(Corner){x,y+h,left},
+                (Corner){x+w,y+h,right},(Corner){x+w,y,right});
+    else DrawRectangleGradientH(x,y,w,h,left,right);
+}
+
 /* The side rails only use the margin outside the cell and key rectangles. */
-static void side_tab(int x, int y, int direction, int length)
+static void side_tab(Plates *p, int x, int y, int direction, int length)
 {
     int end=y+length, left=direction>0 ? x : x-7;
     int outer=direction>0 ? x : x-1, inner=direction>0 ? x+6 : x-7;
-    DrawRectangle(left,y-5,7,length+10,ground);
-    band(y-5,outer,outer+1,y+1,inner,inner+1,wire,muted);
-    band(y+1,inner,inner+1,end-1,inner,inner+1,muted,wire);
-    band(end-1,inner,inner+1,end+5,outer,outer+1,wire,muted);
+    plate_fill(p,left,y-5,7,length+10,ground);
+    plate_band(p,y-5,outer,outer+1,y+1,inner,inner+1,wire,muted);
+    plate_band(p,y+1,inner,inner+1,end-1,inner,inner+1,muted,wire);
+    plate_band(p,end-1,inner,inner+1,end+5,outer,outer+1,wire,muted);
     int lamp=direction>0 ? x+1 : x-5;
-    band(y,lamp+1,lamp+3,y+4,lamp,lamp+4,muted,cyan);
-    band(y+4,lamp,lamp+4,end-4,lamp,lamp+4,ink,cyan);
-    band(end-4,lamp,lamp+4,end,lamp+1,lamp+3,cyan,muted);
+    plate_band(p,y,lamp+1,lamp+3,y+4,lamp,lamp+4,muted,cyan);
+    plate_band(p,y+4,lamp,lamp+4,end-4,lamp,lamp+4,ink,cyan);
+    plate_band(p,end-4,lamp,lamp+4,end,lamp+1,lamp+3,cyan,muted);
     Color glow=alpha(cyan,75), clear=alpha(cyan,0);
-    DrawRectangleGradientH(left,y+2,7,length-4,direction>0 ? glow : clear,direction>0 ? clear : glow);
+    plate_fade(p,left,y+2,7,length-4,direction>0 ? glow : clear,direction>0 ? clear : glow);
 }
 
 /* Two polished diagonals catch the light on opposite corners. */
-static void rim(int x, int y, int w, int h, int cut, bool badge)
+static void rim(Plates *p, int x, int y, int w, int h, int cut, bool badge)
 {
     int right=x+w, bottom=y+h;
     Color light={144,242,255,255}, steel={77,128,152,255};
     if (!badge) {
-        DrawRectangleGradientH(x+cut,y,54,2,light,alpha(light,0));
-        band(y,x+cut,x+cut+3,y+cut,x,x+3,light,cyan);
-        band(y+3,x+cut+2,x+cut+6,y+cut,x+5,x+9,steel,alpha(steel,0));
+        plate_fade(p,x+cut,y,54,2,light,alpha(light,0));
+        plate_band(p,y,x+cut,x+cut+3,y+cut,x,x+3,light,cyan);
+        plate_band(p,y+3,x+cut+2,x+cut+6,y+cut,x+5,x+9,steel,alpha(steel,0));
     }
-    band(y+cut,x,x+2,y+cut+43,x,x+2,light,alpha(light,0));
-    DrawRectangleGradientH(right-cut-54,bottom-2,54,2,alpha(light,0),light);
-    band(bottom-cut-43,right-2,right,bottom-cut,right-2,right,alpha(light,0),light);
-    band(bottom-cut,right-3,right,bottom,right-cut-3,right-cut,cyan,light);
-    band(bottom-cut,right-9,right-5,bottom-3,right-cut-6,right-cut-2,alpha(steel,0),steel);
+    plate_band(p,y+cut,x,x+2,y+cut+43,x,x+2,light,alpha(light,0));
+    plate_fade(p,right-cut-54,bottom-2,54,2,alpha(light,0),light);
+    plate_band(p,bottom-cut-43,right-2,right,bottom-cut,right-2,right,alpha(light,0),light);
+    plate_band(p,bottom-cut,right-3,right,bottom,right-cut-3,right-cut,cyan,light);
+    plate_band(p,bottom-cut,right-9,right-5,bottom-3,right-cut-6,right-cut-2,alpha(steel,0),steel);
 }
 
 /* Faint registration marks in the glass behind the instruments. */
-static void lattice(FcmRect r)
+static void lattice(Plates *p, FcmRect r)
 {
     int x=r.x+8, y=r.y+36, w=r.width-16, h=r.height-46;
     Color rule=alpha(cyan,9), dot=alpha(cyan,43);
-    for (int u=x+35;u<x+w;u+=72) DrawRectangle(u,y,1,h,rule);
+    for (int u=x+35;u<x+w;u+=72) plate_fill(p,u,y,1,h,rule);
     for (int v=y+35;v<y+h;v+=72) {
-        DrawRectangle(x,v,w,1,rule);
+        plate_fill(p,x,v,w,1,rule);
         for (int u=x+35;u<x+w;u+=72) {
-            DrawRectangle(u-1,v,3,1,dot);
-            DrawRectangle(u,v-1,1,3,dot);
+            plate_fill(p,u-1,v,3,1,dot);
+            plate_fill(p,u,v-1,1,3,dot);
         }
     }
 }
 
 /* The side panels face inward. Stagger the two lights so each frame has
  * a distinct profile, keeping the long center panel balanced. */
-static void rails(FcmRect r, FcmPanel id)
+static void rails(Plates *p, FcmRect r, FcmPanel id)
 {
     int x=r.x, y=r.y, w=r.width, h=r.height, bottom=y+h;
     int facing=id==FCM_TERMINAL ? 0 : id==FCM_SYSTEM || id==FCM_FILES ? 1 : -1;
@@ -678,32 +739,32 @@ static void rails(FcmRect r, FcmPanel id)
     if (span>168) span=168;
     int shift=facing*w/8;
     int a=x+(w-span)/2+shift, b=a+span;
-    band(y,a-8,b+8,y+6,a-2,b+2,ground,ground);
-    band(y+1,a-4,b+4,y+5,a,b,(Color){135,249,255,255},cyan);
-    band(y+5,a,b,y+11,a,b,alpha(cyan,80),alpha(cyan,0));
+    plate_band(p,y,a-8,b+8,y+6,a-2,b+2,ground,ground);
+    plate_band(p,y+1,a-4,b+4,y+5,a,b,(Color){135,249,255,255},cyan);
+    plate_band(p,y+5,a,b,y+11,a,b,alpha(cyan,80),alpha(cyan,0));
     if (!facing) {
-        band(y,a-38,a-9,y+3,a-35,a-6,muted,cyan);
-        band(y,b+9,b+38,y+3,b+6,b+35,muted,cyan);
+        plate_band(p,y,a-38,a-9,y+3,a-35,a-6,muted,cyan);
+        plate_band(p,y,b+9,b+38,y+3,b+6,b+35,muted,cyan);
     }
     if (w>=200) {
-        int p=facing>0 ? a-46 : b+11;
-        if (!facing) p+=32;
-        band(y,p-4,p+36,y+4,p,p+32,ground,ground);
-        for (int i=0;i<8;i++) DrawRectangle(p+i*4+1,y+1,2,2,alpha(amber,170));
+        int strip=facing>0 ? a-46 : b+11;
+        if (!facing) strip+=32;
+        plate_band(p,y,strip-4,strip+36,y+4,strip,strip+32,ground,ground);
+        for (int i=0;i<8;i++) plate_fill(p,strip+i*4+1,y+1,2,2,alpha(amber,170));
     }
     a-=2*shift;
     b=a+span;
-    band(bottom-6,a-2,b+2,bottom,a-8,b+8,ground,ground);
-    band(bottom-5,a,b,bottom-1,a-4,b+4,alpha(cyan,152),cyan);
-    band(bottom-9,a,b,bottom-5,a,b,alpha(cyan,0),alpha(cyan,46));
-    if (w>=200 && facing) stripes(facing>0 ? b+12 : a-36,bottom-6,4,5,muted);
+    plate_band(p,bottom-6,a-2,b+2,bottom,a-8,b+8,ground,ground);
+    plate_band(p,bottom-5,a,b,bottom-1,a-4,b+4,alpha(cyan,152),cyan);
+    plate_band(p,bottom-9,a,b,bottom-5,a,b,alpha(cyan,0),alpha(cyan,46));
+    if (w>=200 && facing) stripes(p,facing>0 ? b+12 : a-36,bottom-6,4,5,muted);
     int length=facing ? 38 : 58;
     int middle=y+(h-length)/2, offset=facing*h/5;
-    side_tab(x,middle-offset,1,length);
-    side_tab(x+w,middle+offset,-1,length);
+    side_tab(p,x,middle-offset,1,length);
+    side_tab(p,x+w,middle+offset,-1,length);
 }
 
-static void plate(FcmRect r, FcmPanel id)
+static void plate(Plates *p, FcmRect r, FcmPanel id)
 {
     int x=r.x, y=r.y, w=r.width, h=r.height, right=x+w, bottom=y+h;
     bool main=id==FCM_TERMINAL, brand=id==FCM_SYSTEM;
@@ -713,38 +774,111 @@ static void plate(FcmRect r, FcmPanel id)
     Color edge=main ? (Color){57,139,159,255} : (Color){44,96,110,255};
     if (main) {
         /* Both clients clear to ground. Leave the aperture untouched. */
-        band(bottom-24,x,right,bottom-cut,x,right,glass,(Color){8,24,34,255});
-        band(bottom-cut,x,right,bottom,x+cut,right-cut,(Color){8,24,34,255},ground);
+        plate_band(p,bottom-24,x,right,bottom-cut,x,right,glass,(Color){8,24,34,255});
+        plate_band(p,bottom-cut,x,right,bottom,x+cut,right-cut,(Color){8,24,34,255},ground);
     } else {
-        if (brand) DrawRectangleGradientV(x+8,y,35,h,(Color){10,29,40,255},(Color){5,14,22,255});
+        if (brand) plate_band(p,y,x+8,x+43,bottom,x+8,x+43,(Color){10,29,40,255},(Color){5,14,22,255});
         Color under={4,14,23,255};
-        band(y+34,x,right,bottom-cut,x,right,(Color){14,42,55,255},under);
-        band(bottom-cut,x,right,bottom,x+cut,right-cut,under,under);
-        if (brand) band(y,x+cut,x+8,y+cut,x,x+8,glass,glass);
-        if (brand) DrawRectangle(x,y+cut,8,34-cut,glass);
-        if (id!=FCM_KEYBOARD) lattice(r);
+        plate_band(p,y+34,x,right,bottom-cut,x,right,(Color){14,42,55,255},under);
+        plate_band(p,bottom-cut,x,right,bottom,x+cut,right-cut,under,under);
+        if (brand) plate_band(p,y,x+cut,x+8,y+cut,x,x+8,glass,glass);
+        if (brand) plate_fill(p,x,y+cut,8,34-cut,glass);
+        if (id!=FCM_KEYBOARD) lattice(p,r);
     }
     /* Leave the owner's PNG on its original dark backing. The other
      * headings share a bevel lit along the top edge. */
     int start=brand ? x+51 : x+cut;
     int side=brand ? x+43 : x;
-    band(y,start,right-cut,y+cut,side,right,lip,(Color){23,65,78,255});
-    band(y+cut,side,right,y+34,side,right,(Color){23,65,78,255},glass);
-    reflection(x+w*3/5,y+3,w/5,30,22);
-    if (w>480) reflection(x+w/4,y+3,w/10,30,13);
-    DrawRectangle(x+3,y+34,w-6,1,edge);
+    plate_band(p,y,start,right-cut,y+cut,side,right,lip,(Color){23,65,78,255});
+    plate_band(p,y+cut,side,right,y+34,side,right,(Color){23,65,78,255},glass);
+    reflection(p,x+w*3/5,y+3,w/5,30,22);
+    if (w>480) reflection(p,x+w/4,y+3,w/10,30,13);
+    plate_fill(p,x+3,y+34,w-6,1,edge);
     Color inner=alpha(cyan,62);
-    contour(r,0,cut,edge,edge,false);
-    contour(r,2,cut-2,ground,ground,brand);
-    contour(r,3,cut-3,inner,inner,brand);
-    rim(x,y,w,h,cut,brand);
-    rails(r,id);
+    contour(p,r,0,cut,edge,edge,false);
+    contour(p,r,2,cut-2,ground,ground,brand);
+    contour(p,r,3,cut-3,inner,inner,brand);
+    rim(p,x,y,w,h,cut,brand);
+    rails(p,r,id);
+}
+
+static void plates(Plates *p, const FcmLayout *l)
+{
+    for (int i=0;i<FCM_PANEL_COUNT;i++) plate(p,l->panels[i],(FcmPanel)i);
+}
+
+/* The layout pointer can stay the same across a resize. Keep a copy of
+ * the logical rectangles and leave the matching array bound for drawing. */
+static bool bind_mesh(PanelMesh *mesh, const FcmLayout *l)
+{
+    if (mesh->vao && !memcmp(mesh->panels,l->panels,sizeof(mesh->panels)))
+        return rlEnableVertexArray(mesh->vao);
+    free_mesh(mesh);
+
+    Plates p={0};
+    plates(&p,l);
+    if (!p.count || (size_t)p.count>INT_MAX/sizeof(Quad)) return false;
+    size_t bytes=sizeof(Quad)*p.count;
+    p.quads=malloc(bytes);
+    if (!p.quads) return false;
+    p.count=0;
+    plates(&p,l);
+
+    mesh->vao=rlLoadVertexArray();
+    if (mesh->vao && rlEnableVertexArray(mesh->vao))
+        mesh->vbo=rlLoadVertexBuffer(p.quads,(int)bytes,false);
+    free(p.quads);
+    bool ready=mesh->vbo!=0;
+#ifdef __APPLE__
+    /* rlgl returns a buffer name even if the driver refused its storage. */
+    GLint allocated=0;
+    if (ready) glGetBufferParameteriv(GL_ARRAY_BUFFER,GL_BUFFER_SIZE,&allocated);
+    ready=allocated==(int)bytes;
+#endif
+    if (!ready) {
+        free_mesh(mesh);
+        return false;
+    }
+    unsigned pos=RL_DEFAULT_SHADER_ATTRIB_LOCATION_POSITION;
+    unsigned color=RL_DEFAULT_SHADER_ATTRIB_LOCATION_COLOR;
+    rlSetVertexAttribute(pos,2,RL_FLOAT,false,sizeof(Corner),0);
+    rlSetVertexAttribute(color,4,RL_UNSIGNED_BYTE,true,sizeof(Corner),offsetof(Corner,color));
+    rlEnableVertexAttribute(pos);
+    rlEnableVertexAttribute(color);
+    rlDisableVertexBuffer();
+    mesh->vertices=6*p.count;
+    memcpy(mesh->panels,l->panels,sizeof(mesh->panels));
+    return true;
+}
+
+static void draw_plates(PanelMesh *mesh, const FcmLayout *l)
+{
+    /* Flush earlier work and apply the current target's transform on every draw. */
+    rlDrawRenderBatchActive();
+    if (!bind_mesh(mesh,l)) {
+        plates(NULL,l);
+        return;
+    }
+    int *loc=rlGetShaderLocsDefault();
+    Matrix mv=MatrixMultiply(rlGetMatrixTransform(),rlGetMatrixModelview());
+    rlEnableShader(rlGetShaderIdDefault());
+    rlSetUniformMatrix(loc[RL_SHADER_LOC_MATRIX_MVP],MatrixMultiply(mv,rlGetMatrixProjection()));
+    rlSetUniform(loc[RL_SHADER_LOC_COLOR_DIFFUSE],(float[]){1,1,1,1},RL_SHADER_UNIFORM_VEC4,1);
+    rlSetUniform(loc[RL_SHADER_LOC_MAP_DIFFUSE],&(int){0},RL_SHADER_UNIFORM_SAMPLER2D,1);
+    rlSetVertexAttributeDefault(loc[RL_SHADER_LOC_VERTEX_TEXCOORD01],(float[]){.5f,.5f},
+                                RL_SHADER_ATTRIB_VEC2,2);
+    rlActiveTextureSlot(0);
+    rlEnableTexture(rlGetTextureIdDefault());
+    rlDrawVertexArray(0,mesh->vertices);
+    rlDisableTexture();
+    rlDisableVertexArray();
+    rlDisableShader();
 }
 
 void grid_heading(Type *t, FcmRect r, const char *name, const char *value)
 {
     int x=r.x+12, y=r.y+9;
-    stripes(x,y+4,2,9,cyan);
+    stripes(NULL,x,y+4,2,9,cyan);
     spaced(t,name,x+21,y,15,1.65f,ink);
     grid_right(t,value,r.x+r.width-14,y+1,14,ink);
 }
@@ -761,7 +895,7 @@ void grid_message(Type *t, int right, int y, const char *text, bool warning)
             band(y+7,i,i+3,y+12,i+5,i+8,amber,amber);
             band(y+12,i+5,i+8,y+17,i,i+3,amber,amber);
         }
-        stripes(right-31,y+21,3,3,amber);
+        stripes(NULL,right-31,y+21,3,3,amber);
     } else grid_arrow(x+15,y+12,1,0,5,color);
     label(t,text,x+30,y+5,14,color);
 }
@@ -1013,7 +1147,7 @@ static void console_panel(Grid *g, FcmRect r, bool interactive)
     else {
         Color tint=st.lab || st.smoke ? amber : ink;
         grid_right(t,status,key-12,y+10,14,tint);
-        if (st.lab) stripes(key-34-(int)label_width(t,status,14),y+14,3,7,amber);
+        if (st.lab) stripes(NULL,key-34-(int)label_width(t,status,14),y+14,3,7,amber);
         int end=key-(st.lab?45:24)-(int)ceilf(label_width(t,status,14));
         if (g->horizon && end>x+342) {
             const char *metric=g->focus>=0 ? grid_measurement(g->lots[g->focus],g->bytes) :
@@ -1047,7 +1181,7 @@ static void console_panel(Grid *g, FcmRect r, bool interactive)
 
 void grid_panels(Grid *g, const FcmLayout *l, bool interactive)
 {
-    for (int i=0;i<FCM_PANEL_COUNT;i++) plate(l->panels[i],(FcmPanel)i);
+    draw_plates(&g->mesh,l);
     system_panel(g,l->panels[FCM_SYSTEM]);
     session_panel(g,l->panels[FCM_NETWORK]);
     console_panel(g,l->panels[FCM_TERMINAL],interactive);
