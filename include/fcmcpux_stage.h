@@ -54,6 +54,10 @@ void fcm_cancel(FcmStage *s);
  * before drawing. On success return immediately and still call fcm_end.
  * reused then lets the adapter omit comparison, copying and presentation. */
 bool fcm_reuse(FcmStage *s);
+/* Opt in to reuse during a stationary touch captured by this region. Both
+ * the current and previous samples must be down at the same coordinates.
+ * The app must still advance any time-dependent gesture state on reuse. */
+bool fcm_reuse_contact(FcmStage *s, const char *id);
 /* Each region measures the calls up to the next region or fcm_end. Use
  * stable unique names. FCM_HIT stays set on a drag beyond the original box.
  * The first matching region wins, including in Inspect mode. Inspect selects

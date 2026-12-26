@@ -41,10 +41,9 @@ double fcm_advance(const FcmStage *s, double seconds, double period)
     return period > 0 && seconds >= period ? fmod(seconds, period) : seconds;
 }
 
-bool fcm_reuse(FcmStage *s)
+static bool reuse(FcmStage *s)
 {
-    if (!s || !s->retained || s->inspecting || s->previous.pressed || s->input.touch.pressed ||
-        s->count || s->canvas.calls || s->reused) return false;
+    if (!s->retained || s->inspecting || s->count || s->canvas.calls || s->reused) return false;
     s->reused = true;
     s->count = s->previous_count;
     for (int i = 0; i < s->count; ++i) {
@@ -52,6 +51,11 @@ bool fcm_reuse(FcmStage *s)
         s->regions[i].ns = 0;
     }
     return true;
+}
+
+bool fcm_reuse(FcmStage *s)
+{
+    return s && !s->previous.pressed && !s->input.touch.pressed && reuse(s);
 }
 
 static void finish(FcmStage *s)
@@ -67,6 +71,13 @@ static uint32_t identity(const char *id)
     uint32_t key = 2166136261u;
     while (*id) key = (key ^ (unsigned char)*id++) * 16777619u;
     return key ? key : 1;
+}
+
+bool fcm_reuse_contact(FcmStage *s, const char *id)
+{
+    return s && id && s->previous.pressed && s->input.touch.pressed &&
+           s->previous.x==s->input.touch.x && s->previous.y==s->input.touch.y &&
+           s->capture==identity(id) && reuse(s);
 }
 
 static bool start(FcmStage *s, FcmRegion region)

@@ -230,7 +230,33 @@ static void retained_frames(void)
     assert(!strcmp(s.regions[1].id,"Action"));
     input.touch.pressed=true;
     assert(fcm_begin(&s,f,input) && !fcm_reuse(&s));
+    assert(!fcm_reuse_contact(&s,"Action"));
     assert(fcm_region(&s,"Action",0,0,10,10) & FCM_PRESS);
+    fcm_end(&s);
+    assert(fcm_begin(&s,f,input) && !fcm_reuse(&s));
+    assert(!fcm_reuse_contact(&s,NULL) && !fcm_reuse_contact(&s,"Other"));
+    assert(fcm_reuse_contact(&s,"Action") && !fcm_reuse_contact(&s,"Action"));
+    fcm_end(&s);
+    input.touch.x=11;
+    assert(fcm_begin(&s,f,input) && !fcm_reuse_contact(&s,"Action"));
+    assert(fcm_region(&s,"Action",0,0,10,10)==FCM_HIT);
+    assert(!fcm_reuse_contact(&s,"Action"));
+    fcm_end(&s);
+    assert(fcm_begin(&s,f,input) && fcm_reuse_contact(&s,"Action"));
+    fcm_end(&s);
+    input.touch.y=1;
+    assert(fcm_begin(&s,f,input) && !fcm_reuse_contact(&s,"Action"));
+    assert(fcm_region(&s,"Action",0,0,10,10)==FCM_HIT);
+    fcm_end(&s);
+    input.touch.pressed=false;
+    assert(fcm_begin(&s,f,input) && !fcm_reuse_contact(&s,"Action"));
+    assert(fcm_region(&s,"Action",0,0,10,10)==FCM_RELEASE);
+    fcm_end(&s);
+    input.touch=(FcmTouch){1,1,true};
+    assert(fcm_begin(&s,f,input));
+    assert(fcm_region(&s,"Action",0,0,10,10) & FCM_PRESS);
+    fcm_end(&s);
+    assert(fcm_begin(&s,f,input) && fcm_reuse_contact(&s,"Action"));
     fcm_end(&s);
     fcm_cancel(&s);
     input.touch.pressed=false;
@@ -964,6 +990,50 @@ static void hold_frames(void)
     puts("PASS: paused frames, globe inertia, gain motion and playback");
 }
 
+static void stationary_frames(void)
+{
+    const FcmTouch up={0}, drag={690,250,true}, moved={755,270,true};
+    for (int map=0; map<=1; ++map) {
+        void *state=calloc(1,fcm_app.state_size);
+        assert(state);
+        FcmStage s={0};
+        assert(!render(&s,state,(FcmTouch){map?850:358,30,true}));
+        for (int i=0; i<30 && !s.reused; ++i) render(&s,state,up);
+        assert(s.reused);
+        FcmTouch tap=map ? (FcmTouch){710,257,true} : (FcmTouch){740,279,true};
+        memcpy(b,a,sizeof a);
+        assert(!render(&s,state,tap));
+        unsigned request=weather.request;
+        weather.request=0;
+        assert(render(&s,state,tap) && weather.request==request);
+        fcm_cancel(&s);
+        assert(!render(&s,state,up) && !memcmp(a,b,sizeof a));
+        assert(!render(&s,state,tap) && render(&s,state,tap));
+        tap.pressed=false;
+        assert(!render(&s,state,tap) && memcmp(a,b,sizeof a));
+
+        assert(!render(&s,state,drag) && render(&s,state,drag));
+        if (map) {
+            ++weather.generation;
+            assert(!render(&s,state,drag) && render(&s,state,drag));
+            ++weather.now;
+            assert(!render(&s,state,drag) && render(&s,state,drag));
+        }
+        /* Resting after motion must damp the fling even on reused frames. */
+        assert(!render(&s,state,moved) && render(&s,state,moved));
+        assert(!render(&s,state,(FcmTouch){moved.x,moved.y,false}));
+        assert(render(&s,state,up));
+        assert(!render(&s,state,drag) && render(&s,state,drag));
+        assert(!render(&s,state,(FcmTouch){moved.x,moved.y,false}));
+        if (map) assert(!render(&s,state,up)); /* Flick on finger-up. */
+        /* A theme press changes state after most of the frame was drawn. */
+        FcmTouch theme={240,505,true};
+        assert(!render(&s,state,theme) && !render(&s,state,theme));
+        free(state);
+    }
+    puts("PASS: stationary Sky and Weather contacts, release, cancellation and data refresh");
+}
+
 int main(void)
 {
     geometry();
@@ -984,6 +1054,7 @@ int main(void)
     sky_controls();
     scene();
     hold_frames();
+    stationary_frames();
     puts("PASS: canvas, clipping, input, inspection, tile deltas, weather grids and Observatory");
     return 0;
 }

@@ -597,6 +597,12 @@ static void legend(FcmCanvas *c, const FcmTheme *t, int layer)
 }
 
 enum { WX_X=634, WX_Y=266 };
+static const char weather_map_region[]="Weather map";
+
+static int weather_radius(const FcmStage *s)
+{
+    return (int)roundf(177*limit(s->scale,.78f,1.075f));
+}
 
 static void aim_at(MapView *m, Site site)
 {
@@ -606,9 +612,8 @@ static void aim_at(MapView *m, Site site)
     m->pinned=true;
 }
 
-static void move_map(FcmStage *s, MapView *m, int r)
+static void move_map(FcmStage *s, MapView *m, int r, int ev)
 {
-    int ev = fcm_region(s,"Weather map",407,65,450,406);
     Site center={(double)(m->lat/DEG),(double)(m->lon/DEG),true};
     if (globe_spin(s,ev,&m->spin,&center,WX_X,WX_Y,r)!=GLOBE_IDLE) {
         m->pinned=false;
@@ -747,8 +752,8 @@ static void weather_view(FcmStage *s, MapView *m, const FcmTheme *t, Weather *w,
     type(c,62,244,10,t->muted,buf);
     legend(c,t,layer);
 
-    int r = (int)roundf(177*limit(s->scale,.78f,1.075f));
-    move_map(s,m,r);
+    int r = weather_radius(s);
+    move_map(s,m,r,fcm_region(s,weather_map_region,407,65,450,406));
     float lon = 0, lat = 0;
     if (w->now) subsolar(w->now,&lon,&lat);
     Overlay map = {w,layer,available(w,layer),cosf(lat)*sinf(lon-m->lon),
@@ -940,6 +945,18 @@ static void location(FcmStage *s, Observatory *o, Weather *w)
     }
 }
 
+static bool reuse_view(FcmStage *s, Observatory *o)
+{
+    if (!s->input.touch.pressed) return fcm_reuse(s);
+    if (o->editor.open) return false;
+    if (o->page<0) return fcm_reuse_contact(s,SKY_CHART_REGION);
+    if (o->page!=3 || !fcm_reuse_contact(s,weather_map_region)) return false;
+    /* A stationary sample after a drag still damps the release velocity.
+     * Use the same integration and precision as a fully rendered frame. */
+    if (o->map.spin.moved) move_map(s,&o->map,weather_radius(s),FCM_HIT);
+    return true;
+}
+
 static void observatory(FcmStage *s, void *state, Weather *weather)
 {
     Observatory *o = state;
@@ -963,7 +980,7 @@ static void observatory(FcmStage *s, void *state, Weather *weather)
         !weather->place_reply &&
         (o->minute==weather->now || (o->page<0 && !o->site.active && !o->editor.open)) &&
         (o->page<0 || (o->failed==weather->failed && o->generation==weather->generation)) &&
-        fcm_reuse(s)) {
+        reuse_view(s,o)) {
         weather->request = o->request;
         weather->place_prompt = o->editor.pending ? o->editor.ticket : 0;
         return;
@@ -997,7 +1014,7 @@ static void observatory(FcmStage *s, void *state, Weather *weather)
     if (o->editor.open) location(s,o,weather);
     o->settled = still && editing==o->editor.open &&
                  !o->editor.spin.coasting && !o->map.spin.coasting &&
-                 !s->inspecting && !s->input.touch.pressed &&
+                 !s->inspecting && (!s->input.touch.pressed || o->page==3 || o->page<0) &&
                  o->tab.value==(float)o->page && fabsf(o->tab.velocity)<.00001f;
     if (o->settled) {
         o->theme=s->theme;

@@ -751,7 +751,7 @@ static void gesture(FcmStage *s, SkyView *v)
      * available for panning, but never pick through a control or the card. */
     if (!v->compare) fcm_region(s,"Object card",CARD_X,CARD_Y,CARD_W,CARD_H);
     int ev=v->compare ? fcm_region(s,"Plane model",LEFT,TOP,WIDTH,HEIGHT) :
-                        fcm_region(s,"Star chart",0,HEADER_END,VIEW_W,FOOTER_Y-HEADER_END);
+                        fcm_region(s,SKY_CHART_REGION,0,HEADER_END,VIEW_W,FOOTER_Y-HEADER_END);
     int x=s->input.touch.x, y=s->input.touch.y;
     if (ev&FCM_PRESS) {
         v->press_x=x;

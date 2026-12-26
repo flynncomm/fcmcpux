@@ -201,8 +201,10 @@ the initial downloads. Source timestamps are UTC and publication can lag.
   replay never contact NOAA or Photon. Standalone Android keeps the last successful
   products in memory for the life of the activity.
 - After the tab animation settles, Observatory reuses the rendered globe
-  until an input, a display setting, a product update or the UTC minute
-  changes. On Android, an idle view checks the clock and retries about
+  until the touch moves or lifts, a display setting or product changes,
+  or the UTC minute advances. Holding a finger still on the Weather map
+  or Sky chart keeps the frame. Pausing after a drag still slows the globe
+  before release. On Android, an idle view checks the clock and retries about
   twice a second. A touch, location reply or completed weather request
   wakes it for the next display frame.
 
@@ -365,6 +367,12 @@ comparison or surface presentation on reuse. For other adapters, set
 region strings remain valid. Clear it after a surface change, an Inspect
 overlay or a failed presentation. Call `fcm_cancel(stage)` between frames
 if a contact is interrupted. Always finish a frame with `fcm_end`.
+
+`fcm_reuse` requires no contact in either of the last two samples. To
+reuse a frame while a finger rests on a particular control, call
+`fcm_reuse_contact(stage, id)` with its region ID. It accepts only a
+stationary press already captured by that region. Keep any gesture timers
+or velocity updates running and redraw when their visible effects change.
 
 ## Test without a screen
 

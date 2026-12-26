@@ -63,6 +63,7 @@ typedef struct {
 } SkyView;
 
 void sky_reset(SkyView *view);
+#define SKY_CHART_REGION "Star chart"
 /* Shared by Sky and the application's footer controls. */
 void sky_panel(FcmCanvas *c, const FcmTheme *t, int x, int y, int w, int h, int radius, uint32_t fill);
 void sky_view(FcmStage *stage, SkyView *view, const FcmTheme *theme, const Horizon *local);

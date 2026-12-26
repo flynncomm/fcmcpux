@@ -502,6 +502,11 @@ def weather_session(root):
         assert frame(0,0,0,[utc,0])[0]["reused"]
         assert not frame(0,0,0,[utc+1,0])[0]["reused"]
         frame(720,260,1,[utc,0])
+        meta, delta = frame(720,260,1,[utc,0])
+        assert meta["reused"] and delta == bytes(rt.MAP) and meta["weather"] == 25
+        assert "Weather map" in regions(meta)
+        assert not frame(720,260,1,[utc,0,update[2]])[0]["reused"]
+        assert frame(720,260,1,[utc,0])[0]["reused"]
         assert frame(*studio.CANCEL,[utc,0])[1] == bytes(rt.MAP)
         frame(634,266,1,[utc,0])
         frame(591,243,0,[utc,0])
@@ -600,8 +605,13 @@ def weather_session(root):
         local = tap(1100,410)
         assert {"Local horizon", "Catalog"} <= regions(local) and not local["weather"]
         assert frame(0,0,0,[utc+17,0])[0]["reused"]
-        meta, delta = frame(0,0,0,[utc+18,0])
+        # Keep the horizon current under a resting finger, including on replay.
+        assert not frame(740,279,1,[utc+17,0])[0]["reused"]
+        assert frame(740,279,1,[utc+17,0])[0]["reused"]
+        meta, delta = frame(740,279,1,[utc+18,0])
         assert not meta["reused"] and len(delta)>rt.MAP and not meta["weather"]
+        assert frame(740,279,1,[utc+18,0])[0]["reused"]
+        assert not frame(*studio.CANCEL,[utc+18,0])[0]["reused"]
         assert "Local horizon" not in regions(tap(295,82))
         assert "Local horizon" in regions(tap(295,82))
         assert "Plane model" in regions(tap(1060,90))
