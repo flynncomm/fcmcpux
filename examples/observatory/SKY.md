@@ -176,6 +176,12 @@ normalizes names for the instrument alphabet, removes numeric padding on
 common IDs and places a short tour first. The remaining entries are
 ordered by Messier status, naming, apparent magnitude and ID.
 
+`tools/string_pool.py` stores each distinct text value once in `catalog.inc`.
+The first five fields of each `SkyObject` are byte offsets. Use `sky_id`,
+`sky_name`, `sky_kind`, `sky_subtype` and `sky_constellation` to read the
+corresponding strings. Missing text returns an empty string. The table and
+strings are read-only and require no allocation or decoding at startup.
+
 Use `SkyObject` in `sky.h` as a baseline for a new adapter. Provide a
 stable ID, source, class and J2000 coordinates. Retain the band with
 apparent magnitude, diameters in arcminutes, PA and inclination in degrees,

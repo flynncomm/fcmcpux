@@ -100,14 +100,14 @@ static const char *description(const SkyObject *o)
         {"DrkN","Dark nebula"},{"SNR","Supernova remnant"},{"Nova","Nova"},{"Other","Other"}
     };
     for (size_t i=0; i<sizeof types/sizeof *types; ++i)
-        if (!strcmp(o->kind,types[i][0])) return types[i][1];
-    return o->kind;
+        if (!strcmp(sky_kind(o),types[i][0])) return types[i][1];
+    return sky_kind(o);
 }
 
 static void designation(const SkyObject *o, char *s, size_t size)
 {
     if (o->messier) snprintf(s,size,"M%d",o->messier);
-    else snprintf(s,size,"%s",o->id);
+    else snprintf(s,size,"%s",sky_id(o));
 }
 
 static float dot3(SkyVector a, SkyVector b)
@@ -233,15 +233,15 @@ static void data_card(FcmCanvas *c, const SkyView *v, const FcmTheme *t, const H
     const SkyObject *o=&sky_objects[v->selected];
     char a[64], b[64], buf[96];
     designation(o,a,sizeof a);
-    if (o->messier) snprintf(buf,sizeof buf,"%s / %s   %s",a,o->id,o->constellation);
-    else snprintf(buf,sizeof buf,"%s   %s",a,o->constellation);
+    if (o->messier) snprintf(buf,sizeof buf,"%s / %s   %s",a,sky_id(o),sky_constellation(o));
+    else snprintf(buf,sizeof buf,"%s   %s",a,sky_constellation(o));
     fit(c,60,80,h?182:306,12,t->accent,buf);
-    fit(c,60,h?112:106,304,h?21:24,t->text,*o->name ? o->name : a);
+    fit(c,60,h?112:106,304,h?21:24,t->text,*sky_name(o) ? sky_name(o) : a);
     if (h && !v->catalog) {
         local_card(c,v,o,t,h);
         return;
     }
-    snprintf(buf,sizeof buf,"%s  %s",description(o),o->subtype);
+    snprintf(buf,sizeof buf,"%s  %s",description(o),sky_subtype(o));
     fit(c,60,146,306,12,t->muted,buf);
     fcm_line(c,60,173,354,173,1,t->muted,.42f);
     snprintf(buf,sizeof buf,"RA %.3f   DEC %+.3f",(double)o->ra,(double)o->dec);
@@ -469,7 +469,7 @@ static uint32_t star_color(const SkyObject *o)
 
 static void marker(FcmCanvas *c, const SkyObject *o, SkyBasis view, SkyPoint p, const SkyView *v)
 {
-    bool prominent=o->messier || *o->name;
+    bool prominent=o->messier || *sky_name(o);
     bool detail=v->zoom>=2;
     if (sky_matches(o,STARS)) {
         float r=isfinite(o->mag) ? fmaxf(.65f,2.3f-o->mag*.31f) : .8f;
@@ -518,7 +518,7 @@ static int pick(const SkyView *v, int x, int y)
         if (!sky_matches(o,v->filter) || !project(view,sky_basis(o->ra,o->dec).sight,k,&p) ||
             !on_screen(p)) continue;
         float d=(p.x-x)*(p.x-x)+(p.y-y)*(p.y-y);
-        if (d>4 && (o->messier || *o->name || o->mag<3)) d*=.42f;
+        if (d>4 && (o->messier || *sky_name(o) || o->mag<3)) d*=.42f;
         if (d<best) { best=d; result=i; }
     }
     return result;
@@ -592,12 +592,12 @@ static void starfield(FcmStage *s, SkyView *v, const FcmTheme *t, const Horizon 
     for (int i=0; i<=last_label && v->caption_count<10; ++i) {
         const SkyObject *p=&sky_objects[i];
         if (fabsf(p->dec-v->dec)>radius) continue;
-        if (i==v->selected || (!p->messier && !*p->name && v->zoom<2) || !sky_matches(p,v->filter)) continue;
+        if (i==v->selected || (!p->messier && !*sky_name(p) && v->zoom<2) || !sky_matches(p,v->filter)) continue;
         SkyPoint q;
         if (!project(view,sky_basis(p->ra,p->dec).sight,k,&q) || !in_chart(q)) continue;
         char tag[32];
         designation(p,tag,sizeof tag);
-        const char *name=p->source&HYG && *p->name ? p->name : tag;
+        const char *name=p->source&HYG && *sky_name(p) ? sky_name(p) : tag;
         int x=(int)q.x+8, y=(int)q.y-5, w=(int)fcm_text_width(name,10,1);
         if (x+w>LEFT+WIDTH-6 || y<TOP+9 || y>TOP+HEIGHT-20 ||
             (!visible && y<TOP+38 && x<LEFT+271) ||
@@ -861,8 +861,8 @@ static void search(Buttons *buttons, SkyView *v, const FcmTheme *t, const Horizo
         const SkyObject *o=&sky_objects[results[i]];
         char id[32];
         designation(o,id,sizeof id);
-        snprintf(buf,sizeof buf,"%s%s%s / %s",id,o->messier?" ":"",o->messier?o->id:"",
-                 *o->name?o->name:description(o));
+        snprintf(buf,sizeof buf,"%s%s%s / %s",id,o->messier?" ":"",o->messier?sky_id(o):"",
+                 *sky_name(o)?sky_name(o):description(o));
         int y=139+i*52;
         fcm_box(c,59,y+3,441,46,7,t->panel,t->panel,.78f);
         /* Reserve a separate column for local coordinates even on long names. */

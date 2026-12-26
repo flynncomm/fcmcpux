@@ -311,11 +311,14 @@ static const SkyObject *find_object(const char *id)
 
 static void astronomy(void)
 {
+    _Static_assert(sizeof(SkyObject)==72, "keep Sky text out of the numeric records");
     int galaxies=0, angled=0, disks=0, stars=0, distances=0, messier=0;
     bool seen[111]={false};
     for (int i=0; i<sky_count; ++i) {
         const SkyObject *o=&sky_objects[i];
-        assert(*o->id && *o->kind && o->source && o->ra>=0 && o->ra<360 && fabsf(o->dec)<=90);
+        assert(*sky_id(o) && *sky_kind(o) && o->source && o->ra>=0 && o->ra<360 && fabsf(o->dec)<=90);
+        assert(strlen(sky_id(o))<24 && strlen(sky_name(o))<28 && strlen(sky_kind(o))<7);
+        assert(strlen(sky_subtype(o))<16 && strlen(sky_constellation(o))<4);
         assert(isnan(o->pa) || (o->pa>=0 && o->pa<180));
         assert(isnan(o->image_pa) || (o->image_pa>=0 && o->image_pa<180));
         assert(isnan(o->major) || o->major>0);
@@ -328,12 +331,12 @@ static void astronomy(void)
             ++messier;
         }
         if (o->source&HYG) { ++stars; assert(isnan(o->pc) || o->pc<100000); }
-        if (!strcmp(o->kind,"G")) { ++galaxies; angled+=isfinite(o->pa)!=0; }
+        if (!strcmp(sky_kind(o),"G")) { ++galaxies; angled+=isfinite(o->pa)!=0; }
         assert(sky_matches(o,ALL_SKY) && (sky_matches(o,GALAXIES) || sky_matches(o,STARS) ||
                sky_matches(o,CLUSTERS) || sky_matches(o,NEBULAE)));
         if (!sky_matches(o,DISKS)) { assert(isnan(o->incl)); continue; }
         ++disks;
-        assert(!strcmp(o->kind,"G") && o->subtype[0]=='S' && (o->source&(VDM|CS4G|CLOUDS)));
+        assert(!strcmp(sky_kind(o),"G") && *sky_subtype(o)=='S' && (o->source&(VDM|CS4G|CLOUDS)));
         assert(o->incl>=0 && o->incl<=90);
         SkyBasis local=sky_basis(o->ra,o->dec);
         for (int side=0; side<2; ++side) {
@@ -354,6 +357,9 @@ static void astronomy(void)
     for (int i=0; i<SKY_RESULTS; ++i)
         for (int j=0; j<SKY_RESULTS; ++j) assert(r[i]!=second[j]);
     const SkyObject *m31=find_object("M31");
+    assert(!strcmp(sky_id(m31),"NGC224") && !strcmp(sky_name(m31),"Andromeda Galaxy"));
+    assert(!strcmp(sky_constellation(m31),"And") && !strcmp(sky_subtype(m31),"Sb"));
+    assert(sky_kind(m31)==sky_kind(find_object("M33")));
     assert(m31==find_object("ngc 0224") && m31==find_object("andromeda") && m31->pc==770000);
     assert(m31==find_object("Messier 031") && m31->image_pa==35);
     assert(m31->pa==37.5f && m31->incl==77.5f && m31->rv<0);
@@ -445,10 +451,11 @@ static void observer_geometry(void)
 
 static void places(void)
 {
+    _Static_assert(sizeof(Place)==12, "keep place names out of the coordinate records");
     Site los_angeles={34.05223,-118.24368,true};
     Nearby rows[PLACE_ROWS];
     assert(place_near(los_angeles,0,ALL_PLACES,rows,NULL,NULL)==PLACE_ROWS);
-    assert(!strcmp(rows[0].place->name,"LOS ANGELES / CA US") && rows[0].km<.001);
+    assert(!strcmp(place_name(rows[0].place),"LOS ANGELES / CA US") && rows[0].km<.001);
     assert(fabs(rows[1].km-7.316)<.002);
     assert(place_near(los_angeles,40,ALL_PLACES,rows,NULL,NULL)==PLACE_ROWS);
     unsigned seen=0;
@@ -466,7 +473,7 @@ static void places(void)
     assert(seen==(1u<<PLACE_KINDS)-2);
     assert(place_near((Site){90,0,true},200,ALL_PLACES,rows,NULL,NULL)==0);
     assert(place_near((Site){-16.69,179.99,true},40,AIRPORTS,rows,NULL,NULL)>=2);
-    assert(!strcmp(rows[0].place->name,"TVU / MATEI") && rows[0].x>0 && rows[0].km<15);
+    assert(!strcmp(place_name(rows[0].place),"TVU / MATEI") && rows[0].x>0 && rows[0].km<15);
     assert(!place_pick(los_angeles,0,.8,.8).active);
     Site limb=place_pick((Site){0,160,true},0,1,0);
     assert(limb.active && fabs(limb.lon+110)<1e-8 && limb.lat==0);

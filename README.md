@@ -347,7 +347,7 @@ can read it again. A failed navigation still needs a successful scan.
 | --- | --- |
 | `make -j4 check-sdk` | Verify the display source kit, macOS starter archive, native linkage, local app signing and safe SDK updates. No window or PTY. |
 | `make test-display` | Check packets, touch, capture, rotated and padded buffers, overlays and P4 recovery after a damaged command. No board or downloads. |
-| `make test-tools` | Check backup drive selection, copy verification and gazetteer retries with offline fixtures. No research data or external drive needed. |
+| `make test-tools` | Check backup drive selection, copy verification, gazetteer retries and catalog string packing with offline fixtures. No research data or external drive needed. |
 | `make test-canvas test-studio` | Test the optional canvas, widgets, Observatory, input ownership, delayed USB replies, tile updates, live recompilation, inspection and deterministic replay. No phone or browser. |
 | `make -j4 check strict desktop-tests` | Run headless tests and strict Apple Clang checks; build the window tests without launching them. |
 | `make -j4 check-desktop` | Run the headless and window suites in sequence on a 2× Mac. Keep each window focused. The fault tests deliberately log initialization errors. |

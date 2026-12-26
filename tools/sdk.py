@@ -19,7 +19,8 @@ STUDIO = ("fcm", "include/fcmcpux_canvas.h", "include/fcmcpux_stage.h", "include
           "src/stage.c", "tools/studio/worker.c", "tools/studio/starter.c",
           "tools/studio/runtime.py", "tools/studio/studio.py", "tools/studio/weather.py", "tools/studio/download.py",
           "tools/studio/index.html", "tools/studio/project.py", "tools/studio/places.py", "tools/sky.py", "tools/gazetteer.py",
-          "tests/canvas.c", "tests/studio.py", "tests/WeatherTest.java", "tests/require_assert.h")
+          "tools/string_pool.py", "tests/canvas.c", "tests/studio.py", "tests/WeatherTest.java",
+          "tests/require_assert.h")
 OBSERVATORY = ("README.md", "app.c", "app.h", "fcm.json", "land.inc", "tiles.h", "weather.h",
                "sky.h", "sky.c", "catalog.c", "catalog.inc", "SKY.md", "observer.c", "observer.h",
                "locator.c", "gazetteer.h", "gazetteer.c", "gazetteer.inc", "PLACES.md",

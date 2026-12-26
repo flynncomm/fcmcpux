@@ -307,7 +307,7 @@ static void globe(FcmStage *s, Observatory *o, const FcmTheme *t)
             double km=cities[0].km;
             snprintf(buf,sizeof buf,km<1?"NEAREST / %.0f M":"NEAREST / %.0f KM",km<1?1000*km:km);
             orbit_label(c,t,431,353,10,t->muted,buf);
-            const char *name=cities[0].place->name;
+            const char *name=place_name(cities[0].place);
             snprintf(buf,sizeof buf,strlen(name)>21?"%.18s...":"%s",name);
             orbit_label(c,t,431,375,10,t->accent,buf);
         }

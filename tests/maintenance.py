@@ -11,6 +11,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import gazetteer
 import research
+from string_pool import StringPool
 
 
 class Maintenance(unittest.TestCase):
@@ -118,6 +119,23 @@ class Maintenance(unittest.TestCase):
             gazetteer.inputs(self.root, False)
             self.assertEqual(path.read_bytes(), good)
             self.assertEqual(fetch.call_count, 3)
+
+    def test_string_pool(self):
+        pool = StringPool()
+        # Fill the first C literal exactly. Empty fields and a leading digit
+        # in the next block must survive implicit and explicit terminators.
+        self.assertEqual(pool.offset("A" * 4094), 0)
+        self.assertEqual(pool.offset(""), 4095)
+        self.assertEqual(pool.offset("M31"), 4096)
+        self.assertEqual(pool.offset("007"), 4100)
+        self.assertEqual(pool.offset(""), 4095)
+        self.assertEqual(pool.offset("M31"), 4096)
+        self.assertEqual(pool.size, 4104)
+        source = list(pool.definition("TestStrings", "strings"))
+        self.assertEqual(source[-6:-2], ['"' + "A"*4094 + r'\0"', '"",', r'"M31\0"', '"007",'])
+        for invalid in ("A\0B", "é", '"', "\\", "A"*4096):
+            with self.assertRaises(ValueError):
+                pool.offset(invalid)
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@
  * PA increases north through east. Inclination is zero for a face-on disk. */
 enum { OPEN_NGC=1, HYG=2, CS4G=4, VDM=8, IR_AXIS=16, HUBBLE=32, CLOUDS=64, KRAUSE=128 };
 typedef struct {
-    char id[24], name[28], kind[7], subtype[16], constellation[4];
+    uint32_t id_offset, name_offset, kind_offset, subtype_offset, constellation_offset;
     unsigned char messier, source;
     char band;
     float ra, dec, pc, mag, bv, rv, redshift; /* parsecs, apparent mag, B-V, km/s, z */
@@ -18,6 +18,18 @@ typedef struct {
 
 extern const SkyObject sky_objects[];
 extern const int sky_count;
+
+/* The five offsets share one read-only string pool, including empty fields.
+ * catalog.inc checks that its adjacent character arrays have no padding. */
+extern const struct SkyStrings sky_strings;
+static inline const char *sky_id(const SkyObject *o) { return (const char *)&sky_strings + o->id_offset; }
+static inline const char *sky_name(const SkyObject *o) { return (const char *)&sky_strings + o->name_offset; }
+static inline const char *sky_kind(const SkyObject *o) { return (const char *)&sky_strings + o->kind_offset; }
+static inline const char *sky_subtype(const SkyObject *o) { return (const char *)&sky_strings + o->subtype_offset; }
+static inline const char *sky_constellation(const SkyObject *o)
+{
+    return (const char *)&sky_strings + o->constellation_offset;
+}
 
 typedef struct { float x, y, z; } SkyVector;
 typedef struct { SkyVector east, north, sight; } SkyBasis;

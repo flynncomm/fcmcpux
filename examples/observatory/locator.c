@@ -144,7 +144,7 @@ static void select_place(SiteEditor *edit, const Nearby *row)
 {
     bool city=edit->zoom==SITE_WORLD;
     site_fill(edit,place_site(row->place),city ? SITE_CITY : edit->zoom,
-              row->place->name,city ? "CITY / TAP OR DRAG TO MOVE" : kinds[row->kind]);
+              place_name(row->place),city ? "CITY / TAP OR DRAG TO MOVE" : kinds[row->kind]);
 }
 
 /* Every local marker is pickable, including places beyond the five rows. */
@@ -184,7 +184,7 @@ static void captions(Markers *map, const Nearby rows[PLACE_ROWS], int count)
         const Nearby *row=rows+i;
         float x=CX+R*row->x, y=CY+R*row->y;
         char name[17];
-        const char *str=row->place->name, *sep=strstr(str," / ");
+        const char *str=place_name(row->place), *sep=strstr(str," / ");
         int n=sep ? (int)(sep-str) : (int)strlen(str);
         snprintf(name,sizeof name,"%.*s%s",n>16?13:n,str,n>16?"...":"");
         int width=(int)fcm_text_width(name,9,1)+15;
@@ -342,7 +342,7 @@ static void results(FcmStage *s, SiteEditor *edit, const Nearby rows[PLACE_ROWS]
         uint32_t ink=color(t,row->kind);
         fcm_box(c,750,y,400,48,7,t->panel,t->panel,(ev&FCM_HIT)?1:.69f);
         const char *bearing=direction(c,row,y+23,ink,fabs(edit->center.lat)==90);
-        text(c,797,y+8,strlen(row->place->name)>28?11:13,t->text,row->place->name);
+        text(c,797,y+8,strlen(place_name(row->place))>28?11:13,t->text,place_name(row->place));
         text(c,797,y+30,9,ink,world?bearing:kinds[row->kind]);
         char distance[24];
         snprintf(distance,sizeof distance,row->km<1?"%.0f M":row->km<100?"%.1f KM":"%.0f KM",

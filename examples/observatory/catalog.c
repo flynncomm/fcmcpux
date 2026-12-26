@@ -6,9 +6,7 @@
 
 #define RAD 0.017453292519943295f
 
-const SkyObject sky_objects[] = {
 #include "catalog.inc"
-};
 const int sky_count = sizeof sky_objects / sizeof *sky_objects;
 
 SkyBasis sky_basis(float ra, float dec)
@@ -72,7 +70,7 @@ SkyPoint sky_axis(SkyBasis view, const SkyObject *o)
 
 bool sky_matches(const SkyObject *o, int filter)
 {
-    const char *k=o->kind;
+    const char *k=sky_kind(o);
     switch (filter) {
     case ALL_SKY: return true;
     case STARS: return (k[0]=='*' && k[1]!='A') || !strcmp(k,"Nova");
@@ -120,8 +118,8 @@ int sky_find(const char *query, int offset, int results[SKY_RESULTS])
     for (int i=0; i<sky_count; ++i) {
         const SkyObject *o=&sky_objects[i];
         if (*q) {
-            key(id,o->id);
-            key(name,o->name);
+            key(id,sky_id(o));
+            key(name,sky_name(o));
             m[0]=0;
             if (o->messier) snprintf(m,sizeof m,"M%u",o->messier);
             if (strncmp(id,q,nquery) && strncmp(m,q,nquery) && !strstr(name,q)) continue;
