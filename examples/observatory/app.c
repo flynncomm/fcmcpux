@@ -767,27 +767,45 @@ static void weather_view(FcmStage *s, MapView *m, const FcmTheme *t, Weather *w,
     activity(s,t,w,product);
 }
 
+static const struct { const char *name; int x, width; } tabs[] = {
+    {"Sky",305,104}, {"Orbit",409,126}, {"Signal",535,126}, {"Scope",661,126}, {"Weather",787,126}
+};
+enum { TAB_COUNT=sizeof tabs/sizeof *tabs };
+
+/* Resolve navigation before painting the background, including the frame
+ * that switches between the full-screen sky and another page. */
+static void navigate(FcmStage *s, Observatory *o)
+{
+    for (int i=0; i<TAB_COUNT; ++i) {
+        if (fcm_region(s,tabs[i].name,tabs[i].x,4,tabs[i].width,56) & FCM_PRESS) {
+            o->page = i-1;
+            o->spin=o->map.spin=(GlobeSpin){0};
+            o->editor=(SiteEditor){.ticket=o->editor.ticket};
+        }
+    }
+    if (!o->editor.open && o->page==0) orbit_input(s,o);
+    if (!o->editor.open && (o->page<0 || o->page==3) &&
+        (fcm_region(s,"Location",354,479,110,52)&FCM_PRESS)) {
+        o->map.spin=(GlobeSpin){0};
+        site_open(&o->editor,o->site);
+    }
+}
+
 static void header(FcmStage *s, Observatory *o, const FcmTheme *t, const Weather *w)
 {
     FcmCanvas *c = &s->canvas;
-    fcm_box(c,0,0,VIEW_W,62,0,t->panel,t->background,.68f);
-    hair(c,43,61,1114,t->muted,.22f);
+    if (o->page>=0 || o->editor.open) {
+        fcm_box(c,0,0,VIEW_W,62,0,t->panel,t->background,.68f);
+        hair(c,43,61,1114,t->muted,.22f);
+    }
     fcm_circle(c,146,31,12,1.7f,t->accent,1);
     fcm_line(c,127,39,165,23,1.6f,t->accent,1);
     disc(c,158,26,3,t->highlight,1);
     type(c,180,24,14,t->text,"OBSERVATORY");
-    static const char *const labels[] = {"Sky","Orbit","Signal","Scope","Weather"};
-    for (int i=-1; i<4; ++i) {
-        int x = i<0 ? 305 : 409+i*126;
-        int width = i<0 ? 104 : 126;
-        const char *name=labels[i+1];
-        if (fcm_region(s,name,x,4,width,56) & FCM_PRESS) {
-            o->page = i;
-            o->spin=o->map.spin=(GlobeSpin){0};
-            o->editor=(SiteEditor){.ticket=o->editor.ticket};
-        }
-        uint32_t color = i==o->page ? t->accent : t->muted;
-        type(c,x+width/2-fcm_text_width(name,12,1.6f)/2,25,12,color,name);
+    for (int i=0; i<TAB_COUNT; ++i) {
+        const char *name=tabs[i].name;
+        uint32_t color = i-1==o->page ? t->accent : t->muted;
+        type(c,tabs[i].x+tabs[i].width/2-fcm_text_width(name,12,1.6f)/2,25,12,color,name);
     }
     fcm_profile(s,"Clock and indicator");
     float previous = o->tab.value;
@@ -799,12 +817,6 @@ static void header(FcmStage *s, Observatory *o, const FcmTheme *t, const Weather
         x = o->tab.value;
     }
     fcm_box(c,425+(int)((x<0?115:126)*x),59,94,3,1,t->accent,t->accent,1);
-    if (!o->editor.open && o->page==0) orbit_input(s,o);
-    if (!o->editor.open && (o->page<0 || o->page==3) &&
-        (fcm_region(s,"Location",354,479,110,52)&FCM_PRESS)) {
-        o->map.spin=(GlobeSpin){0};
-        site_open(&o->editor,o->site);
-    }
     if (o->page<0 || o->editor.open) return;
     int sec = (int)o->clock;
     char clock[48];
@@ -833,8 +845,11 @@ static void footer(FcmStage *s, const FcmTheme *t, Observatory *o, unsigned now)
 {
     FcmCanvas *c = &s->canvas;
     fcm_profile(s,"Footer");
-    fcm_box(c,0,473,VIEW_W,67,0,t->background,t->panel,.6f);
-    hair(c,43,473,1114,t->muted,.26f);
+    bool sky=o->page<0 && !o->editor.open;
+    if (!sky) {
+        fcm_box(c,0,473,VIEW_W,67,0,t->background,t->panel,.6f);
+        hair(c,43,473,1114,t->muted,.26f);
+    }
     type(c,62,500,11,t->muted,"THEME");
     for (int i=0; i<FCM_THEME_COUNT; ++i) {
         int x = 150+i*45;
@@ -846,7 +861,8 @@ static void footer(FcmStage *s, const FcmTheme *t, Observatory *o, unsigned now)
     fcm_profile(s,"Theme label");
     if (!o->editor.open && o->page>=0 && o->page!=3) type(c,360,500,11,t->text,t->name);
     else if (!o->editor.open) {
-        fcm_box(c,354,485,110,40,8,t->panel,t->panel,1);
+        if (sky) sky_panel(c,t,354,485,110,40,8,t->panel);
+        else fcm_box(c,354,485,110,40,8,t->panel,t->panel,1);
         type(c,367,500,11,o->site.active?t->accent:t->text,"Location");
     }
     if (!o->editor.open && o->page==3) {
@@ -876,7 +892,8 @@ static void footer(FcmStage *s, const FcmTheme *t, Observatory *o, unsigned now)
 #if FCM_APP_USB_BUTTON
     fcm_profile(s,"Connection");
     bool usb = s->input.remote;
-    fcm_box(c,959,485,190,40,9,t->panel,t->panel,1);
+    if (sky) sky_panel(c,t,959,485,190,40,9,t->panel);
+    else fcm_box(c,959,485,190,40,9,t->panel,t->panel,1);
     disc(c,979,505,4,usb ? t->accent : t->muted,1);
     fcm_label(c,993,500,11,1.45f,1,usb ? t->accent : t->text,
               usb ? "USB / DISCONNECT" : s->input.studio ? "STUDIO / LOCAL" : "USB / STUDIO");
@@ -938,10 +955,17 @@ static void observatory(FcmStage *s, void *state, Weather *weather)
     const FcmTheme *t = fcm_theme(s->theme);
     weather->request=0;
     weather->place_prompt=0;
-    fcm_profile(s,"Background");
-    fcm_box(&s->canvas,0,0,VIEW_W,VIEW_H,0,t->background,t->background,1);
-    fcm_profile(s,"Header");
     bool editing=o->editor.open;
+    navigate(s,o);
+    if (o->page<0 && !o->editor.open) {
+        Horizon h;
+        if (o->site.active) h=sky_horizon(o->site,weather->now);
+        sky_view(s,&o->chart,t,o->site.active ? &h : NULL);
+    } else {
+        fcm_profile(s,"Background");
+        fcm_box(&s->canvas,0,0,VIEW_W,VIEW_H,0,t->background,t->background,1);
+    }
+    fcm_profile(s,"Header");
     header(s,o,t,weather);
     if (o->page>=0 && !o->editor.open) {
         fcm_profile(s,"Backdrop");
@@ -955,11 +979,6 @@ static void observatory(FcmStage *s, void *state, Weather *weather)
     } else if (o->page>0) instrument(s,o,t);
     footer(s,t,o,weather->now);
     if (o->editor.open) location(s,o,weather);
-    else if (o->page<0) {
-        Horizon h;
-        if (o->site.active) h=sky_horizon(o->site,weather->now);
-        sky_view(s,&o->chart,t,o->site.active ? &h : NULL);
-    }
     o->settled = (o->page==3 || o->page<0 || o->editor.open) && editing==o->editor.open &&
                  !o->editor.spin.coasting && !o->map.spin.coasting &&
                  !s->inspecting && !s->input.touch.pressed &&

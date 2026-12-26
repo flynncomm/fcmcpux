@@ -631,6 +631,41 @@ static void sky_tap(FcmStage *s, SkyView *v, int x, int y)
     sky_touch(s,v,x,y,false);
 }
 
+static bool changed(int x, int y, int w, int h)
+{
+    for (int row=y; row<y+h; ++row) {
+        int offset=row*VIEW_W+x;
+        if (memcmp(a+offset,b+offset,(size_t)w*sizeof *a)) return true;
+    }
+    return false;
+}
+
+static void sky_layers(void)
+{
+    /* M31 belongs to both All and Disks. Switching filters changes only
+     * the catalog and filter row, with the same aim, card and navigation. */
+    void *state=calloc(1,fcm_app.state_size);
+    assert(state);
+    FcmStage s={0};
+    const FcmTouch touches[]={{358,30,true},{358,30,false},{1102,444,true}};
+    for (int i=0; i<3; ++i) {
+        assert(fcm_begin(&s,view_frame(a),(FcmInput){.touch=touches[i]}));
+        fcm_app.frame(&s,state,&weather);
+        fcm_end(&s);
+        assert(!s.overflow && !s.reused);
+        if (i==1) memcpy(b,a,sizeof a);
+    }
+    free(state);
+    assert(changed(0,0,VIEW_W,5) && changed(0,VIEW_H-5,VIEW_W,5));
+    assert(changed(0,70,16,390) && changed(VIEW_W-16,70,16,390));
+    assert(changed(52,70,305,390));  /* Object card */
+    assert(changed(623,13,211,38));  /* Header */
+    assert(changed(390,78,160,25));  /* Milky Way */
+    assert(changed(524,435,108,24)); /* Stars */
+    assert(changed(480,493,66,24));  /* Prev */
+    puts("PASS: full-screen catalog behind translucent Sky controls");
+}
+
 static void sky_controls(void)
 {
     FcmStage s={0};
@@ -673,6 +708,15 @@ static void sky_controls(void)
     assert(!v.guide);
     sky_tap(&s,&v,1091,29);
     assert(!v.zoom && !v.filter && !v.hidden[0] && !v.selected);
+    sky_touch(&s,&v,123,237,true); /* Card owns the drag. */
+    sky_touch(&s,&v,601,229,false);
+    assert(!v.panned && !v.selected);
+    sky_tap(&s,&v,1173,290); /* M2 in the exposed right margin */
+    assert(sky_objects[v.selected].messier==2);
+    sky_touch(&s,&v,20,200,true);
+    sky_touch(&s,&v,150,230,false);
+    assert(v.panned);
+    sky_tap(&s,&v,1091,29);
     sky_touch(&s,&v,740,279,true); /* Pleiades */
     fcm_cancel(&s);
     sky_touch(&s,&v,740,279,false);
@@ -858,6 +902,7 @@ int main(void)
     spin_gestures();
     map_gestures();
     site_controls();
+    sky_layers();
     sky_controls();
     scene();
     puts("PASS: canvas, clipping, input, inspection, tile deltas, weather grids and Observatory");

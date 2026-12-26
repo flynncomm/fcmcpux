@@ -16,8 +16,10 @@ and the portable rendering libraries contain no sky catalog.
 The fixed J2000 equatorial atlas covers the celestial sphere by panning.
 Choose **Location** in Sky or Weather to add a time-dependent horizon
 and Sun. Directions are stereographically projected
-with celestial north up and east left at the chart center. The field width
-is in degrees. Faint lines mark right ascension and declination. A position
+with celestial north up and east left at the chart center. The degree
+readout measures the width of the unobstructed chart above the filter row.
+The projection continues behind the controls to the edges of the display.
+Faint lines mark right ascension and declination. A position
 angle (PA) runs from local north through east, modulo 180°. The chart
 transforms that local direction with the differential of its projection.
 

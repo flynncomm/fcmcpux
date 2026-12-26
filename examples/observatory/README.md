@@ -28,11 +28,13 @@ and active, wired and compressed memory as a fraction of physical RAM.
 ## Sky and galaxy planes
 
 Tap **Sky** to explore an offline J2000 atlas in Studio or on Android.
-Drag to pan and tap an object to select and center it. **+** and **−**
-change the field width from 166° to 0.25°. **Center** finds the selected
-object again. **Prev** and **Next** follow the active filter, starting
-with a short tour. **Find** searches all 22,846 entries by common name or
-ID using the touch keyboard. Try `M31`, `M51`, `NGC4565`, `M42`, `LMC` or `Sirius`.
+The sky extends to every edge behind the translucent controls. Drag the
+exposed sky to pan, or tap an object to center it between the controls.
+**+** and **−** change the width of that central field from 166° to 0.25°.
+**Center** finds the selected object again. **Prev** and **Next** follow
+the active filter, starting with a short tour. **Find** searches all 22,846
+entries by common name or ID using the touch keyboard. Try `M31`, `M51`,
+`NGC4565`, `M42`, `LMC` or `Sirius`.
 
 - Toggle **Milky Way**, **Ecliptic** (Earth's orbit) and **Solar equator**
   independently. **Disks** isolates 2,621 galaxies with both a position
