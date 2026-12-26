@@ -130,7 +130,9 @@ static void earth(FcmCanvas *c, const FcmTheme *t, int cx, int cy, int r, float 
                   const Overlay *map)
 {
     float sn = sinf(tilt), cs = cosf(tilt);
-    for (int i = 52; i > 0; --i) {
+    /* The outer 14 rings round to alpha <= 2/256, which cannot move
+     * even a six-bit channel by half a step. */
+    for (int i = 38; i > 0; --i) {
         float a = .25f * expf(-i*.085f);
         fcm_circle(c,cx,cy,r+i,2,t->secondary,a);
     }
@@ -140,41 +142,48 @@ static void earth(FcmCanvas *c, const FcmTheme *t, int cx, int cy, int r, float 
         float y = -(float)j/r, q = fmaxf(0,1-y*y);
         int w = (int)(r * sqrtf(q));
         uint16_t *row = c->frame.pixels + (cy+j)*VIEW_W + cx;
-        for (int i = -w; i <= w; ++i) {
-            float x = (float)i/r, z = sqrtf(fmaxf(0,q-x*x));
+        /* Points mirrored across the vertical axis share depth and latitude.
+         * Keep a separate light, surface and weather sample at each point. */
+        for (int off = 0; off <= w; ++off) {
+            float dx = (float)off/r, z = sqrtf(fmaxf(0,q-dx*dx));
             float north = y*cs+z*sn, forward = z*cs-y*sn;
-            float u = 256 + (atan2f(x,forward) + lon) * (512/TAU);
+            float delta = atan2f(dx,forward);
             float v = 128 - asinf(limit(north,-1,1)) * (512/TAU);
-            int col = (int)floorf(u), lat = (int)v;
-            float sun = limit(.42f-.53f*x+.48f*y+.1f*z,0,1);
-            float light = 0;
-            if (map) {
-                light = map->east*x + map->north*north + map->forward*forward;
-                sun = .12f + .7f*limit(light+.15f,0,1);
-            }
-            float limb = 1-z;
-            bool dry = is_land(col,lat);
-            uint32_t rgb = fcm_mix(water,t->secondary,.23f*sun*sun+.27f*limb*limb);
-            if (dry) {
-                bool edge = !is_land(col+1,lat) || !is_land(col-1,lat) ||
-                            !is_land(col,lat+1) || !is_land(col,lat-1);
-                float du = u - floorf(u) - .5f, dv = v - lat - .5f;
-                float dot = limit(1.25f-4*(du*du+dv*dv),0,1);
-                dot = .55f + (dot-.55f)*limit(z*(1-north*north)*1.65f,0,1);
-                uint32_t base = fcm_mix(t->secondary,t->accent,sun);
-                rgb = fcm_mix(rgb,base,.23f+sun*.23f+dot*.38f);
-                if (edge) rgb = fcm_mix(rgb,coast,.18f+.37f*sun);
-            }
-            float gx = fabsf(u*(24.f/512)-roundf(u*(24.f/512)));
             float gy = fabsf(v*(24.f/512)-roundf(v*(24.f/512)));
-            float grid = limit(1-34*fminf(gx,gy),0,1);
-            rgb = fcm_mix(rgb,t->accent,grid*(dry?.17f:.33f)*z);
-            rgb = fcm_mix(rgb,t->accent,(.48f+sun*.47f)*limb*limb*limb);
-            if (map) {
-                rgb = fcm_mix(t->background,rgb,.43f+.44f*sun+limb*.16f);
-                rgb = weather_pixel(map,rgb,u,v,light);
+            float limb = 1-z;
+            int lat = (int)v;
+            for (int left=0; left<(off ? 2 : 1); ++left) {
+                float x = left ? -dx : dx;
+                float u = 256 + ((left ? -delta : delta) + lon) * (512/TAU);
+                int col = (int)floorf(u);
+                float sun = limit(.42f-.53f*x+.48f*y+.1f*z,0,1);
+                float light = 0;
+                if (map) {
+                    light = map->east*x + map->north*north + map->forward*forward;
+                    sun = .12f + .7f*limit(light+.15f,0,1);
+                }
+                bool dry = is_land(col,lat);
+                uint32_t rgb = fcm_mix(water,t->secondary,.23f*sun*sun+.27f*limb*limb);
+                if (dry) {
+                    bool edge = !is_land(col+1,lat) || !is_land(col-1,lat) ||
+                                !is_land(col,lat+1) || !is_land(col,lat-1);
+                    float du = u - floorf(u) - .5f, dv = v - lat - .5f;
+                    float dot = limit(1.25f-4*(du*du+dv*dv),0,1);
+                    dot = .55f + (dot-.55f)*limit(z*(1-north*north)*1.65f,0,1);
+                    uint32_t base = fcm_mix(t->secondary,t->accent,sun);
+                    rgb = fcm_mix(rgb,base,.23f+sun*.23f+dot*.38f);
+                    if (edge) rgb = fcm_mix(rgb,coast,.18f+.37f*sun);
+                }
+                float gx = fabsf(u*(24.f/512)-roundf(u*(24.f/512)));
+                float grid = limit(1-34*fminf(gx,gy),0,1);
+                rgb = fcm_mix(rgb,t->accent,grid*(dry?.17f:.33f)*z);
+                rgb = fcm_mix(rgb,t->accent,(.48f+sun*.47f)*limb*limb*limb);
+                if (map) {
+                    rgb = fcm_mix(t->background,rgb,.43f+.44f*sun+limb*.16f);
+                    rgb = weather_pixel(map,rgb,u,v,light);
+                }
+                row[left ? -off : off] = fcm_rgb565(rgb);
             }
-            row[i] = fcm_rgb565(rgb);
         }
     }
     fcm_circle(c,cx,cy,r,1.75f,t->accent,.9f);
@@ -941,8 +950,15 @@ static void observatory(FcmStage *s, void *state, Weather *weather)
     }
     o->clock = fcm_advance(s,o->clock,86400);
     o->time = (float)o->clock;
+    float old_gain=o->gain.value;
     fcm_spring(&o->gain,o->amplitude,22,s->input.seconds);
-    if (o->settled && o->theme==s->theme && o->scale==s->scale &&
+    /* Host stats, spring motion and globe inertia keep changing on Hold. */
+    bool held=s->paused && !s->input.studio && !s->input.remote &&
+              s->input.cpu<0 && s->input.ram<0 && !s->previous.pressed &&
+              !o->spin.coasting && !o->spin.grabbed && !o->spin.centered &&
+              (o->page==0 || old_gain==o->gain.value);
+    bool still=o->page==3 || o->page<0 || o->editor.open || held;
+    if (still && o->settled && o->theme==s->theme && o->scale==s->scale &&
         o->remote==s->input.remote && o->studio==s->input.studio &&
         !weather->place_reply &&
         (o->minute==weather->now || (o->page<0 && !o->site.active && !o->editor.open)) &&
@@ -979,7 +995,7 @@ static void observatory(FcmStage *s, void *state, Weather *weather)
     } else if (o->page>0) instrument(s,o,t);
     footer(s,t,o,weather->now);
     if (o->editor.open) location(s,o,weather);
-    o->settled = (o->page==3 || o->page<0 || o->editor.open) && editing==o->editor.open &&
+    o->settled = still && editing==o->editor.open &&
                  !o->editor.spin.coasting && !o->map.spin.coasting &&
                  !s->inspecting && !s->input.touch.pressed &&
                  o->tab.value==(float)o->page && fabsf(o->tab.velocity)<.00001f;

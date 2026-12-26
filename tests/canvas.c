@@ -101,6 +101,36 @@ static uint32_t random_word(void)
     return seed = seed * 1664525u + 1013904223u;
 }
 
+/* The rotated canvas uses the general pixel path. Compare it with the
+ * contiguous span, wide stroke and reflected ring paths on textured pixels. */
+static void raster_paths(void)
+{
+    enum { N=127, S=133 };
+    uint16_t plain[N*S], rotated[N*S];
+    FcmCanvas c[2];
+    assert(fcm_canvas(c,(FcmFrame){plain,N*S,S,N,N,false}));
+    assert(fcm_canvas(c+1,(FcmFrame){rotated,N*S,S,N,N,true}));
+    for (int y=0; y<N; ++y)
+        for (int x=0; x<N; ++x)
+            plain[y*S+x]=rotated[x*S+N-1-y]=(uint16_t)(random_word()>>16);
+    for (int i=0; i<2; ++i) {
+        FcmCanvas *p=&c[i];
+        fcm_circle(p,63,59,57,2,0x08beea,.34f);
+        fcm_clip(p,3,9,117,111);
+        fcm_circle(p,61,60,42,2,0xec9a27,.09f);
+        fcm_line(p,4,92,49,76,38,0x50ffff,.028f);
+        fcm_line(p,88.25f,53,79,102.5f,19,0x20ffff,.05f);
+        fcm_line(p,85,8,85,8,24,0xff8888,.65f);
+        fcm_box(p,42,11,4,96,0,0x030b18,0x030b18,.7f);
+        fcm_box(p,-3,40,54,22,5,0xe83629,0xe83629,.4f);
+        fcm_box(p,101,0,22,96,0,0x455123,0x236457,1);
+    }
+    assert(c[0].calls==8 && c[1].calls==8);
+    for (int y=0; y<N; ++y)
+        for (int x=0; x<N; ++x)
+            assert(plain[y*S+x]==rotated[x*S+N-1-y]);
+}
+
 static void clipping_stress(void)
 {
     enum { W=29, H=21 };
@@ -887,9 +917,57 @@ static void scene(void)
     free(state);
 }
 
+static bool render(FcmStage *s, void *state, FcmTouch touch)
+{
+    FcmInput in={.touch=touch,.seconds=.1f,.cpu=-1,.ram=-1};
+    assert(fcm_begin(s,view_frame(a),in));
+    fcm_app.frame(s,state,&weather);
+    fcm_end(s);
+    assert(!s->overflow && s->reused==(s->canvas.calls==0));
+    s->retained=!s->inspecting;
+    return s->reused;
+}
+
+static void hold_frames(void)
+{
+    const FcmTouch up={0}, run={1090,30,true};
+    for (int page=0; page<3; ++page) {
+        void *state=calloc(1,fcm_app.state_size);
+        assert(state);
+        FcmStage s={0};
+        assert(!render(&s,state,(FcmTouch){(uint16_t)(472+126*page),30,true}));
+        assert(!render(&s,state,up));
+        assert(!render(&s,state,run) && s.paused);
+        assert(!render(&s,state,up));
+        for (int i=0; i<30 && !s.reused; ++i) render(&s,state,up);
+        assert(s.reused && render(&s,state,up));
+        memcpy(b,a,sizeof a);
+        s.retained=false;
+        assert(!render(&s,state,up) && !memcmp(a,b,sizeof a));
+        assert(render(&s,state,up));
+
+        /* Playback is paused, but a fling or a gain change still animates. */
+        assert(!render(&s,state,(FcmTouch){710,250,true}));
+        assert(!render(&s,state,(FcmTouch){850,160,true}));
+        assert(!render(&s,state,(FcmTouch){850,160,false}));
+        assert(!render(&s,state,up));
+        memcpy(b,a,sizeof a);
+        assert(!render(&s,state,up) && memcmp(a,b,sizeof a));
+        for (int i=0; i<30 && !s.reused; ++i) render(&s,state,up);
+        assert(s.reused);
+        s.theme=FCM_APOLLO;
+        assert(!render(&s,state,up) && render(&s,state,up));
+        assert(!render(&s,state,run) && !s.paused);
+        assert(!render(&s,state,up) && !render(&s,state,up));
+        free(state);
+    }
+    puts("PASS: paused frames, globe inertia, gain motion and playback");
+}
+
 int main(void)
 {
     geometry();
+    raster_paths();
     clipping_stress();
     events();
     retained_frames();
@@ -905,6 +983,7 @@ int main(void)
     sky_layers();
     sky_controls();
     scene();
+    hold_frames();
     puts("PASS: canvas, clipping, input, inspection, tile deltas, weather grids and Observatory");
     return 0;
 }

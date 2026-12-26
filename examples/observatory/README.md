@@ -19,8 +19,10 @@ Tap **Aurora** to change satellites or
 the little **Downlink** plot to jump to **Scope**. In **Signal**, move
 across the waterfall to tune the center frequency, or up and down for
 gain. In **Scope**, drag the trace to set the cursor and gain. Drag around
-the gain dial to adjust either instrument. **Hold**
-freezes the simulation. Select a theme or change the simulation speed
+the gain dial to adjust either instrument. **Hold** freezes the simulation.
+On Android, once the controls and globe stop moving, Observatory reuses the
+paused frame. Touch a control or tap **Play** to resume drawing. Studio
+continues updating the Mac statistics. Select a theme or change the simulation speed
 along the bottom. Orbit and signal data are simulated. The Mac CPU and
 RAM readings in Studio are real: non-idle CPU ticks over the last sample
 and active, wired and compressed memory as a fraction of physical RAM.

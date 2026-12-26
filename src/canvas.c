@@ -46,6 +46,20 @@ static unsigned alpha(float a)
     return !(a > 0) ? 0 : a >= 1 ? 256 : (unsigned)(a * 256 + .5f);
 }
 
+/* The rounded channel sums fit in 16 bits. Share the ink products
+ * and rounding constants across a run of full-coverage pixels. */
+typedef struct { unsigned r, g, b, m; } Tint;
+static inline Tint tint(unsigned ink, unsigned a)
+{
+    return (Tint){(ink>>11)*a+128, ((ink>>5)&63)*a+128, (ink&31)*a+128, 256-a};
+}
+
+static inline uint16_t over(unsigned p, Tint t)
+{
+    unsigned r=(p>>11)*t.m+t.r, g=((p>>5)&63)*t.m+t.g, b=(p&31)*t.m+t.b;
+    return (uint16_t)(((r>>8)<<11)|((g>>8)<<5)|(b>>8));
+}
+
 uint32_t fcm_mix(uint32_t a, uint32_t b, float fraction)
 {
     unsigned n = alpha(fraction), m = 256 - n;
@@ -100,6 +114,16 @@ void fcm_box(FcmCanvas *c, int x, int y, int w, int h, int r,
     int y0 = clamp(y, c->top, c->bottom), y1 = clamp((int64_t)y + h, y0, c->bottom);
     r = clamp(r, 0, (w < h ? w : h) / 2);
     unsigned a = alpha(opacity);
+    /* The waterfall paints thousands of narrow, constant-color spans.
+     * Compute the tint once and let the compiler blend four lanes together. */
+    if (!r && top==bottom && a<256 && !c->frame.clockwise && x1-x0==4) {
+        Tint t=tint(fcm_rgb565(top),a);
+        for (int j=y0; j<y1; ++j) {
+            uint16_t *p=c->frame.pixels+(size_t)j*c->frame.stride+x0;
+            for (int i=0; i<4; ++i) p[i]=over(p[i],t);
+        }
+        return;
+    }
     for (int j = y0; j < y1; ++j) {
         int v = j - y;
         uint32_t rgb = top == bottom || h == 1 ? top : fcm_mix(top, bottom, (float)v / (float)(h - 1));
@@ -120,10 +144,18 @@ void fcm_box(FcmCanvas *c, int x, int y, int w, int h, int r,
         if (top != bottom && v > 0 && v < h-1) {
             uint16_t shades[4];
             for (int i=0; i<4; ++i) shades[i] = shade(rgb,i,j);
-            for (int i=l; i<u; ++i) plot(c,i,j,shades[i&3],a);
-        } else if (a == 256 && !c->frame.clockwise) {
+            if (a==256 && !c->frame.clockwise) {
+                uint16_t *row=c->frame.pixels+(size_t)j*c->frame.stride;
+                for (int i=l; i<u; ++i) row[i]=shades[i&3];
+            } else for (int i=l; i<u; ++i) plot(c,i,j,shades[i&3],a);
+        } else if (!c->frame.clockwise) {
             uint16_t *row = c->frame.pixels + (size_t)j * c->frame.stride;
-            for (int i = l; i < u; ++i) row[i] = ink;
+            if (a==256) {
+                for (int i = l; i < u; ++i) row[i] = ink;
+            } else {
+                Tint t=tint(ink,a);
+                for (int i=l; i<u; ++i) row[i]=over(row[i],t);
+            }
         } else {
             for (int i = l; i < u; ++i) plot(c, i, j, ink, a);
         }
@@ -132,13 +164,11 @@ void fcm_box(FcmCanvas *c, int x, int y, int w, int h, int r,
 
 static bool coord(float v) { return fabsf(v) <= 1048576; }
 
-/* Scan the shorter cross-section of a round-capped line, even on a diagonal. */
-void fcm_line(FcmCanvas *c, float x, float y, float x1, float y1,
-              float width, uint32_t rgb, float opacity)
+/* Scan the shorter cross-section of a round-capped line, even on a diagonal.
+ * Separate the common thin-stroke loop from the wide-stroke shortcut. */
+static inline void stroke(FcmCanvas *c, float x, float y, float x1, float y1,
+                          float width, uint32_t rgb, float opacity, bool wide)
 {
-    if (!(width > 0 && opacity > 0) || !coord(width) || !coord(x) || !coord(y) ||
-        !coord(x1) || !coord(y1)) return;
-    ++c->calls;
     bool flip = fabsf(y1 - y) > fabsf(x1 - x);
     float u = flip ? y : x, v = flip ? x : y;
     float du = (flip ? y1 : x1) - u, dv = (flip ? x1 : y1) - v;
@@ -152,17 +182,65 @@ void fcm_line(FcmCanvas *c, float x, float y, float x1, float y1,
     hi = flip ? c->right : c->bottom;
     uint16_t ink = fcm_rgb565(rgb);
     float pad = radius * sqrtf(1 + slope * slope);
+    /* Use the interior shortcut only for short, nondegenerate segments
+     * near the origin, where rounding is well below the 1/8-pixel inset. */
+    wide = wide && length2<=4096 && fabsf(u)<=4096 && fabsf(v)<=4096 && length2>1e-12f;
+    Tint t0=tint(ink,alpha(opacity));
     for (int i = start; i < end; ++i) {
         float a = (float)i - u, mid = v + a * slope;
         int first = clamp((int)(mid - pad), lo, hi);
         int last = clamp((int)(mid + pad) + 1, first, hi);
-        for (int j = first; j < last; ++j) {
-            float b = (float)j - v, t = fminf(1, fmaxf(0, (a * du + b * dv) * inv));
-            float dx = a - t * du, dy = b - t * dv;
-            float cover = radius - sqrtf(dx * dx + dy * dy);
-            if (cover > 0) plot(c, flip ? j : i, flip ? i : j, ink, alpha(fminf(1, cover) * opacity));
+        int left=last, right=last;
+        if (wide && first<last) {
+            /* A disc centered on the segment lies within its stroke.
+             * Leave the antialiasing ramp and 1/8 pixel to the edge loop. */
+            float at=fminf(1,fmaxf(0,a/du)), d=a-du*at;
+            float r=radius-1.125f, center=v+dv*at;
+            float span=sqrtf(fmaxf(0,r*r-d*d));
+            left=clamp((int)ceilf(center-span),first,last);
+            right=clamp((int)floorf(center+span)+1,left,last);
+            if (span==0 || right<=left) left=right=last;
+        }
+        if (right>left) {
+            size_t stride=c->frame.stride;
+            if (flip) {
+                uint16_t *p=c->frame.pixels+i*stride;
+                for (int k=left; k<right; ++k) p[k]=over(p[k],t0);
+            } else {
+                uint16_t *p=c->frame.pixels+i;
+                for (int k=left; k<right; ++k) p[k*stride]=over(p[k*stride],t0);
+            }
+        }
+        /* With no interior span, the first pass covers the entire slice. */
+        for (int until=left; ; until=last) {
+            for (int j = first; j < until; ++j) {
+                float b = (float)j - v, t = fminf(1, fmaxf(0, (a * du + b * dv) * inv));
+                float dx = a - t * du, dy = b - t * dv;
+                float cover = radius - sqrtf(dx * dx + dy * dy);
+                if (cover > 0) plot(c, flip ? j : i, flip ? i : j, ink, alpha(fminf(1, cover) * opacity));
+            }
+            if (until==last) break;
+            first=right;
         }
     }
+}
+
+void fcm_line(FcmCanvas *c, float x, float y, float x1, float y1,
+              float width, uint32_t rgb, float opacity)
+{
+    if (!(width > 0 && opacity > 0) || !coord(width) || !coord(x) || !coord(y) ||
+        !coord(x1) || !coord(y1)) return;
+    ++c->calls;
+    if (width>=16 && width<=64 && !c->frame.clockwise)
+        stroke(c,x,y,x1,y1,width,rgb,opacity,true);
+    else
+        stroke(c,x,y,x1,y1,width,rgb,opacity,false);
+}
+
+static inline void pair(uint16_t *p, ptrdiff_t off, Tint t)
+{
+    p[off]=over(p[off],t);
+    p[-off]=over(p[-off],t);
 }
 
 void fcm_circle(FcmCanvas *c, float x, float y, float r, float w, uint32_t rgb, float opacity)
@@ -172,6 +250,33 @@ void fcm_circle(FcmCanvas *c, float x, float y, float r, float w, uint32_t rgb, 
     uint16_t ink = fcm_rgb565(rgb);
     bool solid = w >= 2 * r;
     float outer = r + .5f + (solid ? 0 : w * .5f), inner = solid ? -1 : r - .5f - w * .5f;
+    if (alpha(opacity)<=2) return; /* 2 * 63 < the rounding step of 128 */
+    if (w==2 && r>=32 && r<=512 && r==(int)r && x==(int)x && y==(int)y &&
+        x-outer>=c->left && x+outer<c->right && y-outer>=c->top && y+outer<c->bottom &&
+        !c->frame.clockwise) {
+        /* Reflect just one octant for fully visible two-pixel rings. */
+        ptrdiff_t s=(ptrdiff_t)c->frame.stride;
+        uint16_t *p=c->frame.pixels + (size_t)y*c->frame.stride + (int)x;
+        for (int j=0; j<=outer; ++j) {
+            float d=(float)(j*j);
+            int last=(int)sqrtf(outer*outer-d);
+            if (last<j) break;
+            int first=(int)sqrtf(fmaxf(0,inner*inner-d));
+            for (int i=first>j ? first : j; i<=last; ++i) {
+                float dist=sqrtf((float)(i*i)+d);
+                unsigned a=alpha(opacity*fminf(1,fminf(outer-dist,dist-inner)));
+                if (a<=2) continue;
+                Tint t=tint(ink,a);
+                pair(p,j*s+i,t);
+                if (j) pair(p,j*s-i,t);
+                if (i!=j) {
+                    pair(p,i*s+j,t);
+                    if (j) pair(p,i*s-j,t);
+                }
+            }
+        }
+        return;
+    }
     int y0 = clamp((int)(y - outer), c->top, c->bottom);
     int y1 = clamp((int)(y + outer) + 1, y0, c->bottom);
     for (int j = y0; j < y1; ++j) {

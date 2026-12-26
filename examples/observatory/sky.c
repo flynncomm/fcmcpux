@@ -560,24 +560,27 @@ static void starfield(FcmStage *s, SkyView *v, const FcmTheme *t, const Horizon 
     SkyPoint target={0};
     const SkyObject *o=&sky_objects[v->selected];
     bool visible=chart && project(view,sky_basis(o->ra,o->dec).sight,k,&target) && in_chart(target);
+    /* Declination separation is a lower bound on angular separation.
+     * Include the whole screen and the outer glow of the Galactic equator. */
+    float reach=hypotf(fmaxf(CX,VIEW_W-CX),fmaxf(CY,VIEW_H-CY))+20;
+    float arc=2*atanf(reach/k);
+    float radius=arc/RAD;
     if (chart) {
         fcm_profile(s,"Reference circles");
-        /* Invert the projection at the farthest corner, allowing for the
-         * glow of the Galactic equator outside the frame. */
-        float reach=hypotf(fmaxf(CX,VIEW_W-CX),fmaxf(CY,VIEW_H-CY))+20;
-        float arc=2*atanf(reach/k);
-        grid(c,v,view,k,arc/RAD);
+        grid(c,v,view,k,radius);
         guides(c,v,view,k,arc,h);
         extent(c,o,view,k);
     }
     fcm_profile(s,"Catalog objects");
     v->caption_count=0;
+    int last_label=-1;
     /* Draw the brightest objects and the guided tour last. */
     for (int i=sky_count-1; i>=0; --i) {
         const SkyObject *p=&sky_objects[i];
         SkyPoint q;
-        if ((visible && i==v->selected) || !sky_matches(p,v->filter) ||
+        if (fabsf(p->dec-v->dec)>radius || (visible && i==v->selected) || !sky_matches(p,v->filter) ||
             !project(view,sky_basis(p->ra,p->dec).sight,k,&q) || !on_screen(q)) continue;
+        if (last_label<0 && in_chart(q)) last_label=i;
         marker(c,p,view,q,v);
     }
     if (!chart) return;
@@ -586,8 +589,9 @@ static void starfield(FcmStage *s, SkyView *v, const FcmTheme *t, const Horizon 
         ground(c,view,k,h);
     }
     fcm_profile(s,"Chart labels");
-    for (int i=0; i<sky_count && v->caption_count<10; ++i) {
+    for (int i=0; i<=last_label && v->caption_count<10; ++i) {
         const SkyObject *p=&sky_objects[i];
+        if (fabsf(p->dec-v->dec)>radius) continue;
         if (i==v->selected || (!p->messier && !*p->name && v->zoom<2) || !sky_matches(p,v->filter)) continue;
         SkyPoint q;
         if (!project(view,sky_basis(p->ra,p->dec).sight,k,&q) || !in_chart(q)) continue;
