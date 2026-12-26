@@ -11,7 +11,9 @@ import re
 import struct
 import threading
 import time
-from urllib.request import Request, urlopen
+from urllib.request import Request
+
+import download
 
 SWPC = "https://services.swpc.noaa.gov/"
 URLS = (SWPC + "json/ovation_aurora_latest.json",
@@ -151,10 +153,7 @@ def decode(kind, data):
 
 def fetch(kind):
     request = Request(URLS[kind], headers={"User-Agent": "FCMCPUx-Observatory/0.3 (flynncomm.com)"})
-    with urlopen(request, timeout=10) as response:
-        data = response.read(LIMIT+1)
-    if len(data) > LIMIT:
-        raise ValueError("Large NOAA response")
+    data = download.read(request, LIMIT, timeout=10)
     if data.startswith(b"\x1f\x8b"):
         with gzip.GzipFile(fileobj=io.BytesIO(data)) as stream:
             data = stream.read(LIMIT+1)

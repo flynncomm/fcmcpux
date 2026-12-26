@@ -50,22 +50,31 @@ def download(url, out):
     out.write(json.dumps(rows, sort_keys=True, separators=(",", ":")).encode())
 
 
+def checksum(path):
+    digest = sha256()
+    with path.open("rb") as source:
+        while block := source.read(1024 * 1024):
+            digest.update(block)
+    return digest.hexdigest()
+
+
 def inputs(cache, fetch):
     cache.mkdir(parents=True, exist_ok=True)
     for name, (url, expected) in INPUTS.items():
         path = cache / name
-        if fetch and not path.exists():
+        actual = checksum(path) if path.exists() or not fetch else None
+        if actual == expected:
+            continue
+        if fetch:
             with tempfile.TemporaryDirectory(dir=cache) as tmp:
                 part = Path(tmp) / name
                 with part.open("wb") as out:
                     download(url, out)
-                part.replace(path)
-        digest = sha256()
-        with path.open("rb") as source:
-            while block := source.read(1024 * 1024):
-                digest.update(block)
-        if digest.hexdigest() != expected:
-            raise ValueError(f"{name}: {digest.hexdigest()} differs from the snapshot; see PLACES.md")
+                actual = checksum(part)
+                if actual == expected:
+                    part.replace(path)
+                    continue
+        raise ValueError(f"{name}: {actual} differs from the snapshot; see PLACES.md")
 
 
 def position(lat, lon):
@@ -190,7 +199,7 @@ def generate(cache):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cache", type=Path, default=ROOT / "build/places/data")
-    parser.add_argument("--fetch", action="store_true", help="download missing pinned inputs")
+    parser.add_argument("--fetch", action="store_true", help="download missing or mismatched pinned inputs")
     parser.add_argument("--check", action="store_true", help="compare with the checked-in data")
     args = parser.parse_args()
     try:

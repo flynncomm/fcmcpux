@@ -13,7 +13,7 @@
 
 static atomic_int stalls, waiting, unblocked, paused_meta, meta_ready;
 static atomic_int fail_alloc, fail_start;
-static int mismatch;
+static int mismatch, fail_copy;
 
 static int cwd_info(int pid, int flavor, uint64_t arg, void *data, int size)
 {
@@ -30,6 +30,11 @@ static void *allocate(size_t n, size_t size)
 {
     if (atomic_exchange(&fail_alloc,0)) return NULL;
     return calloc(n,size);
+}
+static char *copy_name(const char *name)
+{
+    if (fail_copy && !--fail_copy) return NULL;
+    return strdup(name);
 }
 static int create(pthread_t *thread, const pthread_attr_t *attr,
                   void *(*entry)(void *), void *arg)
@@ -69,12 +74,14 @@ static int slow_meta(int fd, const char *name, struct attrlist *attr, void *out,
 #define readdir slow_read
 #define getattrlistat slow_meta
 #define calloc allocate
+#define strdup copy_name
 #define pthread_create create
 #define proc_pidinfo cwd_info
 #include "examples/dashboard.c"
 #undef proc_pidinfo
 #undef pthread_create
 #undef calloc
+#undef strdup
 #undef readdir
 #undef getattrlistat
 
@@ -97,6 +104,69 @@ static void idle(void)
         }
     }
 }
+
+static void address_retry(void)
+{
+    Entry entries[]={{.name="one"}, {.name="two"}, {.name="three"}};
+    Directory d={.folders=3,.entries=entries};
+    fail_copy=2;
+    locate(&d,0);
+    for (int i=0;i<3;++i) assert(!entries[i].lot.address);
+    locate(&d,0);
+    for (int i=0;i<3;++i) {
+        int slot=entries[i].lot.address-1;
+        assert(slot==grid_address(i,3));
+        assert(!strcmp(d.map->pages[0].name[slot],entries[i].name));
+    }
+    forget(d.map);
+    puts("PASS: failed name copy retries without publishing partial lot addresses");
+}
+
+static void observe_once(Directory *d, double now)
+{
+    watch(d,0,now);
+    idle();
+    assert(d->watch);
+    watch(d,0,now+.1);
+    assert(!d->watch && !d->pending);
+}
+
+static void recovery(void)
+{
+    char root[]="watch-test.XXXXXX", folder[64], moved[64];
+    assert(mkdtemp(root));
+    snprintf(folder,sizeof folder,"%s/listing",root);
+    snprintf(moved,sizeof moved,"%s/away",root);
+    assert(!mkdir(folder,0700));
+    Directory *d=calloc(1,sizeof *d);
+    assert(d);
+    request(d,folder,false);
+    finish(d,folder);
+    assert(!rename(folder,moved));
+    observe_once(d,1);
+    assert(d->watch_error && !d->error);
+    assert(!rename(moved,folder));
+    observe_once(d,2);
+    assert(!d->watch_error && !d->error);
+
+    request(d,moved,false); /* Failed navigation must survive a good observation. */
+    idle();
+    collect(d);
+    observe_once(d,3);
+    assert(d->error && !d->watch_error && !strcmp(d->path,folder));
+    request_mode(d,folder,false,true);
+    finish(d,folder);
+    assert(!rename(folder,moved));
+    observe_once(d,4);
+    assert(d->watch_error);
+    assert(!mkdir(folder,0700)); /* New inode: leave the recursive snapshot stale. */
+    observe_once(d,5);
+    assert(!d->watch_error && !d->error && d->stale && d->tree);
+    directory_close(d);
+    assert(!rmdir(folder) && !rmdir(moved) && !rmdir(root));
+    puts("PASS: watcher recovery preserves navigation errors and stale tree snapshots");
+}
+
 int main(void)
 {
     char cwd[PATH_MAX];
@@ -208,4 +278,6 @@ int main(void)
     directory_close(d);
     idle();
     puts("PASS: replacement behind blocked read, 120 overlapping changes, four reusable workers idle");
+    address_retry();
+    recovery();
 }

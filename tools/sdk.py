@@ -17,7 +17,7 @@ HEADERS = ("fcmcpux.h", "fcmcpux_terminal.h", "fcmcpux_raylib.h", "fcmcpux_displ
            "fcmcpux_canvas.h", "fcmcpux_stage.h", "fcmcpux_app.h")
 STUDIO = ("fcm", "include/fcmcpux_canvas.h", "include/fcmcpux_stage.h", "include/fcmcpux_app.h", "src/canvas.c",
           "src/stage.c", "tools/studio/worker.c", "tools/studio/starter.c",
-          "tools/studio/runtime.py", "tools/studio/studio.py", "tools/studio/weather.py",
+          "tools/studio/runtime.py", "tools/studio/studio.py", "tools/studio/weather.py", "tools/studio/download.py",
           "tools/studio/index.html", "tools/studio/project.py", "tools/studio/places.py", "tools/sky.py", "tools/gazetteer.py",
           "tests/canvas.c", "tests/studio.py", "tests/WeatherTest.java", "tests/require_assert.h")
 OBSERVATORY = ("README.md", "app.c", "app.h", "fcm.json", "land.inc", "tiles.h", "weather.h",
@@ -25,7 +25,7 @@ OBSERVATORY = ("README.md", "app.c", "app.h", "fcm.json", "land.inc", "tiles.h",
                "locator.c", "gazetteer.h", "gazetteer.c", "gazetteer.inc", "PLACES.md",
                "android/AndroidManifest.xml", "android/native.c",
                "android/ObservatoryActivity.java", "android/WeatherFeeds.java", "android/Contacts.java",
-               "android/Places.java", "android/res/drawable/orbit.xml")
+               "android/FrameClock.java", "android/Places.java", "android/res/drawable/orbit.xml")
 DISPLAY = ("demo.c", "pattern.h", "nucleo/.gitignore", "nucleo/Makefile",
            "nucleo/main.c", "nucleo/memory.ld", "p4/.gitignore", "p4/CMakeLists.txt",
            "p4/sdkconfig.defaults", "p4/dependencies.lock", "p4/main/CMakeLists.txt",

@@ -3,10 +3,7 @@ import json
 import urllib.parse
 import urllib.request
 
-
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args):
-        return None
+import download
 
 
 def results(data):
@@ -45,10 +42,5 @@ def search(query):
     url = "https://photon.komoot.io/api/?" + urllib.parse.urlencode(
         {"q": query, "limit": 4, "lang": "en"})
     request = urllib.request.Request(url, headers={
-        "User-Agent": "FCMCPUx-Observatory/0.3 (https://github.com/flynncomm-llc/fcmcpux)",
-        "Cache-Control": "no-store"})
-    with urllib.request.build_opener(NoRedirect).open(request, timeout=8) as response:
-        data = response.read(65537)
-    if len(data) > 65536:
-        raise ValueError("Large place response")
-    return results(data)
+        "User-Agent": "FCMCPUx-Observatory/0.3 (https://github.com/flynncomm-llc/fcmcpux)"})
+    return results(download.read(request, 65536, timeout=8))

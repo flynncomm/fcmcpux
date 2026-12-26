@@ -78,10 +78,11 @@ python3 -B tools/gazetteer.py --fetch --check
 python3 -B tools/gazetteer.py --check
 ```
 
-The first command downloads missing inputs (about 440 MB) into
-`build/places/data`. The second uses that cache offline. Set `--cache`
-to use another directory. The script verifies each SHA-256 before reading
-the input. Some upstream URLs serve changing snapshots, especially the
+The first command downloads missing or mismatched inputs (about 440 MB
+for a fresh cache) into `build/places/data`. Only downloads that match
+the pinned SHA-256 replace cached files. The second command verifies and
+uses that cache offline. Set `--cache` to use another directory.
+Some upstream URLs serve changing snapshots, especially the
 daily GeoNames export. If an input changes, exact reproduction requires
 the original cached snapshot. To adopt an update, review its terms and
 fields, update the corresponding pin in `tools/gazetteer.py`, regenerate

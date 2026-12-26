@@ -399,8 +399,10 @@ $(BUILD)/test-failures.o: tests/failures.c $(RAYLIB)/raylib.h
 $(BUILD)/test-failures: $(BUILD)/test-failures.o $(BUILD)/session.o $(filter-out %.o,$(GRID)) \
                         $(TERM_LIB) $(VT_LIB) $(LIB) $(RAY)
 	$(call link,$(PLATFORM_LIBS) $(FONT_LIBS))
-.PHONY: check check-desktop smoke-input smoke-live desktop-tests
-check: test test-display test-canvas test-studio test-terminal test-vterm $(HOST_TESTS) $(BUILD)/test-clay-host
+.PHONY: check check-desktop smoke-input smoke-live desktop-tests test-tools
+test-tools:
+	python3 -B tests/maintenance.py
+check: test test-tools test-display test-canvas test-studio test-terminal test-vterm $(HOST_TESTS) $(BUILD)/test-clay-host
 	$(BUILD)/test-consumer
 	$(BUILD)/test-clay-host
 	$(BUILD)/test-allocation
@@ -484,6 +486,7 @@ help:
 	    '  test-display    Check SPI, capture, overlays and S3 touch drawing offline' \
 	    '  test-canvas     Check graphics, input, Observatory and Studio tiles offline' \
 	    '  test-studio     Check live C rebuilds, inspection and replay without a device' \
+	    '  test-tools      Check backup and gazetteer handling with offline fixtures' \
 	    '  ./fcm dev       Start Studio with Observatory; ./fcm devices lists USB targets' \
 	    '  demo-display    Save remote.ppm, capture.ppm, overlay.ppm and s3.ppm in $(BUILD)/' \
 	    '  display-kit     Package the C11 display sources, board projects and Android sample' \

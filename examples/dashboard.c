@@ -39,7 +39,7 @@ struct Directory {
     int count, folders, top, page;
     Map *map;
     double path_since;
-    bool error, dotfiles, list, tree, over_tower, stale;
+    bool error, watch_error, dotfiles, list, tree, over_tower, stale;
     int tracking;
     bool known, sampled;
     Scan *pending, *watch, *cwd;
@@ -462,9 +462,43 @@ static void locate(Directory *d, int first)
         if (items[i].lot.address) continue;
         int slot=grid_address(i,n);
         while (used[slot]) slot=(slot+1)%GRID_TOWERS;
+        p->name[slot]=strdup(items[i].name);
+        if (!p->name[slot]) {
+            /* Use the grid's default layout for this frame. A partial page
+             * would skip the retry and disagree with the visible lot labels. */
+            for (int k=0;k<n;++k) items[k].lot.address=0;
+            return;
+        }
         used[slot]=true;
         items[i].lot.address=(uint8_t)(slot+1);
-        p->name[slot]=strdup(items[i].name);
+    }
+}
+
+static void observed(Directory *d, const Directory *r)
+{
+    if (d->pending || strcmp(r->path,d->path)) return;
+    /* A successful observation clears only a watcher failure. It says
+     * nothing about a previous attempt to open a different directory. */
+    d->watch_error=r->error;
+    if (r->error) return;
+    if (r->stamp.st_dev!=d->stamp.st_dev || r->stamp.st_ino!=d->stamp.st_ino ||
+#ifdef __APPLE__
+        r->stamp.st_mtimespec.tv_sec!=d->stamp.st_mtimespec.tv_sec ||
+        r->stamp.st_mtimespec.tv_nsec!=d->stamp.st_mtimespec.tv_nsec
+#else
+        r->stamp.st_mtime!=d->stamp.st_mtime
+#endif
+        ) {
+        /* Recursive scans always require an explicit request. */
+        if (d->tree) d->stale=true;
+        else request(d,d->path,d->dotfiles);
+    } else if (!d->tree && r->top+r->count<=d->folders) {
+        for (int i=0;i<r->count;++i) {
+            Entry *e=&d->entries[r->top+i];
+            if (strcmp(r->entries[i].name,e->name)) break;
+            e->lot.value=r->entries[i].lot.value;
+            e->lot.partial=r->entries[i].lot.partial;
+        }
     }
 }
 
@@ -500,30 +534,7 @@ static void watch(Directory *d, int pid, double now)
     }
     Scan *s=d->watch;
     if (s && atomic_load(&s->ready)) {
-        Directory *r=&s->result;
-        if (!d->pending && !strcmp(r->path,d->path)) {
-            if (r->error) d->error=true;
-            else if (r->stamp.st_dev!=d->stamp.st_dev || r->stamp.st_ino!=d->stamp.st_ino ||
-#ifdef __APPLE__
-                     r->stamp.st_mtimespec.tv_sec!=d->stamp.st_mtimespec.tv_sec ||
-                     r->stamp.st_mtimespec.tv_nsec!=d->stamp.st_mtimespec.tv_nsec
-#else
-                     r->stamp.st_mtime!=d->stamp.st_mtime
-#endif
-                     ) {
-                /* Recursive scans always require an explicit request. */
-                if (d->tree) d->stale=true;
-                else request(d,d->path,d->dotfiles);
-            }
-            else if (!d->tree && r->top+r->count<=d->folders) {
-                for (int i=0;i<r->count;++i) {
-                    Entry *e=&d->entries[r->top+i];
-                    if (strcmp(r->entries[i].name,e->name)) break;
-                    e->lot.value=r->entries[i].lot.value;
-                    e->lot.partial=r->entries[i].lot.partial;
-                }
-            }
-        }
+        observed(d,&s->result);
         drop_scan(s);
         d->watch=NULL;
     }
@@ -745,8 +756,9 @@ void files(Type *t, FcmRect r, Directory *d, bool interactive)
 {
     grid_heading(t,r,"FILESYSTEM","");
     int left=r.x+r.width-202;
-    if (d->pending || d->error || d->stale)
-        label(t,d->pending ? "SCANNING" : d->error ? "CANNOT OPEN" : "STALE",r.x+140,r.y+10,13,amber);
+    bool failed=d->error || d->watch_error;
+    if (d->pending || failed || d->stale)
+        label(t,d->pending ? "SCANNING" : failed ? "CANNOT OPEN" : "STALE",r.x+140,r.y+10,13,amber);
     else if (d->tracking && left>r.x+174)
         file_detail(t,d->path,r.x+140,r.y+10,left-r.x-146,GetTime()-d->path_since,muted);
     else shaped_label(t,folder_name(d),r.x+140,r.y+10,left-r.x-146,14,muted,false);

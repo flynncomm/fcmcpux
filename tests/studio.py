@@ -26,6 +26,7 @@ import runtime as rt
 import weather
 import places
 import project
+from download import NoRedirect
 
 FCM = [sys.executable, "-B", ROOT / "fcm"]
 ENV = dict(os.environ, ADB="/no/implicit/device")
@@ -158,6 +159,35 @@ def run(*args, fails=False, timeout=20):
     return result.stderr if fails else result.stdout
 
 
+def browser_http():
+    assert studio.authority(80) == "127.0.0.1"
+    assert studio.authority(8123) == "127.0.0.1:8123"
+    assert 0 < studio.Handler.timeout <= 30
+    # Exercise a default-port browser's headers on an unprivileged test socket.
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(studio.Handler, "timeout", .2))
+        server = stack.enter_context(studio.ThreadingHTTPServer(("127.0.0.1", 0), studio.Handler))
+        server.server_port = 80
+        server.preview = studio.Preview()
+        server.offline = True
+        thread = threading.Thread(target=server.serve_forever, args=(.02,), daemon=True)
+        thread.start()
+        stack.callback(thread.join)
+        stack.callback(server.shutdown)
+        local = "127.0.0.1"
+        for host, origin, status in ((local, local, 204), (local + ":80", local, 204),
+                                     (local, local + ":81", 400), (local + ":81", local, 400)):
+            http = HTTPConnection(*server.server_address, timeout=3)
+            stack.callback(http.close)
+            http.request("POST", "/control", '{"theme":1}', {
+                "Host": host, "Origin": "http://" + origin, "X-FCM": "studio"})
+            response = http.getresponse()
+            assert response.status == status
+            response.read()
+        assert http.sock.recv(1) == b""  # Idle HTTP/1.1 connection was released.
+    print("PASS: Studio default port, explicit port and idle connection timeout")
+
+
 def place_fixture():
     def point(xy, **props):
         return {"geometry": {"type": "Point", "coordinates": xy}, "properties": props}
@@ -245,8 +275,10 @@ def place_controls():
         request(400, {})
         download.assert_not_called()
         download.return_value = io.BytesIO(place_fixture().encode())
+        download.return_value.status = 200
         query["query"] = "Café & Park"
         assert json.loads(request(200)) == matches
+        opener.assert_called_once_with(NoRedirect)
         url = urlsplit(download.call_args.args[0].full_url)
         assert (url.scheme, url.netloc, url.path) == ("https", "photon.komoot.io", "/api/")
         assert parse_qs(url.query) == {"q": [query["query"]], "limit": ["4"], "lang": ["en"]}
@@ -287,6 +319,20 @@ def weather_packets(java_jar=None):
     assert packets[2][5:] == struct.pack(">4sIHHBBBB", b"TEST", utc, 12800, 9500, 98, 14, 22, 2)
     assert packets[3][-3:] == bytes([9,255,17]) and packets[4][5:] == bytes([1,0,3])
     assert packets[5][-4:] == struct.pack(">I", 13000)
+    with patch("urllib.request.build_opener") as opener:
+        reply = opener.return_value.open.return_value = io.BytesIO(feeds[4].encode())
+        reply.status = 200
+        assert weather.fetch(4) == (utc, packets[4])
+        opener.assert_called_once_with(NoRedirect)
+        assert NoRedirect().redirect_request() is None
+        reply = opener.return_value.open.return_value = io.BytesIO(feeds[4].encode())
+        reply.status = 302
+        try:
+            weather.fetch(4)
+        except ValueError as error:
+            assert "302" in str(error)
+        else:
+            raise AssertionError("Accepted redirected weather data")
     assert [weather.condition(s) for s in ("-RA BR","FZRA","VCTS","FG","")] == [1,2,3,4,0]
     oval["coordinates"][0] = oval["coordinates"][1]
     invalid = (json.dumps(oval), radio.replace("-178", "-180"), metar.splitlines()[0],
@@ -317,6 +363,7 @@ def check_android(jar, feeds, invalid, packets):
                         "-d", work, ROOT / "examples/observatory/android/WeatherFeeds.java",
                         ROOT / "examples/observatory/android/Places.java",
                         ROOT / "examples/observatory/android/Contacts.java",
+                        ROOT / "examples/observatory/android/FrameClock.java",
                         ROOT / "tests/WeatherTest.java"], check=True)
         subprocess.run([java / "java", "-cp", os.pathsep.join((jar, folder)),
                         "com.flynncomm.fcmcpux.observatory.WeatherTest", work], check=True)
@@ -615,11 +662,24 @@ def weather_session(root):
 
 def session(app, trace):
     source = app.read_text()
-    proc = subprocess.Popen([*FCM, "dev", "--no-open", "--app", app, "--record", trace],
+    proc = subprocess.Popen([*FCM, "dev", "--no-open", "--offline", "--app", app, "--record", trace],
                             env=ENV, stdout=subprocess.PIPE, text=True)
+    lines = []
+    started = threading.Event()
+
+    def capture():
+        for line in proc.stdout:
+            lines.append(line)
+            if len(lines) == 2:
+                started.set()
+        started.set()
+
+    reader = threading.Thread(target=capture, daemon=True)
+    reader.start()
+    http = None
     try:
-        assert "Studio" in proc.stdout.readline()
-        url = urlsplit(proc.stdout.readline().strip())
+        assert started.wait(20) and len(lines) >= 2 and "Studio" in lines[0], lines
+        url = urlsplit(lines[1].strip())
         assert url.hostname == "127.0.0.1" and url.port
         http = HTTPConnection(url.hostname, url.port, timeout=5)
         headers = {"X-FCM": "studio"}
@@ -666,7 +726,7 @@ def session(app, trace):
         send({"scale": 999}, 400)
         send({"touch": [1200, 0, 1]}, 400)
         first = until(lambda f: f["recording"] and f["name"] == "Meter")
-        assert first["cpu"] == first["ram"] == -1 and not first["updated"]
+        assert first["offline"] and first["cpu"] == first["ram"] == -1 and not first["updated"]
         send({"speed": 4, "scale": .9, "inspect": 1})
         until(lambda f: f["inspect"] and f["speed"] == 4)
         send({"touch": [133, 460, 1]})
@@ -718,11 +778,21 @@ def session(app, trace):
         header.write_text('#define LABEL "Changed include"\n')
         until(lambda f: any(r["id"] == "Changed include" for r in f["regions"]))
         descriptor.write_text(json.dumps(dict(schema=1, services=[])))
-        http.close()
     finally:
-        proc.send_signal(signal.SIGINT)
-        output, _ = proc.communicate(timeout=10)
-        app.write_text(source)
+        if http:
+            http.close()
+        try:
+            proc.send_signal(signal.SIGINT)
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+            raise
+        finally:
+            app.write_text(source)
+            reader.join(timeout=5)
+            proc.stdout.close()
+    output = "".join(lines)
     assert proc.returncode == 0 and "state preserved" in output and "state reset" in output, output
 
 
@@ -734,6 +804,7 @@ if len(sys.argv) == 3 and sys.argv[1] == "--weather-java":
 if len(sys.argv) != 1:
     sys.exit("Usage: tests/studio.py [--weather-java PATH_TO_ANDROID_JSON_JAR]")
 preview_input()
+browser_http()
 place_controls()
 device_link()
 with tempfile.TemporaryDirectory(prefix="Studio test ") as tmp:

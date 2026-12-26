@@ -17,6 +17,24 @@ public final class WeatherTest {
     }
 
     public static void main(String[] args) throws Exception {
+        FrameClock clock = new FrameClock();
+        long now = 1000000000L;
+        if (!clock.due(now) || clock.advance(now, false) != 0 || clock.delayMillis(false) != 0)
+            throw new AssertionError("Initial frame");
+        if (clock.due(now + 8000000L) || !clock.due(now + 16000000L))
+            throw new AssertionError("Active frame pacing");
+        clock.advance(now += 800000000L, false);
+        if (clock.delayMillis(true) != 500) throw new AssertionError("Retained frame still on vsync");
+        if (Math.abs(clock.advance(now += 500000000L, false) - .5f) > .001f || clock.delayMillis(true) != 500)
+            throw new AssertionError("Idle clock lost elapsed time");
+        if (!clock.due(now += 20000000L)) throw new AssertionError("Waiting on idle timer after input");
+        clock.advance(now, true);
+        if (clock.delayMillis(true) != 0) throw new AssertionError("Touch did not wake");
+        clock.advance(now += 800000000L, false);
+        if (clock.delayMillis(false) != 0) throw new AssertionError("Redraw did not wake");
+        clock.reset();
+        if (clock.advance(now + 5000000000L, false) != 0) throw new AssertionError("Counted paused time");
+        System.out.println("PASS: Android active and idle scheduling, touch wake-up and pause");
         Contacts contacts = new Contacts();
         contacts.set(10, 20, true);
         contacts.set(12, 26, false);
@@ -77,7 +95,7 @@ public final class WeatherTest {
                 // Invalid shape, missing data or unavailable reading.
             }
         }
-        WeatherFeeds w = new WeatherFeeds();
+        WeatherFeeds w = new WeatherFeeds(() -> {});
         try {
             if (w.begin(3, 10) != 3 || w.begin(3, 20) != 0) throw new AssertionError("In flight");
             w.complete(new WeatherFeeds.Result(0, new byte[1], 30000), true);

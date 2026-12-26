@@ -328,8 +328,14 @@ class Preview:
             return phone
 
 
+def authority(port):
+    # Browsers omit the default HTTP port from Host and Origin.
+    return "127.0.0.1" if port == 80 else f"127.0.0.1:{port}"
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    timeout = 10  # Bound idle keep-alives and stalled reads and writes.
 
     def log_message(self, *args):
         pass
@@ -348,9 +354,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def allowed(self, page=False):
         # Loopback only. Reject foreign Host names and cross-origin browser requests.
-        host = f"127.0.0.1:{self.server.server_port}"
-        return (self.headers.get("Host") == host and
-                self.headers.get("Origin", "http://" + host) == "http://" + host and
+        port = self.server.server_port
+        hosts = ("127.0.0.1", "127.0.0.1:80") if port == 80 else (authority(port),)
+        origin = self.headers.get("Origin")
+        return (self.headers.get("Host") in hosts and
+                (origin is None or origin in ("http://" + host for host in hosts)) and
                 (page or self.headers.get("X-FCM") == "studio"))
 
     def do_GET(self):
@@ -369,6 +377,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.close_connection = True
                 raise ValueError
             data = self.rfile.read(length)
+            if len(data) != length:
+                self.close_connection = True
+                raise ValueError
             if not self.allowed():
                 raise ValueError
             if self.path == "/places" and not self.server.offline:
@@ -486,7 +497,7 @@ def dev(args, program):
         stack.callback(server.shutdown)
         device = Device(stack, args)
         feeds = None
-        url = f"http://127.0.0.1:{server.server_port}/"
+        url = f"http://{authority(server.server_port)}/"
         print(f"FCMCPUx Studio · {builds.worker.app['name']} · {builds.ms} ms\n{url}", flush=True)
         if not args.no_open:
             webbrowser.open(url)

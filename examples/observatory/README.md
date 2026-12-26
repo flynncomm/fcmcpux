@@ -200,7 +200,9 @@ the initial downloads. Source timestamps are UTC and publication can lag.
   products in memory for the life of the activity.
 - After the tab animation settles, Observatory reuses the rendered globe
   until an input, a display setting, a product update or the UTC minute
-  changes. Retry scheduling and the simulation clock continue to run.
+  changes. On Android, an idle view checks the clock and retries about
+  twice a second. A touch, location reply or completed weather request
+  wakes it for the next display frame.
 
 ## The edit loop
 

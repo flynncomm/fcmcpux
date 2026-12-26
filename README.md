@@ -337,7 +337,9 @@ Left-drag selects text.
 **TREE BYTES** is a snapshot. A change to the listed directory marks it
 **STALE**. Changes deeper inside a tree can go undetected. Recursive
 measurement always needs an explicit request. While a scan runs or if it
-fails, the previous successful listing stays visible.
+fails, the previous successful listing stays visible. If the displayed
+folder temporarily disappears, **CANNOT OPEN** clears when the observer
+can read it again. A failed navigation still needs a successful scan.
 
 ## Checks
 
@@ -345,6 +347,7 @@ fails, the previous successful listing stays visible.
 | --- | --- |
 | `make -j4 check-sdk` | Verify the display source kit, macOS starter archive, native linkage, local app signing and safe SDK updates. No window or PTY. |
 | `make test-display` | Check packets, touch, capture, rotated and padded buffers, overlays and P4 recovery after a damaged command. No board or downloads. |
+| `make test-tools` | Check backup drive selection, copy verification and gazetteer retries with offline fixtures. No research data or external drive needed. |
 | `make test-canvas test-studio` | Test the optional canvas, widgets, Observatory, input ownership, delayed USB replies, tile updates, live recompilation, inspection and deterministic replay. No phone or browser. |
 | `make -j4 check strict desktop-tests` | Run headless tests and strict Apple Clang checks; build the window tests without launching them. |
 | `make -j4 check-desktop` | Run the headless and window suites in sequence on a 2× Mac. Keep each window focused. The fault tests deliberately log initialization errors. |
@@ -410,12 +413,18 @@ checkout. Do not publish the trial profiles, local paths or captures.
 
 On the research Mac, `python3 -B tools/research.py` prints the entry count,
 logical bytes and free space. After closing all experiments, use
-`--copy /Volumes/NAME/NEW-DIRECTORY` with a new private directory on a
-separate external physical disk. Use `--verify` with the same path for a
-fresh comparison. The tool checks SHA-256 on read-back, file lengths,
-permissions and empty directories. It refuses same-volume copies, links,
-disk images and ambiguous physical storage. A successful local rebuild
-provides no protection against loss of the SSD.
+`--copy /Volumes/NAME/NEW-DIRECTORY` with a new directory on a separate
+external physical disk. Use a direct path and a filesystem that supports
+private directories (mode `0700`) and Unix file permissions. The tool
+checks all physical drives behind both volumes, including APFS backing
+stores. It rejects shared drives, ambiguous storage, disk images, links
+and nested mounts.
+
+The copy checks SHA-256 on read-back, file lengths, permissions and empty
+directories. It syncs files and directories and requests a final drive
+flush on macOS. If copying fails, keep the original and retry in a fresh
+directory. After ejecting and reconnecting the disk, use `--verify` with
+the same path for a fresh comparison.
 
 ## Sharing and upgrading
 

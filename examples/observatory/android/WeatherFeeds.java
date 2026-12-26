@@ -38,8 +38,11 @@ final class WeatherFeeds {
     private static final int[] PERIOD = {300,120,300,120,120,120};
     private final long[] due = new long[URLS.length];
     private final ExecutorService pool = Executors.newFixedThreadPool(3);
+    private final Runnable wake;
     final ConcurrentLinkedQueue<Result> ready = new ConcurrentLinkedQueue<>();
     int failed;
+
+    WeatherFeeds(Runnable wake) { this.wake = wake; }
 
     static final class Result {
         final int kind;
@@ -72,6 +75,7 @@ final class WeatherFeeds {
                     Log.w("Observatory", "Weather product " + kind + ": " + e);
                 }
                 ready.add(new Result(kind, packet, SystemClock.elapsedRealtime()));
+                wake.run();
             });
         }
     }

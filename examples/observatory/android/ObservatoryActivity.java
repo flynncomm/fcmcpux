@@ -47,12 +47,14 @@ public final class ObservatoryActivity extends Activity implements
 
     private static final int W = 1200, H = 540, REUSED = 1 << 16;
     private SurfaceView panel;
-    private long handle, last, activeUntil;
+    private long handle;
+    private final FrameClock frames = new FrameClock();
     private boolean running, ready, connect;
     private Link link;
     private int finger = -1;
     private final Contacts contacts = new Contacts();
-    private final WeatherFeeds weather = (options() & 1) != 0 ? new WeatherFeeds() : null;
+    private final WeatherFeeds weather = (options() & 1) != 0
+            ? new WeatherFeeds(() -> runOnUiThread(this::schedule)) : null;
     private final boolean usbButton = (options() & 2) != 0;
     private AlertDialog picker;
     private long nextSearch;
@@ -103,6 +105,10 @@ public final class ObservatoryActivity extends Activity implements
     }
 
     private void schedule() {
+        schedule(0);
+    }
+
+    private void schedule(long delayMillis) {
         Choreographer clock = Choreographer.getInstance();
         clock.removeFrameCallback(this);
         if (!ready || !running || link != null) return;
@@ -110,14 +116,14 @@ public final class ObservatoryActivity extends Activity implements
             connect = false;
             link = new Link();
             link.start();
-        } else clock.postFrameCallback(this);
+        } else clock.postFrameCallbackDelayed(this, delayMillis);
     }
 
     private void stopLink() {
         if (picker != null) picker.dismiss();
         if (link != null) link.cancel();
         link = null;
-        last = 0;
+        frames.reset();
         finger = -1;
         contacts.clear();
         invalidate(handle);
@@ -144,7 +150,7 @@ public final class ObservatoryActivity extends Activity implements
     @Override public void surfaceChanged(SurfaceHolder h, int f, int w, int height) {
         cancelGesture();
         invalidate(handle);
-        last = 0;
+        frames.reset();
         ready = w == W && height == H;
         schedule();
     }
@@ -155,28 +161,22 @@ public final class ObservatoryActivity extends Activity implements
     }
     @Override public void doFrame(long now) {
         if (!running || !ready || link != null) return;
-        // A retained scene can sleep between gestures and data updates.
-        if (last==0 || finger>=0 || contacts.pending()) activeUntil = now+750000000L;
-        boolean idle = now>activeUntil && (weather == null || weather.ready.isEmpty());
-        if (last == 0 || now-last >= (idle ? 500000000L : 15000000L)) {
-            float dt = last == 0 ? 0 : (now-last)*1e-9f;
-            last = now;
-            int utc = 0, failed = 0;
-            if (weather != null) {
-                utc = (int)(System.currentTimeMillis()/60000L);
-                WeatherFeeds.Result result;
-                while ((result = weather.ready.poll()) != null)
-                    weather.complete(result, update(handle, utc, result.packet));
-                failed = weather.failed;
-            }
-            long status = draw(handle, panel.getHolder().getSurface(), dt, contacts.sample(), utc, failed);
-            int request = (int)status & ~REUSED;
-            if (weather != null && request != 0) weather.request(request);
-            int ticket = (int)(status >>> 32);
-            if (ticket != 0) address(ticket);
-            if ((status & REUSED) == 0) activeUntil = now+750000000L;
+        if (!frames.due(now)) { schedule(); return; }
+        float dt = frames.advance(now, finger >= 0 || contacts.pending());
+        int utc = 0, failed = 0;
+        if (weather != null) {
+            utc = (int)(System.currentTimeMillis()/60000L);
+            WeatherFeeds.Result result;
+            while ((result = weather.ready.poll()) != null)
+                weather.complete(result, update(handle, utc, result.packet));
+            failed = weather.failed;
         }
-        schedule();
+        long status = draw(handle, panel.getHolder().getSurface(), dt, contacts.sample(), utc, failed);
+        int request = (int)status & ~REUSED;
+        if (weather != null && request != 0) weather.request(request);
+        int ticket = (int)(status >>> 32);
+        if (ticket != 0) address(ticket);
+        schedule(frames.delayMillis((status & REUSED) != 0));
     }
 
     private void showPicker(AlertDialog dialog, int ticket) {
@@ -185,7 +185,8 @@ public final class ObservatoryActivity extends Activity implements
             if (picker == d) {
                 picker = null;
                 place(handle, -ticket, 0, 0);
-                last = 0;
+                frames.reset();
+                schedule();
             }
         });
         dialog.show();
@@ -196,7 +197,8 @@ public final class ObservatoryActivity extends Activity implements
         picker = null;
         dialog.dismiss();
         place(handle, ticket, match.lat, match.lon);
-        last = 0;
+        frames.reset();
+        schedule();
     }
 
     private void address(int ticket) {
@@ -304,6 +306,7 @@ public final class ObservatoryActivity extends Activity implements
             finger = -1;
         }
         contacts.set(x,y,finger >= 0);
+        if (action == MotionEvent.ACTION_DOWN) schedule(); // Interrupt a delayed frame.
         return true;
     }
 

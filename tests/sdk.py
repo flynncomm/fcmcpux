@@ -69,6 +69,7 @@ def display_kit(work, version):
     assert "PASS: Android" in run("make", "check", cwd=android)
     assert "apk.py observatory" in run("make", "-n", "observatory", cwd=android)
     for item in ("examples/observatory/android/WeatherFeeds.java", "examples/observatory/android/Contacts.java",
+                 "examples/observatory/android/FrameClock.java", "tools/studio/download.py",
                  "examples/observatory/android/Places.java", "tools/studio/places.py",
                  "examples/observatory/observer.c", "examples/observatory/observer.h",
                  "examples/observatory/locator.c", "examples/observatory/gazetteer.c",
@@ -186,12 +187,17 @@ def test(work):
         lib, *info["graphics_ldflags"], "-o", "console", cwd=work)
     run("./console", "--check", cwd=work)
     print("PASS: standalone C11, C++17, headless linking and JSON build instructions")
+    pcdir = sdk / "lib/pkgconfig"
+    assert (pcdir / "fcmcpux.pc").is_file()
     if shutil.which("pkg-config"):
-        pc = dict(env, PKG_CONFIG_PATH=str(sdk / "lib/pkgconfig"))
+        pc = dict(env, PKG_CONFIG_PATH="", PKG_CONFIG_LIBDIR=str(pcdir))
+        assert run("pkg-config", "--modversion", "fcmcpux", settings=pc).strip() == info["version"]
         flags = run("pkg-config", "--cflags", "--libs", "fcmcpux", settings=pc)
         run("cc", app / "main.c", *shlex.split(flags), "-o", "pkg-console", cwd=work)
         run("./pkg-console", "--check", cwd=work)
         print("PASS: relocated pkg-config consumer")
+    else:
+        print("SKIP: pkg-config unavailable; relocated pkg-config consumer not compiled")
 
     # Simulate an older, intact SDK in a customized application.
     main = fresh / "main.c"
