@@ -6,6 +6,7 @@ FCMCPUx is an [MIT-licensed](LICENSE) C11 framework for building native
 consoles. Use the five-panel layout, terminal model and cached raylib
 renderer together or independently. The [portable display module](#embedded-displays)
 also works without a graphics library or an OS. The public headers work from C++.
+See [Footprint](#footprint) for measured code sizes, memory use and downloads.
 
 ## Run Observatory in Studio
 
@@ -625,6 +626,126 @@ On AArch64 with **Arm NEON**, the row comparison skips matching blocks of
 16 cells. A portable C implementation handles other targets. Each optimized
 routine must match the portable implementation and demonstrate a repeatable
 speed improvement on real hardware.
+
+## Footprint
+
+FCMCPUx's own modules compiled to **28,152 bytes of machine code**.
+A program that filled one pixel through the display API linked 4,992 of
+those bytes. Adding the canvas and a button brought that to 18,596 bytes.
+Both programs linked only `libSystem` dynamically.
+
+These measurements use [revision `fda2d6d`](https://github.com/flynncomm-llc/fcmcpux/commit/fda2d6ddd92c8889fae20d13a978d6afec134bfc).
+The macOS build targeted arm64 and macOS 13.0 with Apple Clang 21.0.0
+and `-O2`. Sizes vary with the toolchain, target and APIs used.
+
+### Framework and desktop SDK
+
+The 16 files in `src/` and `include/` contain 2,011 lines including
+comments and blank lines. Object sizes include constants, symbols and
+relocations. The last column counts only the Mach-O `__TEXT,__text`
+section. The source count includes the four-line `src/clay.c` wrapper;
+the compiled Clay implementation appears separately in the SDK breakdown.
+
+| Framework component | Source bytes | Object bytes | Machine code bytes |
+| --- | ---: | ---: | ---: |
+| Canvas, widgets and application interface | 30,288 | 20,560 | 13,604 |
+| Terminal model | 17,966 | 9,616 | 4,860 |
+| Layout, changed spans and cached surfaces | 14,667 | 10,048 | 4,696 |
+| Portable display and touch protocol | 13,357 | 7,560 | 4,992 |
+| **Total** | **76,278** | **47,784** | **28,152** |
+
+The [desktop SDK](#embedding) bundles the framework and its dependencies
+in `build/sdk/lib/libfcmcpux.a`. The linker selects individual object files.
+
+| Static library contents | Bytes | Share |
+| --- | ---: | ---: |
+| raylib including GLFW | 2,455,072 | 85.02% |
+| Clay | 180,024 | 6.23% |
+| Archive index, headers and alignment | 126,416 | 4.38% |
+| libvterm | 78,272 | 2.71% |
+| FCMCPUx | 47,784 | 1.65% |
+| **Total** | **2,887,568** | **100%** |
+
+We compiled and ran each program below. Linker maps identify the code
+drawn from the SDK, including dependencies. Executable sizes include
+the program itself, data, file headers, alignment and linking metadata.
+
+| macOS program | Machine code from SDK, bytes | Executable bytes |
+| --- | ---: | ---: |
+| Empty `main` | 0 | 16,848 |
+| Display fill | 4,992 | 34,144 |
+| Display, canvas and button | 18,596 | 52,368 |
+| Terminal model and libvterm | 49,996 | 108,320 |
+| Panel layout and Clay | 113,264 | 185,312 |
+| [Combined headless consumer](tests/consumer.c) | 182,280 | 262,824 |
+
+The [graphical starter](tools/starter/main.c) linked a 1,193,448-byte
+executable. Its link map omitted raylib's audio and 3D model objects.
+The locally signed `Console.app` totaled 1,253,244 bytes including licenses.
+
+### Memory per instance
+
+The portable display, canvas and stage use caller-owned storage and make
+no heap allocations. On this build `sizeof(FcmDisplay)` was 64 bytes and
+`sizeof(FcmStage)` was 2,464 bytes, including its 56-byte `FcmCanvas`.
+Budget separately for pixels: a tightly packed RGB565 frame takes two
+bytes per pixel, or 768,000 bytes at 800 × 480 and 1,296,000 at 1200 × 540.
+
+For the desktop components we summed the requested sizes of live heap
+allocations at each step. Clearing the terminal's history released
+7,128,000 bytes. Destroying each instance released all remaining allocations.
+
+| Desktop component and state | Live bytes requested |
+| --- | ---: |
+| Five-panel layout including Clay's arena | 5,785,448 |
+| 99 × 20 terminal, empty | 308,933 |
+| Same terminal with 1,500 scrollback lines | 7,436,933 |
+| After clearing scrollback | 308,933 |
+
+These counts exclude allocator overhead, graphics resources and other
+process memory. See the [application measurements](#application-measurements)
+for the physical footprint of the running console and its child processes.
+
+### Source tree and downloads
+
+The 216 tracked files totaled 18,936,444 bytes. Observatory's three generated
+tables accounted for 14,222,083 bytes of C source and `assets/` for another
+3,438,612 bytes. The desktop SDK excludes both. The portable display kit
+includes Studio and the Observatory example with its offline data.
+
+| Package | Compressed bytes | Sum of unpacked file sizes, bytes |
+| --- | ---: | ---: |
+| `fcmcpux-sdk.tar.gz` with starter | 1,146,130 | 3,099,098 |
+| `fcmcpux-display.tar.gz` | 4,992,132 | 14,888,668 |
+
+To check sizes on your Mac, build both packages and read the `__text`
+size for each portable object with the Xcode Command Line Tools:
+
+```sh
+make -j4 BUILD=build/footprint package display-kit
+wc -c build/footprint/sdk/lib/libfcmcpux.a build/footprint/fcmcpux-*.tar.gz
+size -m build/footprint/display.o build/footprint/canvas.o build/footprint/stage.o
+```
+
+### Observatory on Android
+
+Offline data occupied **8,161,871 bytes (97.00%)** of the signed ARM64
+[Observatory test APK](examples/observatory/README.md). The remaining
+252,032 bytes covered code, other data, resources and packaging.
+We matched each compiled table byte for byte against a distinct range
+of the packaged native library built with Android NDK r28c and `-O3 -flto`.
+The [place index](examples/observatory/PLACES.md) and [Sky catalog](examples/observatory/SKY.md)
+each store repeated labels once and refer to them with 32-bit offsets.
+
+| APK contents | Bytes |
+| --- | ---: |
+| 182,755 places and their names | 5,227,830 |
+| ZIP areas, shorelines and land mask | 1,080,548 |
+| 22,846 Sky objects and their labels | 1,853,493 |
+| Remaining native code, data and library metadata | 172,561 |
+| Android bytecode (`classes.dex`) | 35,212 |
+| Resources, licenses, signing and packaging | 44,259 |
+| **Total** | **8,413,903** |
 
 ## GRID rendering measurements
 
