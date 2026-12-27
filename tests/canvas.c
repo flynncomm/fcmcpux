@@ -3,6 +3,9 @@
 #include "observer.h"
 #include "gazetteer.h"
 #include "scope.h"
+#include "solar_radio.h"
+#include "missions.h"
+#include "motion.h"
 #ifdef FCM_GLOBE_VULKAN
 #include "android/globe.h"
 #endif
@@ -810,6 +813,267 @@ static void put32(uint8_t *p, unsigned n)
     for (int i=0; i<4; ++i) p[i]=(uint8_t)(n>>(24-8*i));
 }
 
+static void put_double(uint8_t *p, double value)
+{
+    uint64_t bits;
+    memcpy(&bits,&value,sizeof bits);
+    put32(p,(unsigned)(bits>>32));
+    put32(p+4,(unsigned)bits);
+}
+
+static void mission_touch(FcmStage *s, LaunchView *v, int x, int y, bool down)
+{
+    FcmInput input={.seconds=.05f,.touch={(uint16_t)x,(uint16_t)y,down}};
+    assert(fcm_begin(s,view_frame(a),input));
+    launch_view(s,v,fcm_theme(0),&weather,(Site){0});
+    fcm_end(s);
+    assert(!s->overflow);
+}
+
+static void mission_products(void)
+{
+    Weather *w=&weather;
+    memset(w,0,sizeof *w);
+    Missions *m=&w->missions;
+    Elements e=spacecraft[ISS].seed;
+    w->now=(unsigned)(e.epoch/60);
+    unsigned now=w->now*60;
+    assert(LAUNCHES==20 && DSN==21 && FLEET==22 && BOOSTER==23 && PRODUCTS==24);
+    memset(data,0,MAX_UPDATE);
+    data[0]=LAUNCHES;
+    put32(data+1,w->now);
+    data[5]=1;
+    data[21]=1;
+    put32(data+22,now+1);
+    put32(data+34,now);
+    data[42]=GO;
+    put32(data+45,12300000);
+    put32(data+49,6100000);
+    memcpy(data+53,"2026-123",8);
+    memcpy(data+62,"TEST",4);
+    data[422]=1;
+    put32(data+423,604800);
+    memcpy(data+427,"LIFTOFF",7);
+    for (size_t i=0; i<459; ++i) assert(!weather_update(w,data,i));
+    assert(!m->count && weather_update(w,data,459));
+    assert(m->count==1 && !strcmp(m->launches[0].name,"TEST") && m->launches[0].plan[0].offset==0);
+    w->second=2;
+    assert(m->launches[0].status==GO && weather_available(w,LAUNCHES));
+    data[42]=SUCCESS;
+    data[458]='?';
+    assert(!weather_update(w,data,459));
+    data[458]=0;
+    data[5]=2;
+    memcpy(data+459,data+6,453);
+    assert(!weather_update(w,data,912) && m->launches[0].status==GO);
+    data[5]=1;
+    put32(data+45,18000001);
+    assert(!weather_update(w,data,459) && w->generation==1);
+
+    /* Extended rows must be complete before replacing the old schedule. */
+    put32(data+45,12300000);
+    data[5]=129;
+    memset(data+459,0,453);
+    data[459]=data[460]=1;
+    memcpy(data+461,"aBCD_67-901",11);
+    memcpy(data+501,"Feed",4);
+    memcpy(data+565,"Brief",6);
+    data[571]=1;
+    put32(data+572,now);
+    memcpy(data+576,"News",5);
+    for (size_t i=459; i<581; ++i) assert(!weather_update(w,data,i));
+    data[461]='/';
+    assert(!weather_update(w,data,581));
+    data[461]='a';
+    data[460]=4;
+    assert(!weather_update(w,data,581));
+    data[460]=1;
+    data[571]=26;
+    assert(!weather_update(w,data,581));
+    data[571]=1;
+    put32(data+572,now+361);
+    assert(!weather_update(w,data,581));
+    put32(data+572,now);
+    assert(!m->launches[0].videos && w->generation==1 && weather_update(w,data,581));
+    const Launch *launch=&m->launches[0];
+    assert(!strcmp(launch->description,"Brief") && launch->videos==1 && launch->reports==1);
+    assert(!strcmp(launch->video[0].url,"https://www.youtube.com/watch?v=aBCD_67-901"));
+    assert(!strcmp(launch->history[0].text,"News") && launch->history[0].at==now);
+
+    memset(data+5,0,160);
+    data[0]=DSN;
+    put32(data+5,now+1);
+    data[10]=26;
+    data[11]=DOWNLINK;
+    put32(data+12,(2640u<<16)|290);
+    memcpy(data+16,"KPLO",4);
+    data[28]='X';
+    put_double(data+33,8500000);
+    put_double(data+41,-95);
+    put_double(data+49,364976);
+    assert(!weather_update(w,data,56) && weather_update(w,data,57));
+    assert(m->signals==1 && m->links[0].rate==8500000 && m->links[0].km==364976);
+    put32(data+5,now);
+    assert(!weather_update(w,data,57)); /* regression within the same minute */
+    put32(data+5,now+2);
+    put_double(data+33,nan(""));
+    assert(!weather_update(w,data,57) && m->timestamp==now+1);
+    put_double(data+33,8192);
+    data[11]=IDLE;
+    memset(data+16,0,17);
+    assert(!weather_update(w,data,57) && m->links[0].rate==8500000);
+    w->second=46;
+    assert(weather_available(w,DSN));
+    w->second=47;
+    assert(!weather_available(w,DSN) && m->links[0].wind==-1);
+    put_double(data+33,-1);
+    put_double(data+41,-1000);
+    put_double(data+49,0);
+    memmove(data+10,data+9,48);
+    data[9]=255;
+    data[59]=23;
+    memcpy(data+60,"Engineering Upgrades",21);
+    assert(!weather_update(w,data,123) && weather_update(w,data,124));
+    assert(m->links[0].wind==23 && !strcmp(m->links[0].activity,"Engineering Upgrades"));
+    data[58]=255;
+    assert(!weather_update(w,data,124) && m->links[0].wind==23);
+    data[59]=255;
+    assert(weather_update(w,data,124) && m->links[0].wind==-1);
+
+    memset(data+5,0,218);
+    data[0]=FLEET;
+    put32(data+5,101784);
+    double gp[]={e.epoch,e.motion,e.eccentricity,e.inclination,e.node,e.perigee,e.anomaly,e.bstar};
+    for (int i=0; i<8; ++i) put_double(data+9+i*8,gp[i]);
+    memcpy(data+73,"2026-123A",9);
+    memcpy(data+86,"OBJECT A",8);
+    assert(weather_update(w,data,114) && m->satellites==1);
+    memcpy(data+114,data+5,109);
+    data[86]='Z';
+    assert(!weather_update(w,data,223) && m->objects[0].name[0]=='O');
+    data[81]=0;
+    assert(!weather_update(w,data,114));
+    Tracking track={.mask=10,.frequency=2};
+    tracking_object(&track,&m->objects[0]);
+    m->objects[0].elements.epoch-=1;
+    tracking_prepare(&track,w,(Site){0},false);
+    assert(track.valid && track.satellite==SPACECRAFT && track.model.elements.epoch==e.epoch);
+    assert(!strcmp(tracking_name(&track),"OBJECT A") && track.mask==10 && track.frequency==2);
+    assert(w->request==1u<<FLEET && !strcmp(tracking_source(&track,w),"CELESTRAK"));
+    m->objects[0].elements.epoch+=2;
+    tracking_prepare(&track,w,(Site){0},false);
+    assert(track.valid && track.model.elements.epoch==e.epoch+1);
+
+    /* Two coincident subpoints. Drag and cancel cannot select either. */
+    m->objects[1]=m->objects[0];
+    ++m->objects[1].catalog;
+    strcpy(m->objects[1].designator,"2026-123B");
+    m->satellites=2;
+    FcmStage stage={0};
+    LaunchView v={.mode=OBJECTS};
+    for (int i=0; i<36; ++i) mission_touch(&stage,&v,0,0,false);
+    assert(!v.globe.seeking && v.catalog==101784);
+    mission_touch(&stage,&v,601,253,true);
+    mission_touch(&stage,&v,0,0,false);
+    assert(v.catalog==101785);
+    mission_touch(&stage,&v,601,253,true);
+    mission_touch(&stage,&v,601,253,false);
+    assert(v.catalog==101784);
+    mission_touch(&stage,&v,601,253,true);
+    fcm_cancel(&stage);
+    mission_touch(&stage,&v,0,0,false);
+    assert(v.catalog==101784);
+    mission_touch(&stage,&v,601,253,true);
+    mission_touch(&stage,&v,662,270,true);
+    mission_touch(&stage,&v,601,253,false);
+    assert(v.catalog==101784);
+
+    data[0]=BOOSTER;
+    put32(data+1,25787011);
+    size_t n=5+4*FLIGHT_SECONDS;
+    for (int i=0; i<FLIGHT_SECONDS; ++i) put32(data+5+i*4,(300u<<16)|15000);
+    put32(data+5+4*194,UINT32_MAX);
+    assert(!weather_update(w,data,n-1) && weather_update(w,data,n));
+    assert(m->height[194]==GAP && m->speed[193]==15000 && weather_available(w,BOOSTER));
+    put32(data+n-4,65535);
+    assert(!weather_update(w,data,n) && m->height[426]==300 && w->generation==7);
+    memset(w,0,sizeof *w);
+    puts("PASS: bounded mission updates, atomic rejection, DSN age, launch selection and webcast gaps");
+}
+
+static size_t radio_packet(int kind, uint64_t start)
+{
+    /* A peak in bin 120 straddles a UTC minute boundary. Bin 61 has no data. */
+    size_t size=40+200*605;
+    memset(data,0,size);
+    data[0]=(uint8_t)kind;
+    put32(data+1,(unsigned)((start+899750)/60000));
+    put32(data+5,(unsigned)(start>>32));
+    put32(data+9,(unsigned)start);
+    data[13]=1;
+    data[14]=44;
+    data[15]=200;
+    memcpy(data+16,"BIR 01",6);
+    for (int j=0; j<200; ++j) {
+        uint8_t *q=data+40+j*605;
+        put32(q,45000+125*j+(j>120?2000:0));
+        q[4]=123;
+        for (int i=0; i<300; ++i) {
+            if (i==61) continue;
+            q[5+2*i]=(uint8_t)(i==120?(j==50?199:147):124);
+            q[6+2*i]=11;
+        }
+    }
+    return size;
+}
+
+static void radio_products(void)
+{
+    Weather *w=&weather;
+    w->now=29972000;
+    uint64_t start=(w->now-16)*60000ULL+59000;
+    size_t size=radio_packet(SPECTRUM,start);
+    assert(size<=MAX_UPDATE && weather_update(w,data,size));
+    Spectrum *r=&w->spectra[0];
+    assert(w->at[SPECTRUM]==w->now-1 && r->start_ms==start && !strcmp(r->receiver,"BIR 01"));
+    assert(r->count==200 && r->bins==300 && r->strongest==120);
+    assert(r->activity[61]<0 && r->activity[119]==1 && fabsf(r->activity[120]-24.26f)<.001f);
+    assert(r->channels[50].khz==51250 && r->channels[50].offset[120]==11);
+    unsigned generation=w->generation;
+    assert(!weather_update(w,data,size-1) && !weather_update(w,data,size+1));
+    data[size-1]=12;
+    data[40+4]=87;
+    assert(!weather_update(w,data,size) && r->channels[0].median==123);
+    data[size-1]=11;
+    data[40+5+2*61+1]=1;
+    assert(!weather_update(w,data,size)); /* offset on a missing peak */
+    data[40+5+2*61+1]=0;
+    put32(data+40+605,45000);
+    assert(!weather_update(w,data,size)); /* duplicate kHz */
+    radio_packet(SPECTRUM,start);
+    data[39]=1;
+    assert(!weather_update(w,data,size));
+    data[39]=0;
+    data[16]='%';
+    assert(!weather_update(w,data,size));
+    radio_packet(SPECTRUM,start);
+    put32(data+1,w->now);
+    assert(!weather_update(w,data,size)); /* end must come from the FITS clock */
+    radio_packet(SPECTRUM,start-5);
+    assert(!weather_update(w,data,size) && w->generation==generation && r->start_ms==start);
+    radio_packet(BURST,start);
+    assert(!weather_update(w,data,size));
+    radio_packet(BURST,1716029100387ULL);
+    assert(weather_update(w,data,size) && weather_available(w,BURST));
+    assert(w->spectra[1].start_ms==1716029100387ULL && r->start_ms==start);
+    w->now+=59;
+    w->failed=1u<<SPECTRUM;
+    assert(!strcmp(weather_status(w,SPECTRUM),"CACHED"));
+    ++w->now;
+    assert(!strcmp(weather_status(w,SPECTRUM),"STALE") && weather_available(w,BURST));
+    memset(w,0,sizeof *w);
+}
+
 static void products(void)
 {
     Weather *w=&weather;
@@ -1003,6 +1267,8 @@ static void native_globe(void)
 static void scene(void)
 {
     weather.now=29972000;
+    size_t nradio=radio_packet(SPECTRUM,(weather.now-15)*60000ULL+500);
+    assert(weather_update(&weather,data,nradio));
     assert(fcm_app.abi==APP_ABI && fcm_app.stage_size==sizeof(FcmStage));
     void *state = calloc(1,fcm_app.state_size);
     assert(state);
@@ -1026,6 +1292,7 @@ static void scene(void)
                     if (!strcmp(s.regions[i].id,regions[page+1])) found = true;
                 assert(found);
                 if (page==0 || page==2) assert(weather.request==(1u<<GP));
+                else if (page==1) assert(weather.request==((1u<<SPECTRUM)|(1u<<XRAY)));
                 else assert((weather.request!=0)==(page==3));
                 if (RASTER_SCALE==1) {
                     size_t n = encode_tiles(data,a,b);
@@ -1035,7 +1302,7 @@ static void scene(void)
         }
     }
     free(state);
-    weather.now=0;
+    memset(&weather,0,sizeof weather);
 }
 
 static void orbital_mechanics(void)
@@ -1141,11 +1408,15 @@ static void orbit_controls(void)
     orbit_touch(&s,&v,site,0,0,false);
     assert(!v.archive && v.at==weather.now*60.0+58 && v.schedule.count);
     double live=v.at;
+    orbit_tap(&s,&v,site,170,110);
+    assert(v.chooser && !strcmp(tracking_reference(&v),"ARISS VOICE"));
     orbit_tap(&s,&v,site,1095,30);
     ++weather.now;
     weather.second=1;
     orbit_touch(&s,&v,site,0,0,false);
-    assert(s.paused && v.at==live);
+    assert(v.chooser && s.paused && v.at==live);
+    orbit_tap(&s,&v,site,170,110);
+    assert(!v.chooser && s.paused && v.at==live);
     orbit_touch(&s,&v,site,772,450,true);
     orbit_touch(&s,&v,site,917,450,false);
     assert(v.at==round(live+v.period/2));
@@ -1175,6 +1446,9 @@ static void orbit_controls(void)
     orbit_tap(&s,&v,site,180,100);
     orbit_tap(&s,&v,site,430,380);
     assert(v.satellite==GOES18 && v.zoom==1 && weather.request==1u<<(GP+GOES18));
+    assert(tracking_mhz(&v)==1694.1 && !strcmp(tracking_reference(&v),"HRIT / EMWIN"));
+    tracking_cycle_frequency(&v);
+    assert(tracking_mhz(&v)==1686.6 && !strcmp(tracking_reference(&v),"GOES GRB"));
     orbit_tap(&s,&v,site,180,100);
     orbit_tap(&s,&v,site,730,180);
     assert(v.satellite==LANDSAT8 && v.scene.path==41 && v.scene.row==36);
@@ -1190,12 +1464,7 @@ static void orbit_controls(void)
     data[0]=GP;
     put32(data+1,(unsigned)(record[0]/60));
     put32(data+5,norad[ISS]);
-    for (int i=0; i<8; ++i) {
-        uint64_t bits;
-        memcpy(&bits,&record[i],sizeof bits);
-        put32(data+9+8*i,(unsigned)(bits>>32));
-        put32(data+13+8*i,(unsigned)bits);
-    }
+    for (int i=0; i<8; ++i) put_double(data+9+8*i,record[i]);
     assert(!weather_update(&weather,data,72) && weather_update(&weather,data,73));
     put32(data+13,0);
     assert(!weather_update(&weather,data,73));
@@ -1210,6 +1479,23 @@ static void orbit_controls(void)
     orbit_tap(&s,&v,site,180,100);
     orbit_tap(&s,&v,site,460,180);
     assert(v.model.elements.epoch==record[0]);
+    /* A Launch selection can leave the live list and still be inspected in
+     * Sky. Returning to the picker must restore the bundled GP request. */
+    OrbitalObject launched={.catalog=101784,.elements=seed,.designator="2026-123A",.name="OBJECT A"};
+    tracking_object(&v,&launched);
+    s.paused=false;
+    orbit_tap(&s,&v,site,760,505);
+    assert(v.view==PASSES && v.schedule.count && weather.request==1u<<FLEET);
+    orbit_tap(&s,&v,site,620,190);
+    assert(v.sky && v.paused && !strcmp(tracking_name(&v),"OBJECT A"));
+    assert(fcm_begin(&s,view_frame(a),(FcmInput){0}));
+    tracking_sky(&s,&v,fcm_theme(0));
+    fcm_end(&s);
+    assert(!s.overflow && s.canvas.calls);
+    orbit_tap(&s,&v,site,510,505);
+    orbit_tap(&s,&v,site,180,100);
+    orbit_tap(&s,&v,site,460,180);
+    assert(!v.sky && v.satellite==ISS && weather.request==1u<<GP);
     memset(&weather,0,sizeof weather);
     puts("PASS: GP validation, archive time, UTC scrub, map, mask, pass preview, Doppler and WRS selection");
 }
@@ -1223,6 +1509,81 @@ static bool render(FcmStage *s, void *state, FcmTouch touch)
     assert(!s->overflow && s->reused==(s->canvas.calls==0));
     s->retained=!s->inspecting;
     return s->reused;
+}
+
+static void entrances(void)
+{
+    const FcmTouch up={0};
+    weather.now=29972000;
+    FcmStage s={0};
+    void *state=calloc(1,fcm_app.state_size);
+    assert(state);
+    /* A still UTC second must not freeze the introduction, even on a
+     * retained surface. GP loading and the normal controls remain live. */
+    for (int i=0; i<22; ++i) {
+        assert(!render(&s,state,up) && weather.request==1u<<GP);
+        if (i && i<20) assert(memcmp(a,b,sizeof a));
+        memcpy(b,a,sizeof a);
+    }
+    assert(render(&s,state,up));
+    free(state);
+    state=calloc(1,fcm_app.state_size);
+    assert(state);
+    s=(FcmStage){0};
+    weather.reduce_motion=true;
+    assert(!render(&s,state,up) && !memcmp(a,b,sizeof a));
+    assert(render(&s,state,up));
+    weather.reduce_motion=false;
+    /* A direct press during a reveal lands on the ordinary hit target. */
+    assert(!render(&s,state,(FcmTouch){850,30,true}));
+    assert(!render(&s,state,up));
+    assert(!render(&s,state,(FcmTouch){997,170,true}) && weather.request==1u<<KP);
+    free(state);
+    state=calloc(1,fcm_app.state_size);
+    assert(state);
+    s=(FcmStage){0};
+    assert(!render(&s,state,up));
+    assert(!render(&s,state,(FcmTouch){1090,30,true}) && s.paused);
+    assert(!render(&s,state,up) && render(&s,state,up));
+    free(state);
+    memset(&weather,0,sizeof weather);
+
+    /* Synthetic hard edges distinguish a spatial filter from a tint.
+     * Constant fields, adjacent labels and the card must stay unchanged. */
+    s=(FcmStage){0};
+    assert(fcm_begin(&s,view_frame(a),(FcmInput){.seconds=.1f}));
+    const FcmTheme *t=fcm_theme(0);
+    fcm_box(&s.canvas,0,0,VIEW_W,VIEW_H,0,0xff0000,0xff0000,1);
+    fcm_box(&s.canvas,800,0,400,VIEW_H,0,0x00ffff,0x00ffff,1);
+    memcpy(b,a,sizeof a);
+    Motion m={.active=GROUND_VIEW,.seen=1u<<GROUND_VIEW};
+    assert(motion_reveal(&s,&m,t,EARTH_VIEW,false));
+    int middle=265*RASTER_SCALE*RASTER_W+800*RASTER_SCALE;
+    assert(a[middle-1]!=b[middle-1] && a[middle]!=b[middle]);
+    assert(!changed(0,0,790,VIEW_H) && !changed(810,0,390,VIEW_H));
+    assert(!changed(0,0,VIEW_W,62) && !changed(0,473,VIEW_W,67));
+    memcpy(a,b,sizeof a);
+    s.elapsed=2;
+    assert(!motion_reveal(&s,&m,t,EARTH_VIEW,false));
+    assert(!motion_reveal(&s,&m,t,GROUND_VIEW,false));
+    assert(!motion_reveal(&s,&m,t,EARTH_VIEW,false) && !memcmp(a,b,sizeof a));
+
+    /* Data can arrive after the panel is already visible. Focus just the
+     * fresh plot, even if the previous frame followed a long idle period. */
+    assert(motion_reveal(&s,&m,t,SIGNAL_WAIT,false));
+    memcpy(a,b,sizeof a);
+    assert(!motion_reveal(&s,&m,t,SIGNAL_WAIT,false));
+    assert(motion_reveal(&s,&m,t,SPECTRUM_VIEW,false));
+    assert(changed(790,220,20,20) && !changed(0,0,434,VIEW_H));
+    assert(!changed(0,361,VIEW_W,VIEW_H-361));
+    s.input.touch=(FcmTouch){800,230,true};
+    s.elapsed=.01f;
+    memcpy(a,b,sizeof a);
+    assert(!motion_reveal(&s,&m,t,SPECTRUM_VIEW,false) && !memcmp(a,b,sizeof a));
+    assert(!motion_reveal(&s,&m,t,SIGNAL_WAIT,false));
+    assert(!motion_reveal(&s,&m,t,SPECTRUM_VIEW,false));
+    fcm_end(&s);
+    puts("PASS: startup, live input, reduced motion, spatial focus and one-time entrances");
 }
 
 static void scope_touch(FcmStage *s, Scope *scope, Tracking *orbit, Site site, int x, int y, bool down)
@@ -1358,6 +1719,105 @@ static void scope_frames(void)
     puts("PASS: Scope live UTC tick, retained cursor, cancellation and feed refresh");
 }
 
+static void radio_touch(FcmStage *s, SolarRadio *v, int x, int y, bool down)
+{
+    FcmInput in={.touch={(uint16_t)x,(uint16_t)y,down},.seconds=.1f,.cpu=-1,.ram=-1};
+    assert(fcm_begin(s,view_frame(a),in));
+    radio_view(s,v,&weather,fcm_theme(0));
+    fcm_end(s);
+    assert(!s->overflow);
+}
+
+static void radio_frames(void)
+{
+    FcmStage s={0};
+    SolarRadio v={.target=1,.gain={1,0}};
+    weather.now=29972000;
+    radio_touch(&s,&v,0,0,false);
+    assert(!v.moving && !v.compare && weather.request==((1u<<SPECTRUM)|(1u<<XRAY)));
+    size_t size=radio_packet(SPECTRUM,(weather.now-16)*60000ULL+59000);
+    assert(weather_update(&weather,data,size));
+    weather.at[XRAY]=weather.now;
+    weather.flux[HISTORY-1-9]=503;
+    radio_touch(&s,&v,0,0,false);
+    assert(v.channel==50 && v.cursor==120 && v.moving && v.compare==weather.now-9);
+    radio_touch(&s,&v,0,0,false);
+    assert(fabs(v.cursor-120.5)<.001);
+    radio_touch(&s,&v,1090,27,true);
+    radio_touch(&s,&v,0,0,false);
+    assert(s.paused && v.cursor<121 && !v.moving);
+    radio_touch(&s,&v,350,420,true);
+    radio_touch(&s,&v,40,420,true);
+    assert(!v.channel && v.compare==weather.now-9);
+    radio_touch(&s,&v,0,0,false);
+    radio_touch(&s,&v,336,390,true);
+    radio_touch(&s,&v,336,390,true);
+    assert(v.channel==1); /* One step per press. */
+    radio_touch(&s,&v,0,0,false);
+    radio_touch(&s,&v,74,390,true);
+    assert(!v.channel);
+    radio_touch(&s,&v,0,0,false);
+    /* A subpixel-width channel still contributes its peak. No extrapolation
+     * across the 2 MHz hole, or into the entirely missing bin 61. */
+    RadioChannel *channels=weather.spectra[0].channels;
+    channels[59].khz=channels[60].khz-1;
+    channels[61].khz=channels[60].khz+1;
+    channels[60].peak[230]=213;
+    radio_touch(&s,&v,707,505,true);
+    radio_touch(&s,&v,0,0,false);
+    assert(v.flat);
+    int last=361*RASTER_SCALE-1;
+    int narrow=last-7500*250*RASTER_SCALE/26875, hole=last-16000*250*RASTER_SCALE/26875;
+    assert(a[narrow*RASTER_W+965*RASTER_SCALE]==fcm_rgb565(fcm_theme(0)->highlight));
+    assert(a[narrow*RASTER_W+575*RASTER_SCALE]==fcm_rgb565(fcm_theme(0)->background));
+    assert(a[hole*RASTER_W+965*RASTER_SCALE]==fcm_rgb565(fcm_theme(0)->background));
+    radio_touch(&s,&v,575,300,true);
+    assert(v.cursor==61 && !v.compare);
+    radio_touch(&s,&v,1199,0,true);
+    assert(v.cursor==299 && v.channel==199);
+    radio_touch(&s,&v,0,0,false);
+    radio_touch(&s,&v,764,504,true);
+    radio_touch(&s,&v,0,0,false);
+    assert(v.channel==50 && v.cursor==120 && v.compare);
+    weather.flux[HISTORY-1-9]=0;
+    radio_touch(&s,&v,0,0,false);
+    assert(!v.compare);
+    radio_touch(&s,&v,510,507,true);
+    assert(v.archive && !v.has_peak && !v.compare && weather.request==(1u<<BURST));
+    radio_packet(BURST,1716029100387ULL);
+    assert(weather_update(&weather,data,size));
+    radio_touch(&s,&v,0,0,false);
+    assert(v.has_peak && !v.compare && v.cursor==120);
+    radio_touch(&s,&v,1126,425,true);
+    assert(s.paused && v.cursor==299);
+    radio_touch(&s,&v,0,0,false);
+    s.paused=false;
+    s.speed=4;
+    radio_touch(&s,&v,0,0,false);
+    assert(fabs(v.cursor-1)<.001);
+
+    void *state=calloc(1,fcm_app.state_size);
+    assert(state);
+    s=(FcmStage){0};
+    const FcmTouch up={0}, cursor={710,425,true};
+    render(&s,state,(FcmTouch){595,30,true});
+    render(&s,state,up);
+    for (int i=0; i<35; ++i) render(&s,state,cursor);
+    assert(s.reused && s.paused && render(&s,state,cursor));
+    assert(!render(&s,state,(FcmTouch){840,425,true}));
+    fcm_cancel(&s);
+    assert(!render(&s,state,up) && render(&s,state,up));
+    ++weather.generation;
+    assert(!render(&s,state,up) && render(&s,state,up));
+    weather.now+=60;
+    assert(!render(&s,state,up) && weather.request==((1u<<SPECTRUM)|(1u<<XRAY)));
+    render(&s,state,(FcmTouch){470,30,true});
+    assert(!s.paused); /* replay hold did not freeze Orbit */
+    free(state);
+    memset(&weather,0,sizeof weather);
+    puts("PASS: radio peaks, receiver channels, UTC, cursor, replay, gaps, archive and retained frames");
+}
+
 #ifdef FCM_GLOBE_VULKAN
 /* Exercise the native dispatch boundary on a host without a Vulkan driver.
  * Return a recognizable disk, or fail after the CPU has drawn the halo. */
@@ -1432,6 +1892,11 @@ static void gpu_globe(void)
     for (int i=0; i<30 && !s.reused; ++i) render(&s,state,up);
     int before=gpu.submissions;
     assert(s.reused && render(&s,state,up) && !gpu.pending && gpu.submissions==before);
+    assert(!render(&s,state,(FcmTouch){145,30,true}) && gpu.submissions==before+1 && gpu.layer==SURFACE);
+    assert(!render(&s,state,up) && weather.request==1u<<LAUNCHES);
+    before=gpu.submissions;
+    assert(!render(&s,state,(FcmTouch){255,30,true}) && gpu.submissions==before+1 && gpu.layer==SURFACE);
+    assert(!render(&s,state,up) && weather.request==1u<<DSN);
     free(state);
     memset(&weather,0,sizeof weather);
     puts("PASS: globe dispatch, halo, CPU retry, weather availability and retained frames");
@@ -1441,6 +1906,9 @@ static void gpu_globe(void)
 static void hold_frames(void)
 {
     const FcmTouch up={0}, run={1090,30,true};
+    weather.now=29972000;
+    size_t n=radio_packet(SPECTRUM,(weather.now-15)*60000ULL+500);
+    assert(weather_update(&weather,data,n));
     for (int page=0; page<2; ++page) {
         void *state=calloc(1,fcm_app.state_size);
         assert(state);
@@ -1478,6 +1946,7 @@ static void hold_frames(void)
         assert(!render(&s,state,up));
         free(state);
     }
+    memset(&weather,0,sizeof weather);
     puts("PASS: paused frames, globe inertia, gain motion and playback");
 }
 
@@ -1534,6 +2003,8 @@ int main(void)
     retained_frames();
     simulation_time();
     products();
+    radio_products();
+    mission_products();
     tiles();
     if (RASTER_SCALE==2) native_globe();
     astronomy();
@@ -1546,8 +2017,10 @@ int main(void)
     sky_controls();
     orbital_mechanics();
     orbit_controls();
+    entrances();
     scope_controls();
     scope_frames();
+    radio_frames();
     scene();
 #ifdef FCM_GLOBE_VULKAN
     gpu_globe();

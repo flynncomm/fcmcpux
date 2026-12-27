@@ -52,7 +52,7 @@ does not consult the network, local cache or system clock.
   at sea level. Azimuth runs clockwise from true north. Positive range
   rate means receding. Orbit and Scope calculate first-order Doppler shift
   in Hz as `−reference_Hz × range_rate_km_s / 299792.458`. The user selects
-  the reference frequency; no radio frequency is attributed to the spacecraft.
+  a [reference frequency](#doppler-references).
   Scope samples the pass at 361 evenly spaced times. It calculates the
   cursor position directly with SGP4 and refines closest approach by
   bisecting a change in range rate from negative to positive.
@@ -70,6 +70,21 @@ does not consult the network, local cache or system clock.
   frame using inverse precession. The displayed horizon uses the nearest
   UTC minute. The GEO plot is relative to the current subpoint; drift
   measures longitude change over 24 hours.
+
+## Doppler references
+
+The labels describe nominal downlink frequencies. Neither a predicted
+pass nor a frequency label verifies a transmission, contact or mode.
+**Reference** denotes a user-selected frequency for comparison.
+
+- [ARISS](https://www.ariss.org/contact-the-iss.html) lists 145.800 MHz
+  for ISS voice, 145.825 and 437.825 MHz for packet, 437.800 MHz for the
+  repeater downlink and 437.550 MHz for SSTV.
+- [ESA's GPS signal plan](https://gssc.esa.int/navipedia/index.php/GPS_Signal_Plan)
+  gives 1575.420, 1227.600 and 1176.450 MHz for L1, L2 and L5.
+- GOES 18 and 19 use the GOES-R series center frequencies:
+  [1694.100 MHz for HRIT/EMWIN](https://www.goes-r.gov/users/hrit.html)
+  and [1686.600 MHz for GRB](https://www.goes-r.gov/users/grb.html).
 
 ## Landsat WRS-2
 

@@ -176,6 +176,8 @@ class Preview:
         self.delta = bytes(rt.MAP)
         self.screen = rt.Screen()
         self.place_prompt = 0
+        self.videos = []
+        self.video_seq = 0
         self.next_search = 0
 
     def update(self, info, delta):
@@ -194,6 +196,13 @@ class Preview:
             self.history.append(int.from_bytes(delta[:rt.MAP], "little"))
             # Preserve the true change map even if a slow browser needs a full image.
             frame = dict(info, seq=self.seq, changed=delta[:rt.MAP].hex())
+            # A browser may skip the press frame. Keep this offer for the
+            # same 60-frame window as the tile history. Never open it here.
+            if info.get("videos") and not info.get("offline"):
+                self.videos, self.video_seq = info["videos"], self.seq
+            if self.seq-self.video_seq >= 60 or self.place_prompt or info.get("offline"):
+                self.videos = []
+            frame.update(videos=self.videos, video_seq=self.video_seq)
             self.info = json.dumps(frame, separators=(",", ":")).encode() + b"\n"
 
     def snapshot(self, after):

@@ -70,7 +70,18 @@ static void quote(FILE *out, const char *p)
 
 static void report(FILE *out, const FcmStage *s, uint64_t elapsed, size_t bytes, const Weather *w)
 {
-    fprintf(out, "{\"place_prompt\":%d,\"weather\":%u,\"failed\":%u,\"updated\":[",
+    fprintf(out, "{\"controls\":%u,\"videos\":[",w ? w->controls : 0);
+    if (w && w->webcast>0 && w->webcast<=w->missions.count) {
+        const Launch *launch=&w->missions.launches[w->webcast-1];
+        for (int i=0; i<launch->videos; ++i) {
+            fputs(i ? ",[" : "[",out);
+            quote(out,launch->video[i].title);
+            fputc(',',out);
+            quote(out,launch->video[i].url);
+            fputc(']',out);
+        }
+    }
+    fprintf(out, "],\"place_prompt\":%d,\"weather\":%u,\"failed\":%u,\"updated\":[",
             w ? w->place_prompt : 0, w ? w->request : 0, w ? w->failed : 0);
     for (int i=0; w && i<PRODUCTS; ++i) fprintf(out, "%s%u", i ? "," : "", w->at[i]);
     fprintf(out, "],\"bytes\":%zu,\"ns\":%" PRIu64 ",\"calls\":%u,\"selected\":%d,\"reused\":%d,"
@@ -128,6 +139,7 @@ static int render(FILE *in, FILE *out, void *state)
             weather->second = second;
             weather->failed = failed;
             weather->request = 0;
+            weather->webcast = 0;
             weather->place_reply = ticket;
             weather->place_lat = lat;
             weather->place_lon = lon;

@@ -115,7 +115,7 @@ $(VTERM)/include/vterm.h $(VTERM)/LICENSE $(VTERM)/t/harness.c $(VTERM)/t/run-te
 $(BUILD):
 	mkdir -p $@
 
-OBSERVATORY_OBJECTS := $(addprefix $(BUILD)/,sky.o catalog.o observer.o locator.o gazetteer.o SGP4.o orbit.o tracking.o scope.o)
+OBSERVATORY_OBJECTS := $(addprefix $(BUILD)/,motion.o sky.o catalog.o observer.o locator.o gazetteer.o SGP4.o orbit.o tracking.o scope.o solar_radio.o missions.o)
 OBJECTS := $(VTERM_OBJS) $(RAY_OBJS) $(OBSERVATORY_OBJECTS) $(addprefix $(BUILD)/,clay.o layout.o row.o row-portable.o \
  surface.o display.o display-demo.o test-display.o canvas.o stage.o test-canvas.o observatory.o \
  preview.o test.o benchmark.o terminal.o test-terminal.o test-grid.o \
@@ -443,10 +443,11 @@ strict: $(VT_DIR)/vterm.h $(RAYLIB)/raylib.h $(CLAY)/clay.h
 	    -Wshorten-64-to-32 -Wdouble-promotion -Wfloat-conversion -Iinclude -Iexamples \
 	    -isystem $(CLAY) -isystem $(RAYLIB) -isystem $(RAYLIB)/external/glfw/include \
 	    $(VT_INCLUDES) src/layout.c src/row.c src/terminal.c src/surface.c src/display.c \
-	    -Iexamples/observatory src/canvas.c src/stage.c examples/observatory/app.c \
+	    -Iexamples/observatory src/canvas.c src/stage.c examples/observatory/app.c examples/observatory/motion.c \
 	    examples/observatory/sky.c examples/observatory/catalog.c examples/observatory/observer.c \
 	    examples/observatory/locator.c examples/observatory/gazetteer.c \
 	    examples/observatory/SGP4.c examples/observatory/orbit.c examples/observatory/tracking.c examples/observatory/scope.c \
+	    examples/observatory/solar_radio.c examples/observatory/missions.c \
 	    tools/studio/worker.c tools/studio/starter.c tests/canvas.c \
 	    examples/*.c -Iexamples/display examples/display/demo.c examples/display/android/btop.c \
 	    tests/display.c tests/smoke.c

@@ -126,7 +126,8 @@ def build(version=None, checksum=None, *, application=None, double_size=False, c
                 raise ValueError("2x rendering requires the bundled Observatory scene")
             sources.insert(0, "-DFCM_CANVAS_2X")
         java = [resources / name for name in
-                ("ObservatoryActivity.java", "WeatherFeeds.java", "Contacts.java", "FrameClock.java", "Places.java")]
+                ("ObservatoryActivity.java", "WeatherFeeds.java", "Callisto.java", "MissionFeeds.java",
+                 "Contacts.java", "FrameClock.java", "Places.java")]
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         stage = Path(tmp)
         lib = stage / "libfcmcpux.so"
@@ -161,7 +162,8 @@ def build(version=None, checksum=None, *, application=None, double_size=False, c
                 package.writestr(zipfile.ZipInfo("assets/Box2D.LICENSE"), (root / "LICENSE").read_bytes())
             if application:
                 for source, credits in (("catalog.c", "SKY.md"), ("gazetteer.c", "PLACES.md"),
-                                        ("orbit.c", "ORBIT.md")):
+                                        ("orbit.c", "ORBIT.md"), ("solar_radio.c", "RADIO.md"),
+                                        ("missions.c", "MISSIONS.md")):
                     if application.with_name(source) in config.sources:
                         # Use the project's credits, including in copied examples.
                         notice = application.with_name(credits)

@@ -6,13 +6,15 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
-#include "elements.h"
+#include "mission_data.h"
 
 /* Keep the original weather and GP packet numbers stable for replay. */
-enum { AURORA, RADIO, SURFACE, KP, SCALES, XRAY, GP, WIND=GP+SPACECRAFT, IMF, FLARES, PRODUCTS };
+enum { AURORA, RADIO, SURFACE, KP, SCALES, XRAY, GP, WIND=GP+SPACECRAFT, IMF, FLARES,
+       SPECTRUM, BURST, LAUNCHES, DSN, FLEET, BOOSTER, PRODUCTS };
 enum { HISTORY=360, GAP=65535, BZ_ZERO=30000, MAX_FLARES=256 };
 enum { OTHER, RAIN, SNOW, THUNDER, FOG, CONDITIONS };
 enum { STATIONS = 8192, REPORT_BYTES = 16, MAX_UPDATE = 5 + STATIONS * REPORT_BYTES };
+enum { NO_PAUSE=1, NO_SPEED=2, NO_SCALE=4, BOOSTER_RATE=8, RADIO_RATE=16 };
 
 typedef struct {
     float lat, lon;
@@ -27,6 +29,21 @@ typedef struct {
     unsigned tenths;
 } Flare;
 
+enum { RADIO_CHANNELS=200, RADIO_BINS=300, RECEIVER_BYTES=24 };
+typedef struct {
+    unsigned khz;
+    int median;
+    uint8_t peak[RADIO_BINS], offset[RADIO_BINS]; /* raw counts and quarter seconds */
+} RadioChannel;
+
+typedef struct {
+    uint64_t start_ms;
+    char receiver[RECEIVER_BYTES];
+    int bins, count, strongest;
+    float activity[RADIO_BINS]; /* mean positive excess across channels */
+    RadioChannel channels[RADIO_CHANNELS];
+} Spectrum;
+
 typedef struct Weather {
     unsigned now, request, failed, at[PRODUCTS], forecast, generation;
     unsigned second;
@@ -35,6 +52,9 @@ typedef struct Weather {
      * boundary. Echo the prompt for one frame, negated on dismissal. */
     int place_prompt, place_reply;
     double place_lat, place_lon;
+    int webcast; /* One-frame request for a video chooser, launch index + 1. */
+    unsigned controls; /* Studio controls supported by the current view. */
+    bool reduce_motion; /* Local adapter preference for decorative transitions. */
     uint8_t oval[181*360], kp[HISTORY], scales[3];
     uint16_t radio[90*90]; /* tenths of MHz */
     unsigned max_radio;
@@ -43,6 +63,8 @@ typedef struct Weather {
     uint16_t wind[HISTORY], bz[HISTORY]; /* 0.1 km/s, 0.01 nT + BZ_ZERO */
     Flare flares[MAX_FLARES];
     int flare_count;
+    Spectrum spectra[2]; /* recent and catalogued observations stay separate */
+    Missions missions;
     Station stations[STATIONS];
     int count;
 #ifdef FCM_GLOBE_VULKAN
@@ -60,14 +82,63 @@ static inline float weather_distance(const Station *p, float lon, float lat)
     return 12742*asinf(sqrtf(fminf(1,fmaxf(0,h))));
 }
 
-static inline unsigned weather_u16(const uint8_t *p)
+/* A 3 s bin stores the largest of twelve sweeps and its index. No partially
+ * observed bins. Check every channel before overwriting the cached file. */
+static inline bool spectrum_update(Spectrum *r, const uint8_t *p, size_t size, unsigned at, bool archive)
 {
-    return (unsigned)p[0]*256 + p[1];
-}
-
-static inline unsigned weather_u32(const uint8_t *p)
-{
-    return weather_u16(p)*65536 + weather_u16(p+2);
+    if (size<11+RECEIVER_BYTES) return false;
+    uint64_t start=((uint64_t)weather_u32(p)<<32) | weather_u32(p+4);
+    int bins=(int)weather_u16(p+8), count=p[10];
+    size_t stride=5+2*(size_t)bins;
+    if (bins<290 || bins>RADIO_BINS || count<32 || count>RADIO_CHANNELS ||
+        size!=11+RECEIVER_BYTES+count*stride || !start || start>at*60000ULL ||
+        (start+bins*3000u-250)/60000!=at || start<r->start_ms) return false;
+    const uint8_t *name=p+11;
+    if (!name[0] || name[RECEIVER_BYTES-1]) return false;
+    for (int i=0; i<RECEIVER_BYTES; ++i) {
+        int c=name[i];
+        if (c && ((i && !name[i-1]) || (!(c>='a' && c<='z') && !(c>='A' && c<='Z') &&
+            !(c>='0' && c<='9') && c!='-' && c!=' '))) return false;
+    }
+    if (archive && (start/1000!=1716029100 || strcmp((const char *)name,"BIR 01"))) return false;
+    p=name+RECEIVER_BYTES;
+    unsigned previous=0;
+    for (int j=0; j<count; ++j) {
+        const uint8_t *q=p+j*stride;
+        unsigned khz=weather_u32(q);
+        if (khz<=previous || khz<1000 || khz>2000000 || !q[4] || q[4]==255) return false;
+        previous=khz;
+        bool any=false;
+        for (int i=0; i<bins; ++i) {
+            int value=q[5+i*2], offset=q[6+i*2];
+            if (value==255 || offset>=12 || (!value && offset)) return false;
+            if (value) any=true;
+        }
+        if (!any) return false;
+    }
+    r->start_ms=start;
+    r->bins=bins;
+    r->count=count;
+    memcpy(r->receiver,name,RECEIVER_BYTES);
+    int sum[RADIO_BINS]={0}, seen[RADIO_BINS]={0};
+    for (int j=0; j<count; ++j,p+=stride) {
+        RadioChannel *ch=&r->channels[j];
+        ch->khz=weather_u32(p);
+        ch->median=p[4];
+        for (int i=0; i<bins; ++i) {
+            ch->peak[i]=p[5+2*i];
+            ch->offset[i]=p[6+2*i];
+            if (ch->peak[i]) ++seen[i];
+            if (ch->peak[i]>ch->median) sum[i]+=ch->peak[i]-ch->median;
+        }
+    }
+    r->strongest=-1;
+    for (int i=0; i<bins; ++i) {
+        r->activity[i]=seen[i]*2>=count ? (float)sum[i]/seen[i] : -1;
+        if (r->activity[i]>=0 && (r->strongest<0 || r->activity[i]>r->activity[r->strongest]))
+            r->strongest=i;
+    }
+    return true;
 }
 
 /* Studio and Android normalize products off the draw thread. Each update
@@ -159,16 +230,26 @@ static inline bool weather_update(Weather *w, const uint8_t *p, size_t size)
         for (int i=0; i<w->flare_count; ++i,p+=7)
             w->flares[i]=(Flare){weather_u32(p),(char)p[4],weather_u16(p+5)};
         break;
+    case SPECTRUM:
+    case BURST:
+        if (!spectrum_update(&w->spectra[kind-SPECTRUM],p,size,at,kind==BURST)) return false;
+        break;
+    case LAUNCHES:
+        if (!launch_update(&w->missions,p,size,at)) return false;
+        break;
+    case DSN:
+        if (!network_update(&w->missions,p,size,at)) return false;
+        break;
+    case FLEET:
+        if (!fleet_update(&w->missions,p,size,at)) return false;
+        break;
+    case BOOSTER:
+        if (!booster_update(&w->missions,p,size,at)) return false;
+        break;
     default: {
         unsigned i=kind-GP;
-        if (size!=68 || weather_u32(p)!=norad[i]) return false;
-        double v[8];
-        for (int j=0; j<8; ++j) {
-            const uint8_t *q=p+4+8*j;
-            uint64_t bits=(uint64_t)weather_u32(q)<<32 | weather_u32(q+4);
-            memcpy(&v[j],&bits,sizeof bits);
-        }
-        Elements e={v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7]};
+        if (i>=SPACECRAFT || size!=68 || weather_u32(p)!=norad[i]) return false;
+        Elements e=weather_elements(p+4);
         if (!elements_valid(e) || (unsigned)(e.epoch/60)!=at ||
             e.epoch<w->elements[i].epoch) return false;
         w->elements[i]=e;
@@ -187,8 +268,14 @@ static inline unsigned weather_age(const Weather *w, int kind)
 
 static inline bool weather_stale(const Weather *w, int kind)
 {
+    if (kind==BURST || kind==BOOSTER) return false; /* dated historical replay */
+    if (kind==DSN) {
+        uint64_t now=w->now*60ULL+w->second, at=w->missions.timestamp;
+        return at>now+5 || now>at+45;
+    }
+    if (kind==FLEET) return !w->now || w->at[kind]>w->now+5 || weather_age(w,kind)>1440;
     return !w->now || w->at[kind] > w->now+5 ||
-           weather_age(w,kind) > (kind==SURFACE ? 30u : 15u) ||
+           weather_age(w,kind) > (kind==SURFACE ? 30u : kind==SPECTRUM ? 60u : 15u) ||
            (kind==AURORA && w->forecast > w->at[AURORA] && w->forecast < w->now);
 }
 

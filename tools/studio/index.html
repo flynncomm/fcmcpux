@@ -69,7 +69,9 @@ dialog h2 {font-size:18px}
 dialog input {padding:12px;font:inherit;color:var(--ink);background:#09121d;border:1px solid #45657d;border-radius:7px;cursor:text}
 dialog p {margin-top:12px;font-size:13px}
 dialog a {color:var(--accent)}
-dialog button:disabled {opacity:.55;cursor:default}
+button:disabled,input:disabled {opacity:.48;cursor:default}
+#videos a {display:block;padding:12px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+#videos small {display:block;margin-top:4px;color:var(--dim)}
 dialog .row {flex-wrap:wrap}
 #place-results button {display:block;width:100%;margin-top:8px;text-align:left;overflow-wrap:anywhere}
 #place-results small {display:block;color:var(--accent);margin-top:3px}
@@ -128,8 +130,12 @@ footer {padding-top:18px}
       </div>
     </aside>
   </div>
-  <footer class="row"><small>1200 × 540 · RGB565</small><small class="push" id="frames"></small></footer>
+  <footer class="row"><small>1200 × 540 · RGB565</small><small id="host"></small><small class="push" id="frames"></small></footer>
 </main>
+<dialog id="webcast" aria-labelledby="video-title">
+  <div class="row"><h2 id="video-title">Open video in a new tab</h2><button class="push" id="video-close">Cancel</button></div>
+  <div id="videos"></div>
+</dialog>
 <dialog id="place" aria-labelledby="place-title">
   <div class="row"><h2 id="place-title">Observer location</h2><button class="push" id="place-close">Cancel</button></div>
   <p class="dim">Paste decimal latitude, longitude for offline use, or enter a street address, landmark or city.</p>
@@ -157,6 +163,25 @@ function send(changes){
     .catch(()=>{$("link").textContent="Disconnected"});
 }
 const place=$("place"), query=$("place-input"), results=$("place-results"), statusLine=$("place-status");
+let videoSeq=0;
+const webcast=$("webcast");
+$("video-close").onclick=()=>webcast.close();
+function videoPrompt(m){
+  if(m.offline||m.place_prompt){if(webcast.open)webcast.close();return}
+  if(!m.videos?.length||videoSeq===m.video_seq)return;
+  videoSeq=m.video_seq;
+  $("videos").replaceChildren();
+  for(const [title,url] of m.videos){
+    const link=document.createElement("a"),host=document.createElement("small");
+    link.href=url;
+    if(link.protocol!=="https:"||!["www.youtube.com","x.com","weibo.com"].includes(link.hostname))continue;
+    link.rel="noopener noreferrer";link.target="_blank";
+    link.textContent=title||"Webcast";host.textContent=link.hostname;
+    link.append(host);link.onclick=()=>webcast.close();
+    $("videos").append(link);
+  }
+  if($("videos").childElementCount&&!webcast.open)webcast.showModal();
+}
 let ticket=0, request=null;
 function resetLookup(){
   request?.abort();request=null;
@@ -285,6 +310,7 @@ function draw(data) {
 }
 function details(m) {
   locationPrompt(m);
+  videoPrompt(m);
   $("name").textContent=m.name;
   $("build").textContent=m.building?"Compiling…":`Build ${m.build} · ${m.ms} ms`;
   $("link").className="";$("link").textContent=m.usb?"USB connected":"Local preview";
@@ -294,7 +320,13 @@ function details(m) {
   $("theme").textContent=themes[m.theme];$("percent").textContent=Math.round(m.scale*100)+"%";
   if(!$("scale").matches(":active"))$("scale").value=Math.round(m.scale*100);
   [...$("themes").children].forEach((b,i)=>pressed(b,i===m.theme));
-  [...$("speeds").children].forEach((b,i)=>pressed(b,2**i===m.speed));
+  const rates=m.controls&8?[1,10,30]:m.controls&16?[15,30,60]:[1,2,4];
+  [...$("speeds").children].forEach((b,i)=>{
+    pressed(b,2**i===m.speed);b.disabled=!!(m.controls&2);
+    if(b.textContent!==rates[i]+"×")b.textContent=rates[i]+"×";
+  });
+  $("scale").disabled=!!(m.controls&4);
+  $("pause").disabled=!!(m.controls&1);
   pressed($("inspect"),m.inspect);view.classList.toggle("pick",!!m.inspect);
   $("pause").textContent=m.paused?"Resume":"Pause";pressed($("pause"),m.paused);
   const r=m.regions[m.selected-1];
@@ -316,6 +348,7 @@ function details(m) {
   $("tiles").textContent=((m.bytes-203)/12960).toFixed(1)+"%";
   $("rate").textContent=m.usb?m.mb.toFixed(2)+" MB/s":"—";
   $("calls").textContent=m.reused?"Frame reused":m.calls.toLocaleString()+" draw calls";
+  $("host").textContent=m.cpu>=0 && m.ram>=0 ? `Mac CPU ${Math.round(m.cpu*100)}% · RAM ${Math.round(m.ram*100)}%` : "";
   $("frames").textContent=`Frame ${m.seq} · ${m.ack} USB acknowledgements`;
   plot.clearRect(0,0,1250,110);plot.fillStyle="#26323f";
   for(let y=5;y<=106;y+=25)plot.fillRect(0,y,1250,1);

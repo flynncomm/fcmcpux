@@ -2,7 +2,7 @@ package com.flynncomm.fcmcpux.observatory;
 
 import android.os.SystemClock;
 import android.util.Log;
-import java.io.BufferedInputStream;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -13,6 +13,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.LocalDateTime;
+import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.Arrays;
 import java.util.List;
@@ -28,7 +29,7 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-/** NOAA and CelesTrak downloads. Only the UI thread calls native code. */
+/** Observatory downloads. Only the UI thread calls native code. */
 final class WeatherFeeds {
     private static final String SWPC = "https://services.swpc.noaa.gov/";
     private static final String[] URLS = {
@@ -43,6 +44,8 @@ final class WeatherFeeds {
     static final int[] NORAD = {25544,39084,49260,20580,43013,44506,51850,60133,36516};
     static final int GP = URLS.length;
     static final int WIND = GP+NORAD.length, IMF = WIND+1, FLARES = IMF+1;
+    static final int SPECTRUM = FLARES+1, BURST = SPECTRUM+1;
+    static final int LAUNCHES = BURST+1, DSN = LAUNCHES+1, FLEET = DSN+1, BOOSTER = FLEET+1;
     static final int ORBIT_MASK = ((1<<NORAD.length)-1)<<GP;
     private static final String[] SCOPE = {
         SWPC + "json/rtsw/rtsw_wind_1m.json",
@@ -50,9 +53,10 @@ final class WeatherFeeds {
         SWPC + "json/goes/primary/xray-flares-7-day.json"
     };
     private static final int REFRESH = 6*3600;
-    private final long[] due = new long[WIND+SCOPE.length];
+    private final long[] due = new long[BOOSTER+1];
     Path cache;
     private final ExecutorService pool = Executors.newFixedThreadPool(3);
+    private final MissionFeeds.Ranges ranges = new MissionFeeds.Ranges(pool);
     private final Runnable wake;
     final ConcurrentLinkedQueue<Result> ready = new ConcurrentLinkedQueue<>();
     int failed;
@@ -89,14 +93,23 @@ final class WeatherFeeds {
             pool.execute(() -> {
                 byte[] packet = null;
                 try {
-                    if (kind >= GP && kind < WIND) {
+                    if ((kind >= GP && kind < WIND) || kind==LAUNCHES || kind==FLEET) {
                         ready.add(orbit(kind));
                         wake.run();
                         return;
                     }
-                    String url = kind>=WIND ? SCOPE[kind-WIND] : URLS[kind];
-                    String text = fetch(url, kind==WIND || kind==IMF ? 6000000 : 2000000);
-                    packet = decode(kind, text, (int)(System.currentTimeMillis()/60000));
+                    if (kind==SPECTRUM || kind==BURST) {
+                        packet = Callisto.fetch(kind, System.currentTimeMillis()/1000);
+                    } else if (kind==DSN || kind==BOOSTER) {
+                        long ms = System.currentTimeMillis();
+                        String url = kind==DSN ? MissionFeeds.NETWORK+(ms/5000*5000) : MissionFeeds.IRIDIUM;
+                        packet = MissionFeeds.decode(kind,fetch(url,kind==DSN ? 65536 : 500000),
+                                                     (int)(ms/60000),ranges);
+                    } else {
+                        String url = kind>=WIND ? SCOPE[kind-WIND] : URLS[kind];
+                        String text = fetch(url, kind==WIND || kind==IMF ? 6000000 : 2000000);
+                        packet = decode(kind, text, (int)(System.currentTimeMillis()/60000));
+                    }
                 } catch (IOException | JSONException | RuntimeException e) {
                     Log.w("Observatory", "Product " + kind + ": " + e);
                 }
@@ -110,42 +123,50 @@ final class WeatherFeeds {
         int kind = result.kind;
         if (ok && !result.failed) failed &= ~(1<<kind);
         else failed |= 1<<kind;
-        int period = kind<GP ? PERIOD[kind] : kind<WIND ? REFRESH : 120;
-        due[kind] = result.finished + (ok || (kind>=GP && kind<WIND) ? period : 60)*1000L;
+        int period = kind<GP ? PERIOD[kind] : kind<WIND || kind==FLEET ? REFRESH :
+                kind==SPECTRUM ? 900 : kind==LAUNCHES ? 300 : kind==DSN ? 5 : 120;
+        due[kind] = ok && (kind==BURST || kind==BOOSTER) ? Long.MAX_VALUE :
+                result.finished + (ok || (kind>=GP && kind<WIND) || kind==LAUNCHES || kind==FLEET ? period : 60)*1000L;
     }
 
     // Only request the selected object, and throttle attempts across app restarts.
     // A failed refresh leaves the previous validated JSON available offline.
     Result orbit(int kind) throws IOException {
-        int catalog = NORAD[kind-GP];
-        Path path = cache.resolve(catalog+".json"), attempt = cache.resolve(catalog+".attempt");
+        boolean single = kind>=GP && kind<WIND;
+        String name = single ? Integer.toString(NORAD[kind-GP]) : kind==LAUNCHES ? "launches" : "fleet";
+        int limit = single ? 16384 : kind==LAUNCHES ? 6000000 : 2000000;
+        Path path = cache.resolve(name+".json"), attempt = cache.resolve(name+".attempt");
         long now = System.currentTimeMillis();
         byte[] saved = null;
         try {
-            if (Files.exists(path) && Files.size(path)<=16384) {
-                saved = decode(kind, new String(Files.readAllBytes(path), StandardCharsets.UTF_8));
+            if (Files.exists(path) && Files.size(path)<=limit) {
+                saved = decode(kind, new String(Files.readAllBytes(path), StandardCharsets.UTF_8),
+                               (int)(path.toFile().lastModified()/60000));
                 if (ByteBuffer.wrap(saved).getInt(1)>now/60000+5) saved = null;
             }
         } catch (IOException | JSONException | RuntimeException ignored) {
             saved = null;
         }
         long last = attempt.toFile().lastModified();
-        if (now-last < REFRESH*1000L)
+        if (now-last < (kind==LAUNCHES ? 300 : REFRESH)*1000L)
             return new Result(kind, saved, SystemClock.elapsedRealtime(), path.toFile().lastModified()<last);
         try {
             Files.write(attempt, new byte[0]);
-            String text = fetch("https://celestrak.org/NORAD/elements/gp.php?CATNR="+catalog+"&FORMAT=JSON", 16384);
+            String url = single ? "https://celestrak.org/NORAD/elements/gp.php?CATNR="+name+"&FORMAT=JSON" :
+                    kind==LAUNCHES ? MissionFeeds.LIBRARY+LocalDate.ofEpochDay(now/86400000-5)+"T00%3A00%3A00Z" :
+                    MissionFeeds.RECENT;
+            String text = fetch(url,limit);
             byte[] packet = decode(kind, text);
             ByteBuffer b = ByteBuffer.wrap(packet);
             if (b.getInt(1)>now/60000+5 ||
-                    (saved!=null && b.getDouble(9)<ByteBuffer.wrap(saved).getDouble(9)))
+                    (single && saved!=null && b.getDouble(9)<ByteBuffer.wrap(saved).getDouble(9)))
                 throw new IOException("Regressed or future orbit epoch");
-            Path tmp = cache.resolve(catalog+".new");
+            Path tmp = cache.resolve(name+".new");
             Files.write(tmp, text.getBytes(StandardCharsets.UTF_8));
             Files.move(tmp, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             return new Result(kind, packet, SystemClock.elapsedRealtime());
         } catch (IOException | JSONException | RuntimeException e) {
-            Log.w("Observatory", "Orbit "+catalog+": "+e);
+            Log.w("Observatory", "Product "+name+": "+e);
             return new Result(kind, saved, SystemClock.elapsedRealtime(), true);
         }
     }
@@ -153,29 +174,41 @@ final class WeatherFeeds {
     void close() { pool.shutdownNow(); }
 
     static String fetch(String url, int limit) throws IOException {
+        return new String(fetchBytes(url, limit), StandardCharsets.UTF_8);
+    }
+
+    private static byte[] bounded(InputStream in, int limit) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        byte[] block = new byte[16384];
+        int n;
+        while ((n=in.read(block))!=-1) {
+            if (bytes.size()+n>limit) throw new IOException("Oversize response");
+            bytes.write(block,0,n);
+        }
+        return bytes.toByteArray();
+    }
+
+    static byte[] product(InputStream in, int limit) throws IOException {
+        // Apply the limit to the archive member as well as the expanded FITS.
+        byte[] data = bounded(in,limit);
+        if (data.length<2 || data[0]!=31 || (data[1]&255)!=139) return data;
+        try (InputStream gzip = new GZIPInputStream(new ByteArrayInputStream(data))) {
+            return bounded(gzip,limit);
+        }
+    }
+
+    static byte[] fetchBytes(String url, int limit) throws IOException {
         HttpsURLConnection c = (HttpsURLConnection)new URL(url).openConnection();
         c.setConnectTimeout(10000);
-        c.setReadTimeout(10000);
+        c.setReadTimeout(url.startsWith(MissionFeeds.LIBRARY) ? 45000 : 10000);
         c.setUseCaches(false);
         c.setInstanceFollowRedirects(false);
         c.setRequestProperty("Cache-Control", "no-store");
-        c.setRequestProperty("User-Agent", "FCMCPUx-Observatory/0.3 (flynncomm.com)");
+        c.setRequestProperty("User-Agent", "FCMCPUx-Observatory/0.3.2 (https://github.com/flynncomm-llc/fcmcpux)");
         try {
             if (c.getResponseCode() != 200) throw new IOException("HTTP " + c.getResponseCode());
-            try (BufferedInputStream stream = new BufferedInputStream(c.getInputStream())) {
-                stream.mark(2);
-                boolean gzip = stream.read() == 31 && stream.read() == 139;
-                stream.reset();
-                try (InputStream in = gzip ? new GZIPInputStream(stream) : stream) {
-                    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-                    byte[] block = new byte[16384];
-                    int n;
-                    while ((n = in.read(block)) != -1) {
-                        if (bytes.size()+n > limit) throw new IOException("Oversize response");
-                        bytes.write(block,0,n);
-                    }
-                    return bytes.toString("UTF-8");
-                }
+            try (InputStream stream = c.getInputStream()) {
+                return product(stream,limit);
             }
         } finally {
             c.disconnect();
@@ -194,7 +227,12 @@ final class WeatherFeeds {
     }
 
     static byte[] decode(int kind, String text, int now) throws JSONException, IOException {
-        if (kind>=GP && kind<WIND) return elements(kind, text);
+        if (kind>=LAUNCHES) return MissionFeeds.decode(kind,text,now,null);
+        if (kind>=GP && kind<WIND) {
+            JSONArray list = new JSONArray(text);
+            if (list.length()!=1) throw new IOException("Expected one satellite");
+            return elements(kind,NORAD[kind-GP],list.getJSONObject(0));
+        }
         ByteBuffer out = ByteBuffer.allocate(5 + 8192*16);
         out.put((byte)kind).putInt(0);
         int at;
@@ -347,11 +385,7 @@ final class WeatherFeeds {
         }
     }
 
-    private static byte[] elements(int kind, String text) throws JSONException, IOException {
-        JSONArray list = new JSONArray(text);
-        if (list.length()!=1) throw new IOException("Expected one satellite");
-        JSONObject item = list.getJSONObject(0);
-        int catalog = NORAD[kind-GP];
+    static byte[] elements(int kind, int catalog, JSONObject item) throws JSONException, IOException {
         if (!(item.get("NORAD_CAT_ID") instanceof Number) || item.getDouble("NORAD_CAT_ID")!=catalog ||
                 !item.optString("MEAN_ELEMENT_THEORY","SGP4").equals("SGP4") ||
                 !item.optString("REF_FRAME","TEME").equals("TEME") ||

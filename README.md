@@ -62,6 +62,16 @@ Sky shows where to look, the next rise, peak and set in UTC, and a
 
 ![Andromeda’s modeled disk compared with the local horizon and three reference planes at a common center](assets/planes.png)
 
+Open [**Launch**](examples/observatory/README.md#launch) for worldwide
+launch reports, planned milestones, recent orbits and a Falcon 9 webcast
+replay. [**DSN**](examples/observatory/README.md#deep-space-network) shows
+NASA antenna activity, pointing angles and calculated one-way light times.
+
+Open [**Signal**](examples/observatory/README.md#signal) to explore solar
+radio observations from e-CALLISTO in a 3D waterfall or 2D spectrogram.
+Choose **Recent** for the station, UTC and observation age, or **Burst 2024**
+to replay a catalogued Type III burst recorded in Birr, Ireland.
+
 Open [**Scope**](examples/observatory/README.md#scope) to inspect predicted
 satellite Doppler shift and elevation, GOES solar X-ray activity and reported
 flare peaks, or solar wind speed and magnetic field Bz. Drag the cursor to
@@ -397,7 +407,7 @@ entire executables. The [CI workflow](.github/workflows/check.yml) runs
 SDK, headless, ThreadSanitizer, clipboard and Cocoa text checks on a hosted
 Mac. The virtual Mac lacks an accelerated OpenGL pixel format. The 1× and
 2× graphics checks and live PTY suite run on a manually selected desktop Mac.
-An Ubuntu job compares the NOAA and CelesTrak adapters on the same offline samples,
+An Ubuntu job compares the NOAA, CelesTrak and e-CALLISTO adapters on the same offline samples,
 tests the Android host protocol and physics, and builds and verifies the
 Display, Showcase and Observatory test APKs. The local signing key and APKs
 stay on that runner.

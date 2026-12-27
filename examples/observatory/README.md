@@ -8,6 +8,59 @@ requires a C11 compiler (`cc`, or set `CC` to the executable), Python
 ./fcm dev
 ```
 
+## First light
+
+On startup, a satellite circles the Observatory mark as the star field
+slows. The mark moves into the navigation bar, the panels draw in and
+the ISS ground track comes into focus. The first orbit request starts
+during the opening. The animation runs offline, too.
+
+Touch to go straight to the controls. The touch goes to its usual target.
+Each new viewer sharpens once per session. Switching back, updating a
+report or moving the camera keeps the picture sharp. The opening and
+entrances follow elapsed time independently of Hold and playback speed.
+Studio Inspect and Android's **Remove animations** setting skip them.
+Compatible Studio reloads keep the animation's place. Observatory now
+uses state schema 13; use the original build for pixel-exact replay of
+older recordings.
+
+## Launch
+
+**Pads** opens the worldwide schedule from Launch Library 2. Tap a mission
+in the list, use the page arrows or tap a pad on Earth. Tap again to cycle
+launches at the same pad. Drag or flick Earth, choose **Spin** for continuous
+rotation, or **Recenter** to return to the pad. The card shows the launch
+window, status, webcast availability and latest report. At zero the
+countdown waits for a provider update.
+
+- Tap **Brief** for the mission description, or **History** for dated
+  reports. Choose a report to read it, **Overview** to see the description
+  again, or **Back** to return to the previous view.
+- **Videos** opens a list of supported webcasts. Select a title to open
+  it in another app on Android or a new browser tab in Studio. The chooser
+  shows the host before you leave. **Cancel** keeps you in Observatory.
+- **Plan** shows scheduled milestones. Tap a step or drag across the
+  diagram or lower bar to inspect the planned offset from T-0.
+- **Objects** looks up recently catalogued objects by launch designator.
+  Try **Latest matched launch** if the selected flight has no match yet.
+  Tap a dot on the globe, tap again to cycle overlapping dots, or step
+  through all matches with the arrows. **Track in Orbit** selects one
+  for the ground track, globe, pass preview in Sky and Doppler in Scope.
+- **F9 replay** shows the 2019 Iridium NEXT 8 first-stage webcast readings.
+  Choose 1×, 10× or 30×, hold or resume, jump between events or drag the
+  graph to seek. Gaps in the traces mark missing readings.
+
+## Deep Space Network
+
+**DSN** opens NASA's antenna reports. Choose **Goldstone**, **Madrid** or
+**Canberra**, then select a dish and signal. A pulsing beam shows the
+direction of the selected transmission. **Dish** switches to the reflector
+view. Drag to rotate the camera and use **Reset** to face north. **Freeze**
+stops the pulses and continuous spin while reports keep updating. The
+card includes antenna activity and wind in km/h when reported. The distance and one-way
+light time use a separate Earth-centered JPL Horizons calculation when
+available. See [sources, refresh intervals and limits](MISSIONS.md).
+
 ## Satellite tracking
 
 **Orbit → Track** opens on the ISS. Tap the name to choose among nine
@@ -56,8 +109,10 @@ colors match the readouts and the scales at the sides of the plot.
 
 **Doppler** predicts the frequency shift of a radio signal over a pass.
 Tap the satellite name to change spacecraft, **Mask** to change the minimum
-elevation, or the **MHz** field to cycle through 145.80, 437, 1575.42 and
-2200 MHz. These are reference frequencies. The app has no radio receiver.
+elevation, or the **MHz** field to cycle through references. All spacecraft
+offer 145.80, 437, 1575.42 and 2200 MHz. The ISS, NAVSTAR 78 and GOES 18/19
+also offer [named channels](ORBIT.md#doppler-references). The app predicts
+the shift at a nominal frequency. It has no radio receiver.
 
 - The left axis shows elevation in degrees. On the right, positive Hz
   means the spacecraft is approaching; negative Hz means it is receding.
@@ -82,7 +137,7 @@ elevation, or the **MHz** field to cycle through 145.80, 437, 1575.42 and
 Choose **1 H**, **3 H** or **6 H** for 60, 180 or 360 one-minute samples.
 **Latest** returns to automatic updates. A break in a curve or a dash in
 the readout means no valid sample at that minute. Check each source's
-age below the chart. The simulation speed and Orbit time have no effect
+age below the chart. The replay speed and Orbit time have no effect
 on the NOAA data.
 
 - **Solar activity** plots [GOES 0.1–0.8 nm X-ray flux](https://services.swpc.noaa.gov/json/goes/primary/xrays-6-hour.json)
@@ -104,12 +159,37 @@ on the NOAA data.
 
 ## Signal
 
-**Signal** is a simulation. Drag across the waterfall to tune the center
-frequency or vertically to change gain. The gain dial also responds to a
-circular drag. **Hold** freezes the simulation; **Play** resumes it.
-Select a theme or change the simulation speed along the bottom. Studio
-measures Mac CPU usage from non-idle ticks over the last sample and RAM
-usage from active, wired and compressed memory as a fraction of physical RAM.
+**Signal → Recent** replays a solar radio observation from the
+[e-CALLISTO network](https://www.e-callisto.org/). The station and receiver
+code appear above the gain dial. The clock above the waterfall shows the
+selected sample in UTC. **End** gives the age of the last observation in
+the file. Stations upload in batches, usually about 15 minutes long.
+
+- **3D** shows up to 50 rows, oldest at the back. Drag across the plot
+  or the channel slider to select a measured frequency. Tap the arrows
+  beside the MHz reading to step one channel at a time. Drag vertically
+  in the plot or turn the gain dial to change display amplification.
+- **2D** shows the whole file. Time increases to the right and frequency
+  increases upwards. Drag to read a sample. Drag the lower bar in either
+  view to seek. **Hold** freezes playback independently of Orbit. Tap
+  **Play** to resume, and **Replay** to cycle through 15×, 30× and 60×.
+- Each row shows three seconds of peak receiver counts. **Change** is the
+  selected peak minus the channel median. Height and color show positive
+  differences. **Peak** jumps to the highest mean excess in this file.
+  Interference can produce strong peaks. The counts are uncalibrated and
+  cannot establish a solar burst on their own.
+- **X-rays** opens Scope's GOES chart at the selected UTC minute when
+  both instruments have data. **No match** means that comparison is
+  unavailable. A coincident X-ray reading does not identify the radio source.
+- **Burst 2024** loads a separate observation from Birr, Ireland. The
+  line above the overview marks the catalogued Type III burst on
+  May 18, 2024, 10:50–10:53 UTC. Try **2D → Peak** to see the event.
+
+Recent spectra refresh every 15 minutes during playback. **Cached** marks
+a failed refresh; **Stale** hides files older than an hour. If the station
+or network is unavailable, Signal leaves the plot empty. Both views need
+an initial download. A Studio recording with the data can replay offline.
+See [radio sources, processing and credits](RADIO.md).
 
 ## Sky and galaxy planes
 
@@ -143,7 +223,7 @@ entries by common name or ID using the touch keyboard. Try `M31`, `M51`,
 ## Observer location
 
 Open the editor from **Orbit** at the point you chose, or tap **Location**
-in **Sky**, **Scope** or **Weather** to start at your current site or the Weather
+in **Launch**, **DSN**, **Sky**, **Scope** or **Weather** to start at your current site or the Weather
 crosshair.
 
 1. **Spin the globe** as in Orbit, or tap to center a point. Hold still
@@ -216,8 +296,8 @@ for the legend. **Compare planes** shows angles to your horizon, including
 the selected disk tilt when available. Switch between **Catalog** and
 **Local sky** to compare the original measurements with your view.
 
-Sky uses the current UTC minute even when the simulation is paused or
-sped up. The [calculation notes](SKY.md#local-horizon-and-event-times)
+Sky uses the current UTC minute regardless of playback settings.
+The [calculation notes](SKY.md#local-horizon-and-event-times)
 explain geometric limits. Terrain, cloud, atmospheric refraction and
 sky brightness can all affect what you see.
 
@@ -228,7 +308,7 @@ stop the globe as in Orbit, or tap a point to center it under the crosshair.
 Choose **Location** → **Weather aim** to preview that point. **North** and
 **South** put a pole at the center. **Day** centers the point where the Sun
 is directly overhead. The gold line is the current day/night boundary,
-computed from the device or host UTC clock. The simulation speed and Hold
+computed from the device or host UTC clock. The replay speed and Hold
 controls have no effect on weather.
 
 With an observer location, **Site** labels the crosshair and changing
@@ -264,13 +344,20 @@ show current geomagnetic storms (G), solar radiation storms (S) and radio
 blackouts (R), from 0 (none) to 5 (extreme). Use official guidance for
 safety or operational decisions.
 
+Tap the **Kp** or **GOES X-ray** chart to inspect one, three or six hours
+of readings. Drag to a UTC minute, jump to the peak or choose **Latest**.
+The X-ray view includes reported flare peaks. Tap a **NOAA scales** row
+for that storm's thresholds and possible effects. Use the bottom tabs
+to switch between these views or **Map** to return to the same layer and
+crosshair. These controls leave Scope's chart and cursor unchanged.
+
 ### Refresh and offline use
 
-The renderer requests NOAA data in Weather and the two NOAA views of Scope. In a Studio
+The renderer requests NOAA data in Weather, Scope and Signal's Recent view. In a Studio
 session the host fetches public HTTPS products; standalone Android fetches
 them on the phone. No location, account or API key is required. Only the
-selected layer, its chart and the scales, or the two products for the
-current Scope view, are requested. Allow time for
+selected Weather layer, its chart and the scales, the two products for the
+current NOAA view in Scope, or GOES X-rays for Signal are requested. Allow time for
 the initial downloads. Source timestamps are UTC and publication can lag.
 
 - The aurora and surface layers refresh every five minutes. HF, charts,
@@ -282,13 +369,13 @@ the initial downloads. Source timestamps are UTC and publication can lag.
   reading retained after a failed refresh. **Stale** hides readings after
   15 minutes (30 for the newest METAR) or when an aurora forecast expires.
   The base globe and calculated sunlight remain usable.
-- `./fcm dev --offline` disables weather, orbital and address requests. Tests and
-  replay never contact NOAA, CelesTrak or Photon. Standalone Android keeps
+- `./fcm dev --offline` disables mission, weather, solar radio, orbital and address requests.
+  Tests and replay never contact data providers. Standalone Android keeps
   the last successful NOAA products in memory for the life of the activity.
 - After the tab animation settles, Observatory reuses the rendered frame
   until the touch moves or lifts, a display setting or product changes,
   or the UTC minute advances. Holding a finger still on the Weather map
-  or a Sky or Scope chart keeps the frame. Doppler also updates each second
+  or a Sky, Scope or paused Signal chart keeps the frame. Doppler also updates each second
   when following a live pass. Pausing after a drag still slows the globe
   before release. On Android, an idle view checks the clock and retries about
   twice a second. A touch, location reply or completed weather request
@@ -313,7 +400,15 @@ the initial downloads. Source timestamps are UTC and publication can lag.
    to time drawing without creating a touch target. Both use one of the
    48 region slots. **Frame reused** indicates that the app skipped drawing.
    FPS measures the host loop. USB acknowledgements count frames received
-   by the phone.
+   by the phone. Studio's footer shows Mac CPU usage from non-idle ticks
+   over the last sample and RAM usage from active, wired and compressed
+   memory as a fraction of physical RAM.
+
+**Pause** follows the active view. Orbit and Doppler share a clock. Signal,
+F9 replay, Launch's continuous spin and DSN motion each have their own
+pause state. Studio shows the playback rates for the current view and
+disables controls that do not apply. Pausing an animation leaves the
+schedule clock and DSN updates running.
 
 The browser and phone share one gesture at a time. A lost browser cancels
 its contact after two seconds without a heartbeat. Switching tabs or losing
@@ -351,11 +446,11 @@ including the globe and text. The default `./fcm build` uses 1200 × 540.
 Both builds use the same app ID and touch coordinates. USB preview still
 receives 1200 × 540 frames from Studio.
 
-The 2× build uses Vulkan compute for the Orbit, Weather and location globes.
+The 2× build uses Vulkan compute for the Launch, DSN, Orbit, Weather and location globes.
 The GPU projects the land mask, shades the disk and blends the aurora or
 HF radio grid when available. The CPU draws the glow while the GPU works,
 then copies the disk into the RGB565 frame and adds the rim and markers.
-Station reports, Sky, Scope and controls stay on the CPU. A retained frame skips
+Station reports, Sky, Scope, Signal and controls stay on the CPU. A retained frame skips
 both renderers. Studio, custom apps and the 1× build use the CPU throughout.
 
 The 2× Vulkan build uses frame pacing by default and targets 30 fps for
@@ -430,8 +525,8 @@ sibling `dial.c` and add it to the project:
 `sources` lists additional C filenames in that directory. The host and
 Android build use the same list. Add `"host_stats"` to `services` for Mac
 CPU and RAM samples, or `"weather"` to enable the Observatory adapter.
-That adapter provides UTC for Sky, Orbit and Scope, handles explicit address
-lookups and fetches the NOAA and CelesTrak products the scene requests.
+That adapter provides UTC, handles explicit address lookups and fetches
+the NOAA, CelesTrak, e-CALLISTO and [mission products](MISSIONS.md) the scene requests.
 An empty list skips both services and the weather cache. Projects without
 `fcm.json` keep the original defaults: both services and the USB button
 are enabled. Disabling `usb_button` frees the lower-right touch area on
@@ -496,7 +591,8 @@ or velocity updates running and redraw when their visible effects change.
 ## Test without a screen
 
 ```sh
-./fcm test --frames 120 --out orbit.png
+./fcm test --frames 48 --out opening.png
+./fcm test --frames 140 --out orbit.png
 ./fcm dev --record demo.jsonl
 # Exercise the scene, then stop with Ctrl+C.
 ./fcm test --replay demo.jsonl --out replay.png
@@ -517,8 +613,9 @@ different frame and exits nonzero. No USB device or browser is needed.
 For an optional cross-platform check, set `JAVA_HOME` and `ANDROID_HOME`
 as above and run `python3 -B tests/studio.py --weather-java /path/to/android-json.jar`.
 CI uses `com.vaadin.external.google:android-json:0.0.20131108.vaadin1` from
-Maven Central for the host JVM only. This check compares nine NOAA products
-and nine GP packets byte for byte and exercises retries, a long absence from Weather,
+Maven Central for the host JVM only. This check compares nine NOAA products,
+nine GP packets, two solar radio and four mission products byte for byte and exercises
+FITS validation, telescope selection, retries, a long absence from Weather,
 Android touch cancellation, coordinate parsing and place results.
 
 The globe uses Natural Earth 5.1.2 public-domain 1:110m land data. The

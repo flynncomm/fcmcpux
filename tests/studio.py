@@ -1,6 +1,7 @@
 """End-to-end Studio regression. Localhost only; no browser, adb or Android tools."""
 from http.client import HTTPConnection
 from contextlib import ExitStack
+from datetime import datetime, timezone
 import base64
 import gzip
 import io
@@ -23,6 +24,8 @@ from urllib.parse import parse_qs, urlsplit
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools/studio"))
 import studio
+import callisto
+import missions
 import runtime as rt
 import weather
 import places
@@ -209,6 +212,12 @@ def place_controls():
     assert places.results('{"features":[]}') == []
     assert len(places.results(json.dumps({"features": json.loads(place_fixture())["features"]*3}))) == 4
     view = studio.Preview()
+    videos = [["Launch", "https://www.youtube.com/watch?v=aBCD_67-901"]]
+    view.update({"videos": videos}, bytes(rt.MAP))
+    view.update({}, bytes(rt.MAP))
+    assert json.loads(view.info)["videos"] == videos and json.loads(view.info)["video_seq"] == 1
+    view.update({"videos": videos, "offline": True}, bytes(rt.MAP))
+    assert not json.loads(view.info)["videos"]
     query = {"ticket": 4, "query": "Griffith Observatory"}
 
     def reject(action, data):
@@ -289,8 +298,197 @@ def place_controls():
     print("PASS: GeoJSON, explicit search, offline refusal, lookup failure and one-frame site selection")
 
 
+def fits(name, n):
+    """Smallest supported FITS headers, with a partial last bin and irregular MHz."""
+    site, day, hms, _ = name.split("_")
+
+    def block(data):
+        return data + bytes(-len(data) % 2880)
+
+    def header(**fields):
+        cards = [f"{k:<8}= {v}".ljust(80) for k, v in fields.items()] + ["END".ljust(80)]
+        return "".join(cards).ljust(2880).encode()
+
+    image = header(SIMPLE="T", BITPIX=8, NAXIS=2, NAXIS1=n, NAXIS2=200, OBJECT="'Sun'",
+                   INSTRUME=f"'{site}'", BUNIT="'digits'", CDELT1=".25", BSCALE=1, BZERO=0,
+                   CTYPE1="'Time [UT]'", CTYPE2="'Frequency [MHz]'",
+                   **{"DATE-OBS": f"'{day[:4]}/{day[4:6]}/{day[6:]}'",
+                      "TIME-OBS": f"'{hms[:2]}:{hms[2:4]}:{hms[4:]}.387'"})
+    table = header(XTENSION="'BINTABLE'", BITPIX=8, NAXIS=2, NAXIS1=(n+200)*8, NAXIS2=1,
+                   PCOUNT=0, GCOUNT=1, TFIELDS=2, TTYPE1="'TIME'", TTYPE2="'FREQUENCY'",
+                   TFORM1=f"'{n}D8.3'", TFORM2="'200D8.3'")
+    rows = bytearray()
+    for j in range(200):
+        row = bytearray([50+j])*n
+        row[3:5] = b"\x00\x80"
+        row[12] = 255
+        row[120*12+9:120*12+11] = b"\xfa\xfa"
+        row[n//12*12-1] = 249
+        rows.extend(row)
+    # One dead channel. The last eight rows have distinct nominal frequencies
+    # on some receivers, even though the software writes counters and gain.
+    rows[:n] = bytes(n)
+    rows[192*n:] = bytes([110])*n + bytes([90])*n + bytes(i % 255 for i in range(n))*6
+    mhz = [200-j*.5-(10 if j>97 else 0) for j in range(200)]
+    if name == callisto.BURST:
+        mhz[-8:] = [50]*8
+        mhz[33] = mhz[32]  # Both copies of a repeated channel must be dropped.
+    axes = struct.pack(f">{n+200}d", *(i*.25 for i in range(n)), *mhz)
+    return image + block(rows) + table + block(axes)
+
+
+def radio_packets(utc):
+    name = "TAIWAN-NCU_20261225_022003_59.fit.gz"
+    nz = "NZ-WAIRAKEI-DLR_20261225_022003_02.fit.gz"
+    index = "".join(f'href="{s}"' for s in (
+        nz, name, name, "../"+name, name.replace("022003", "020000"),
+        name.replace("022003", "022100"), name.replace("022003", "025966"),
+        name.replace("022003", "010000"), name.replace("1225", "1224"),
+        name.replace("59.fit", "58.fit"), "https://example.org/"+name)).encode()
+    now = utc*60+30
+    assert callisto.candidates(index, now, datetime.fromtimestamp(now, timezone.utc)) == [name, nz]
+    recent, burst = fits(name, 3592), fits(callisto.BURST, 3600)
+    with patch.object(weather.time, "time", return_value=now), \
+         patch.object(weather.download, "read", side_effect=[index, gzip.compress(recent), gzip.compress(burst)]) as read:
+        at, packet = weather.fetch(weather.SPECTRUM)
+        old, archive = weather.fetch(weather.BURST)
+        assert [c.args[0].full_url for c in read.call_args_list] == [
+            callisto.ROOT+"2026/12/25/", callisto.ROOT+"2026/12/25/"+name, weather.URLS[weather.BURST]]
+    start = (utc-15)*60000+3387
+    assert at == utc and old == 28600500
+    assert packet[:40] == struct.pack(">BIQHB24s", 18, utc, start, 299, 191, b"TAIWAN-NCU 59")
+    assert len(packet) == 40+191*603 <= weather.MAX_PACKET
+    assert struct.unpack_from(">IB6B", packet, 40) == (94500, 241, 0, 0, 0, 0, 241, 0)
+    assert packet[45+240:45+242] == bytes((250, 9))  # First of two equal maxima.
+    assert struct.unpack_from(">IB", packet, 40+190*603) == (199500, 51)
+    assert archive[:40] == struct.pack(">BIQHB24s", 19, old, 1716029100387, 300, 189, b"BIR 01")
+    assert 184000 not in [struct.unpack_from(">I", archive, 40+j*605)[0] for j in range(189)]
+    axes = recent.index(b"XTENSION")+2880
+    bad = (recent[:-1], recent.replace(b"digits", b"SFU   "), recent.replace(b"2026/12", b"2025/12"),
+           recent.replace(b"3592D8.3", b"3592E8.3"), recent.replace(b"BSCALE  = 1", b"BSCALE  = 2"),
+           recent[:axes]+struct.pack(">d", .01)+recent[axes+8:],
+           recent[:axes+3592*8]+struct.pack(">d", float("nan"))+recent[axes+3593*8:])
+    for data in bad:
+        try:
+            callisto.decode(name, data)
+        except ValueError:
+            continue
+        raise AssertionError("Accepted malformed or unsupported solar FITS")
+    for data in (gzip.compress(recent)[:-3], gzip.compress(bytes(800001))):
+        with patch.object(weather.download, "read", return_value=data):
+            try:
+                weather.fetch(weather.BURST)
+            except ValueError:
+                continue
+            raise AssertionError("Accepted truncated or oversized gzip")
+    # A partial upload at the preferred site and a missing index at midnight.
+    with patch.object(weather, "read_product", side_effect=[index, bad[0], fits(nz,3600)]) as read:
+        assert callisto.fetch(read, now, False)[1][11:29].startswith(b"NZ-WAIRAKEI")
+    previous = "NZ-WAIRAKEI-DLR_20261224_234500_02.fit.gz"
+    midnight = (utc-155)*60
+    with patch.object(weather, "read_product", side_effect=[
+            OSError(), f'href="{previous}"'.encode(), fits(previous,3600)]) as read:
+        assert callisto.fetch(read, midnight+60, False)[0] == midnight//60
+        assert read.call_args.args[0] == callisto.ROOT+"2026/12/24/"+previous
+    return [packet, archive], (index, recent, burst, bad)
+
+
+def mission_packets(utc):
+    timestamp = "2026-12-25T02:35:00Z"
+    row = dict(id="00000000-0000-0000-0000-000000000001", status=dict(id=3),
+               name="Falcon 9 | Example", net=timestamp, net_precision=dict(id=0),
+               last_updated=timestamp, launch_designator="2026-293", webcast_live=True,
+               pad=dict(latitude="34.632", longitude="-120.611", name="SLC-4E",
+                        location=dict(name="Vándenberg"), country=dict(alpha_3_code="USA")),
+               mission=dict(orbit=dict(abbrev="LEO"), description="Flight’s “A & B” (demo), #1; "+"Science mission. "*42),
+               updates=[dict(created_on=timestamp, comment="OK."),
+                        dict(created_on="bad date", comment="Omit this"),
+                        dict(created_on="2026-12-24T05:00:00Z", comment="Earlier report.")],
+               vid_urls=[dict(url="http://youtu.be/unsafe12345"),
+                         dict(url="https://youtube.com.example.com/watch?v=unsafe12345"),
+                         dict(url="https://youtu.be/aBCD_67-901?feature=share", title="Live"),
+                         dict(url="https://www.youtube.com/watch?v=aBCD_67-901"),
+                         dict(url="https://x.com/i/broadcasts/test123"),
+                         dict(url="https://weibo.com/l/wblive/p/show/1022:12345")],
+               timeline=[dict(type=dict(abbrev=n), relative_time=d) for n, d in
+                         (("Liftoff","P0D"), ("Start","-PT3M5S"), ("SECO","PT8M9S"))])
+    future = dict(row, id="00000000-0000-0000-0000-000000000002", status=dict(id=1),
+                  net="2026-12-26T02:35:00Z", name="Rocket | Upcoming", launch_designator=None)
+    launches = json.dumps(dict(results=[row, future]))
+    dsn = ('<dsn><station name="gdscc"/><dish name="DSS26" azimuthAngle="234" elevationAngle="47" '
+           'activity="Tracking" windSpeed="2.35">'
+           '<downSignal active="false" dataRate="80000000" spacecraft="OLD"/>'
+           '<downSignal active="true" dataRate="472.9" spacecraft="NHPC" spacecraftID="-98" power="-150" band="X"/>'
+           '<upSignal active="true" dataRate="0" spacecraft="NHPC" spacecraftID="-98" power="18" band="X"/>'
+           '</dish><station name="mdscc"/><dish name="DSS63" azimuthAngle="45" elevationAngle="30" '
+           'activity="Engineering Upgrades" windSpeed=""/>'
+           f'<station name="cdscc"/><dish name="DSS43" windSpeed="0"/><timestamp>{utc*60000}</timestamp></dsn>')
+    record = dict(NORAD_CAT_ID=101792, OBJECT_NAME="EXAMPLE", OBJECT_ID="2026-293A",
+                  EPOCH="2026-12-25T02:35:00.000000", MEAN_MOTION=15.5, ECCENTRICITY=.00061,
+                  INCLINATION=51.6323, RA_OF_ASC_NODE=67.7086, ARG_OF_PERICENTER=170.2665,
+                  MEAN_ANOMALY=189.8454, BSTAR=.00010363506)
+    fleet = json.dumps([record, dict(record, OBJECT_ID="2026-293B", NORAD_CAT_ID=101793, ECCENTRICITY=.2)])
+    times = [round(i/30, 3) for i in range(12592)]+[426.967]
+    flight = json.dumps(dict(time=times, altitude=[11.3]*12593, velocity=[350.25]*12593))
+    good = [launches, dsn, fleet, flight]
+    invalid = [json.dumps(dict(results=[row, row])), dsn.replace('azimuthAngle="234"', 'azimuthAngle="361"'),
+               json.dumps([dict(record, OBJECT_ID="2026-293")]), "{}"]
+    packets = []
+    for k, text in enumerate(good, weather.LAUNCHES):
+        _, packet = weather.decode(k, text.encode(), utc)
+        assert len(packet)<=weather.MAX_PACKET
+        packets.append(packet)
+        try:
+            weather.decode(k, invalid[k-weather.LAUNCHES].encode(), utc)
+        except (KeyError, ValueError):
+            continue
+        raise AssertionError("Invalid mission feed accepted")
+    assert packets[0].find(b"Start") < packets[0].find(b"Liftoff") < packets[0].find(b"SECO")
+    assert b"Vandenberg" in packets[0]
+    assert packets[0][5] == 130 and packets[0].count(b"aBCD_67-901") == 2
+    assert b"Earlier report" in packets[0] and b"Omit this" not in packets[0] and b"unsafe" not in packets[0]
+    assert b"Flight's \"A & B\" (demo), #1;" in packets[0]
+    full = dict(row, mission=dict(description="X"*2000), timeline=row["timeline"]*14,
+                updates=[dict(created_on=timestamp, comment="Y"*300)]*30)
+    rows = [dict(full, id=f"00000000-0000-0000-0000-{i:012d}") for i in range(32)]
+    large = weather.decode(weather.LAUNCHES, json.dumps(dict(results=rows)).encode(), utc)[1]
+    assert len(large)<=weather.MAX_PACKET and large.count(b"X"*1277+b"...\0")==32
+    assert len(packets[1]) == 10+4*114 and b"OLD" not in packets[1]
+    assert struct.unpack_from(">d", packets[1], 34)[0] == 472.9
+    assert [struct.unpack_from(">H", packets[1], 58+114*i)[0] for i in range(4)] == [24,24,65535,0]
+    assert b"Engineering Upgrades" in packets[1]
+    assert len(packets[2]) == 114 and packets[2][73:82] == b"2026-293A"
+    assert struct.unpack_from(">HH", packets[3], 5) == (113,3503) and packets[3][-8:-4] == b"\xff"*4
+    midnight = utc//1440*86400
+    rows = "\n".join(f"{2440587.5+(midnight+i*600)/86400},t,0,{10000000+10*i},0," for i in range(145))
+    ranges = json.dumps(dict(signature=dict(version="1.2"), result="Target body name: NH (-98)\n"
+                        "Center body name: Earth (399)\nKM-S JDUT\n$$SOE\n"+rows+"\n$$EOE"))
+    cache = missions.Ranges()
+    with patch.object(weather, "read_product", return_value=ranges.encode()) as request:
+        assert cache.resolve(request, midnight+300, [98, 155])[98] == 10000005
+        assert cache.resolve(request, midnight+600, [98])[98] == 10000010
+        request.assert_called_once()
+    with patch.object(weather, "read_product", side_effect=OSError()) as request:
+        assert 155 not in cache.resolve(request, midnight+605, [155])
+        assert 98 in cache.resolve(request, midnight+610, [170])
+        request.assert_called_once()
+    # The DSN report stays usable even when Horizons has not responded yet.
+    pending = []
+    cache = missions.Ranges()
+    def submit(job, args):
+        pending.append((job, args))
+    for delta in (300, 305):
+        assert not cache.resolve(lambda *args: ranges.encode(), midnight+delta, [98, 155], submit)
+    assert len(pending) == 1
+    job, args = pending.pop()
+    job(*args)
+    assert cache.resolve(None, midnight+600, [98], submit) == {98: 10000010}
+    assert not cache.resolve(None, midnight+86400, [], submit)
+    return packets, (good, invalid, ranges)
+
+
 def weather_packets(java_jar=None):
-    """Build all NOAA and orbital products locally, including gaps and bad records."""
+    """Build all observation and orbital products locally, including bad records."""
     stamp = "2026-12-25T02:35:00Z"
     utc = weather.minute(stamp)
     assert utc == 29969435
@@ -372,7 +570,13 @@ def weather_packets(java_jar=None):
         at, packet = weather.decode(kind, feeds[kind].encode(), utc)
         assert at == utc and kind == len(packets)
         packets.append(packet)
-    assert len(weather.URLS) == len(packets) == len(weather.PERIOD) == 18
+    assert len(packets) == weather.SPECTRUM == 18
+    radio, samples = radio_packets(utc)
+    packets.extend(radio)
+    assert len(packets) == weather.LAUNCHES == 20
+    flights, raw = mission_packets(utc)
+    packets.extend(flights)
+    assert len(weather.URLS) == len(packets) == len(weather.PERIOD) == 24
     assert struct.unpack(">360H", packets[weather.WIND][5:])[-3:] == (4030, 65535, 4133)
     assert struct.unpack(">360H", packets[weather.IMF][5:])[-3:] == (30000, 65535, 29575)
     assert packets[weather.FLARES][5:] == struct.pack(">IcHIcH", utc-2, b"C", 48, utc, b"M", 13)
@@ -404,6 +608,23 @@ def weather_packets(java_jar=None):
             assert weather.orbital_data(6, path, False) == ((utc, packets[6]), True)
             assert weather.orbital_data(6, path, True) == ((utc, packets[6]), False)
         assert fetch.call_count == 2
+    for kind, key in ((weather.LAUNCHES, "launches"), (weather.FLEET, "fleet")):
+        with tempfile.TemporaryDirectory() as folder, patch.object(weather.time, "time", return_value=utc*60) as clock, \
+                patch.object(weather, "fetch", return_value=raw[0][kind-weather.LAUNCHES].encode()) as fetch:
+            path = Path(folder)
+            saved = (utc, packets[kind])
+            assert weather.orbital_data(kind, path, False) == (saved, False)
+            for suffix in ("attempt", "json"):
+                os.utime(path / f"{key}.{suffix}", (utc*60, utc*60))
+            clock.return_value += weather.PERIOD[kind]-1
+            assert weather.orbital_data(kind, path, False) == (saved, False)
+            assert weather.orbital_data(kind, path, True) == (saved, True)
+            fetch.assert_called_once_with(kind)
+            clock.return_value += 1
+            fetch.return_value = b"{}"
+            with patch("builtins.print"):
+                assert weather.orbital_data(kind, path, False) == (saved, True)
+            assert fetch.call_count == 2
     for kind, bad in enumerate(invalid):
         try:
             weather.decode(kind, bad.encode(), utc)
@@ -411,11 +632,11 @@ def weather_packets(java_jar=None):
             continue
         raise AssertionError(f"Accepted invalid weather product {kind}")
     if java_jar:
-        check_android(java_jar, feeds, invalid, packets, utc)
-    return utc, packets[:6], packets[weather.WIND:]
+        check_android(java_jar, feeds, invalid, packets, utc, samples, raw)
+    return utc, packets[:6], packets[weather.WIND:weather.SPECTRUM], radio
 
 
-def check_android(jar, feeds, invalid, packets, utc):
+def check_android(jar, feeds, invalid, packets, utc, samples, raw):
     """Run the native Android adapter's Java parser on the same offline samples."""
     sdk = Path(os.environ["ANDROID_HOME"]) / "platforms/android-35/android.jar"
     java = Path(os.environ["JAVA_HOME"]) / "bin"
@@ -425,9 +646,23 @@ def check_android(jar, feeds, invalid, packets, utc):
         for kind, text in enumerate(feeds):
             (work / f"{kind}.txt").write_text(text)
             (work / f"{kind}.bad").write_text(invalid[kind])
-            (work / f"{kind}.bin").write_bytes(packets[kind])
+        for kind, packet in enumerate(packets):
+            (work / f"{kind}.bin").write_bytes(packet)
+        for kind, (good, bad) in enumerate(zip(*raw[:2]), weather.LAUNCHES):
+            (work / f"{kind}.txt").write_text(good)
+            (work / f"{kind}.bad").write_text(bad)
+        (work / "horizons.json").write_text(raw[2])
+        index, recent, burst, bad = samples
+        (work / "index").write_bytes(index)
+        (work / "recent.fit").write_bytes(recent)
+        (work / "burst.fit").write_bytes(burst)
+        (work / "burst.fit.gz").write_bytes(gzip.compress(burst))
+        for i, data in enumerate(bad):
+            (work / f"bad{i}.fit").write_bytes(data)
         subprocess.run([java / "javac", "--release", "8", "-cp", os.pathsep.join((jar, str(sdk))),
                         "-d", work, ROOT / "examples/observatory/android/WeatherFeeds.java",
+                        ROOT / "examples/observatory/android/Callisto.java",
+                        ROOT / "examples/observatory/android/MissionFeeds.java",
                         ROOT / "examples/observatory/android/Places.java",
                         ROOT / "examples/observatory/android/Contacts.java",
                         ROOT / "examples/observatory/android/FrameClock.java",
@@ -437,7 +672,7 @@ def check_android(jar, feeds, invalid, packets, utc):
 
 
 def weather_session(root):
-    utc, packets, scope = weather_packets()
+    utc, packets, scope, radio = weather_packets()
     client = weather.Client()
     client.due[0] = client.due[1] = float("inf")
     client.finished.put((0, utc, packets[0], 30))
@@ -460,12 +695,22 @@ def weather_session(root):
         assert list(map(base64.b64decode, result[2:])) == [scope[0], scope[2]]
         assert threads.call_count == 3 and threads.call_args.kwargs["args"] == (weather.IMF,)
         assert client.due[weather.WIND] == client.due[weather.FLARES] == 3660
+        mask = 3 << weather.SPECTRUM
+        client.finished.put((weather.SPECTRUM, utc, radio[0], 3540))
+        client.finished.put((weather.BURST, 28600500, radio[1], 3540))
+        assert list(map(base64.b64decode, client.inputs(mask)[2:])) == radio
+        assert client.due[weather.SPECTRUM:weather.LAUNCHES] == [4440, float("inf")]
+        older = radio[0][:5]+struct.pack(">Q", client.spectrum_ms-1)+radio[0][13:]
+        client.finished.put((weather.SPECTRUM, utc, older, 3590))
+        assert client.inputs(mask)[1:] == [2 | (1 << weather.IMF) | (1 << weather.SPECTRUM)]
+        assert client.due[weather.SPECTRUM] == 3650
     with patch.object(weather, "fetch", side_effect=AssertionError("unexpected network call")) as fetch:
         offline = weather.Client(offline=True)
         with patch.object(weather.time, "time", return_value=utc*60):
             assert offline.inputs(0) == [utc, 0]  # Sky has a clock before Weather opens.
         assert offline.inputs(25)[1:] == [25]
         assert offline.inputs(7 << weather.WIND)[1:] == [25 | (7 << weather.WIND)]
+        assert offline.inputs(mask)[1:] == [25 | (7 << weather.WIND) | mask]
         client = weather.Client()
         client.due = [float("inf")]*len(packets)
         for k, packet in enumerate(packets):
@@ -528,15 +773,41 @@ def weather_session(root):
             frame(x,y,0,[utc,0])
             return frame(0,0,0,[utc,0])[0]
 
-        # Orbit: throw across the globe, catch it and open the stationary
-        # crosshair. The tap that arrests rotation must not pick another site.
+        # The opening runs on frame time, overlaps the GP request and
+        # survives a compatible reload without starting the sequence again.
         initial = frame(0,0,0,[utc,0])[0]
-        assert initial["weather"] == 1<<6 and "Downlink" not in regions(initial)
+        assert initial["weather"] == 1<<6 and "First light" in regions(initial)
+        for i in range(46):
+            if i in (12, 34):
+                restored = rt.Worker(program, worker)
+                stack.callback(restored.close)
+                assert restored.restored
+                snap, tiles = restored.frame(rt.frame_input(.05, studio.IDLE, False, False, controls)+[utc,0])
+            initial, data = frame(0,0,0,[utc,0])
+            if i in (12, 34):
+                assert tiles==screen.full() and regions(initial)==regions(snap)
+            assert initial["weather"] == 1<<6
+            if i<40:
+                assert not initial["reused"] and len(data)>rt.MAP
+        assert "First light" not in regions(initial) and "Downlink" not in regions(initial)
         assert {"Ground track", "Globe", "Passes", "Details", "Location"} <= regions(initial)
         assert frame(0,0,0,[utc,0])[0]["reused"]
         assert not frame(0,0,0,[utc+1/60,0])[0]["reused"]
+        # Orbit: throw across the globe, catch it and open the stationary
+        # crosshair. The tap that arrests rotation must not pick another site.
         assert "LANDSAT 8" in regions(orbit_tap(200,115))
-        assert orbit_tap(730,150)["weather"] == 1<<7
+        held_picker = orbit_tap(1090,30)
+        assert held_picker["paused"] and "LANDSAT 8" in regions(held_picker)
+        chosen = orbit_tap(730,150)
+        assert chosen["paused"] and chosen["weather"] == 1<<7
+        # Location disables playback without releasing the held Orbit time.
+        editor = orbit_tap(410,500)
+        assert editor["controls"] == 7 and not editor["paused"]
+        controls.update(paused=1, speed=4)
+        disabled = frame(0,0,0,[utc,0])[0]
+        assert not disabled["paused"] and disabled["speed"] == 1
+        assert orbit_tap(1090,30)["paused"]  # Cancel
+        assert not orbit_tap(1090,30)["paused"]  # Now
         assert "WRS crossing" in regions(orbit_tap(700,210))
         assert "Ground track" in regions(orbit_tap(990,83))
         assert "Reference MHz" not in regions(orbit_tap(880,500))
@@ -579,6 +850,26 @@ def weather_session(root):
         meta, idle = frame(0,0,0,[utc,0])
         assert meta["reused"] and meta["weather"] == 25 and meta["calls"] == 0
         assert idle == bytes(rt.MAP) and all(not r["ns"] and not r["calls"] for r in meta["regions"])
+        original = screen.full()
+        kp_detail = orbit_tap(999,181)
+        assert kp_detail["weather"] == 1<<3 and {"Peak Kp","Latest","Scope cursor","Map"} <= regions(kp_detail)
+        assert "1 H" in regions(orbit_tap(973,87))
+        frame(575,275,1,[utc,0])
+        assert frame(575,275,1,[utc,0])[0]["reused"]
+        frame(575,275,0,[utc,0])
+        orbit_tap(105,430)
+        assert orbit_tap(770,507)["weather"] == 1<<5 | 1<<weather.FLARES
+        assert "Peak flux" in regions(orbit_tap(1090,30))
+        assert orbit_tap(530,507)["weather"] == 25 and screen.full()==original
+        scales = orbit_tap(997,405)
+        assert scales["weather"] == 1<<4 and {"Geomagnetic","Solar radiation","Radio blackout"} <= regions(scales)
+        for y in (200, 300, 360):
+            assert "Scales" in regions(orbit_tap(118,y))
+        orbit_tap(528,507)
+        assert "GOES X-ray" in regions(orbit_tap(220,131))
+        assert "Peak flux" in regions(orbit_tap(925,135))
+        assert "GOES X-ray" in regions(orbit_tap(526,505))
+        orbit_tap(104,129)
         # Same-minute corrections, presentation controls and leaving Inspect
         # all require repainting, even if the final RGB values happen to match.
         assert not frame(0,0,0,[utc,0,update[2]])[0]["reused"]
@@ -747,7 +1038,7 @@ def weather_session(root):
         assert tap(700,505)["weather"] == solar_mask
         encoded = [base64.b64encode(p).decode("ascii") for p in scope]
         meta, _ = frame(0,0,0,[utc,0,*encoded])
-        assert meta["updated"][weather.WIND:] == [utc]*3
+        assert meta["updated"][weather.WIND:weather.SPECTRUM] == [utc]*3
         assert {"Reported flare", "Peak flux", "Latest", "Scope cursor"} <= regions(meta)
         for _ in range(36):
             meta, _ = frame(0,0,0,[utc,0])
@@ -773,14 +1064,41 @@ def weather_session(root):
         rewound = rt.Worker(program, restored)
         stack.callback(rewound.close)
         snap, _ = rewound.frame(idle+[utc,0])
-        assert snap["updated"][weather.WIND:] == [utc,0,utc]
+        assert snap["updated"][weather.WIND:weather.SPECTRUM] == [utc,0,utc]
         assert "Max speed" in regions(snap) and "Min Bz" not in regions(snap)
         snap, _ = rewound.frame(idle+[utc+6,0])
         assert snap["updated"][weather.IMF] == utc+6 and "Min Bz" in regions(snap)
         stale = frame(0,0,0,[utc+16,0])[0]
         assert "Scope cursor" not in regions(stale) and stale["weather"] == space_mask
-        assert not frame(601,30,1,[utc+16,0])[0]["weather"]
+        recent = (1<<weather.SPECTRUM) | (1<<5)
+        assert frame(601,30,1,[utc+16,0])[0]["weather"] == recent
         frame(601,30,0,[utc+16,0])
+        assert "Waterfall" not in regions(frame(0,0,0,[utc,1<<weather.SPECTRUM])[0])
+        encoded = [base64.b64encode(p).decode("ascii") for p in radio]
+        meta, _ = frame(0,0,0,[utc,0,encoded[0]])
+        assert {"Waterfall", "Radio time", "Frequency", "Gain", "Peak"} <= regions(meta)
+        assert meta["updated"][weather.SPECTRUM] == utc and "X-rays" not in regions(meta)
+        # Only the last bin overlaps the valid GOES minute in our fixture.
+        assert "Spectrogram" in regions(orbit_tap(710,500))
+        meta = orbit_tap(1126,420)
+        assert "X-rays" in regions(meta) and meta["paused"] and meta["weather"] == 1<<5
+        assert orbit_tap(890,505)["weather"] == solar_mask
+        assert orbit_tap(605,30)["paused"]
+        assert orbit_tap(550,505)["weather"] == 1<<weather.BURST
+        meta, _ = frame(0,0,0,[utc,0,encoded[1]])
+        assert meta["updated"][weather.SPECTRUM:weather.LAUNCHES] == [utc,28600500]
+        assert "X-rays" not in regions(meta) and "Spectrogram" in regions(meta)
+        orbit_tap(795,510)
+        for _ in range(35):
+            meta, _ = frame(0,0,0,[utc,0])
+        assert meta["reused"] and meta["paused"] and not meta["weather"]
+        held = rt.Worker(program, worker)
+        stack.callback(held.close)
+        snap, tiles = held.frame(rt.frame_input(.05,studio.IDLE,False,False,controls)+[utc,0])
+        assert held.restored and snap["updated"]==meta["updated"] and tiles==screen.full()
+        assert "Waterfall" in regions(orbit_tap(635,505))
+        assert orbit_tap(410,505)["weather"] == recent
+        assert "Waterfall" not in regions(frame(0,0,0,[utc+61,0])[0])
         # A GP correction with fractional seconds must survive reload and a
         # cold replay. Previewing a pass leaves the regular chart unchanged.
         gp = struct.pack(">BII8d", 6, 29972280, 25544, 1798336800.25, 15.50006571,
@@ -819,6 +1137,104 @@ def weather_session(root):
         assert "Clear site" in regions(tap(410,500))
         assert "My site" not in regions(tap(125,432))
         assert "Catalog" not in regions(tap(358,30))
+        assert orbit_tap(145,30)["weather"] == 1<<weather.LAUNCHES
+        flights, _ = mission_packets(utc)
+        m = frame(0,0,0,[utc,0]+[base64.b64encode(b).decode() for b in flights])[0]
+        assert {"Mission globe", "Mission list", "Plan", "Objects", "F9 replay"} <= regions(m)
+        assert {"Mission brief", "Report history", "Webcasts"} <= regions(m)
+        assert "Next paragraph" in regions(orbit_tap(200,120))
+        assert "Previous paragraph" in regions(orbit_tap(662,440))
+        assert "Next paragraph" not in regions(orbit_tap(930,190))
+        assert "Mission list" in regions(orbit_tap(190,404))
+        assert "Next paragraph" in regions(orbit_tap(476,440))
+        assert "Mission globe" in regions(orbit_tap(738,440))
+        assert frame(309,298,1,[utc,0])[0]["videos"] == [
+            ["Live","https://www.youtube.com/watch?v=aBCD_67-901"],
+            ["","https://x.com/i/broadcasts/test123"],
+            ["","https://weibo.com/l/wblive/p/show/1022:12345"]]
+        assert not frame(309,298,0,[utc,0])[0]["videos"]
+        orbit_tap(918,194)  # Upcoming flight has no international designator yet.
+        assert "Latest matched launch" in regions(orbit_tap(762,505))
+        assert "Track in Orbit" in regions(orbit_tap(955,320))
+        orbit_tap(530,505)
+        for theme in range(5):
+            assert orbit_tap(150+theme*45,505)["theme"] == theme
+        orbit_tap(150,505)
+        orbit_tap(663,446)
+        for _ in range(28):
+            assert not frame(0,0,0,[utc,0])[0]["reused"]
+        controls["paused"] = 1
+        assert frame(0,0,0,[utc,0])[0]["paused"]
+        assert frame(0,0,0,[utc,0])[0]["reused"]
+        controls["paused"] = 0
+        assert not frame(0,0,0,[utc,0])[0]["reused"]
+        orbit_tap(525,443)
+        assert "Location globe" in regions(orbit_tap(410,505))
+        orbit_tap(145,30)
+        assert "Plan time" in regions(orbit_tap(642,505))
+        frame(445,420,1,[utc,0])
+        frame(752,420,1,[utc,0])
+        assert frame(752,420,1,[utc,0])[0]["reused"]
+        frame(752,420,0,[utc,0])
+        orbit_tap(529,505)
+        orbit_tap(918,132)
+        obj = orbit_tap(766,505)
+        assert "Track in Orbit" in regions(obj) and obj["weather"] == (1<<20 | 1<<22)
+        assert orbit_tap(941,432)["weather"] == 1<<weather.FLEET
+        assert "Ground track" in regions(orbit_tap(470,30))
+        assert "Reference MHz" in regions(orbit_tap(725,30))
+        orbit_tap(140,30)
+        replay = orbit_tap(880,505)
+        assert replay["weather"] == 1<<weather.BOOSTER and replay["controls"] & 8
+        assert replay["speed"] == 2 and not replay["paused"]
+        controls.update(paused=1,speed=4)
+        for _ in range(30):
+            frozen = frame(0,0,0,[utc,0])[0]
+        assert frozen["reused"] and frozen["paused"] and frozen["speed"] == 4
+        assert not orbit_tap(470,30)["paused"]
+        assert orbit_tap(140,30)["paused"]
+        controls["paused"] = 0
+        assert not frame(0,0,0,[utc,0])[0]["reused"]
+        orbit_tap(1100,30)
+        for _ in range(25):
+            m = frame(778,300,1,[utc,0])[0]
+        assert m["reused"] and "Flight time" in regions(m)
+        frame(778,300,0,[utc,0])
+        assert "Previous burn" in regions(orbit_tap(260,435))
+        assert "Next burn" in regions(orbit_tap(120,435))
+        orbit_tap(970,30)
+        booster = rt.Worker(program, worker)
+        stack.callback(booster.close)
+        snap, tiles = booster.frame(rt.frame_input(.05,studio.IDLE,False,False,controls)+[utc,0])
+        assert booster.restored and "Flight time" in regions(snap) and tiles==screen.full()
+        assert snap["paused"] == controls["paused"] and snap["speed"] == controls["speed"]
+        assert orbit_tap(251,30)["weather"] == 1<<weather.DSN
+        assert "Antenna" in regions(orbit_tap(430,442))
+        controls["paused"] = 1
+        for _ in range(30):
+            frozen = frame(0,0,0,[utc,0])[0]
+        assert frozen["paused"] and frozen["reused"] and frozen["weather"] == 1<<weather.DSN
+        assert not orbit_tap(470,30)["paused"]
+        assert orbit_tap(1090,30)["paused"]
+        assert orbit_tap(251,30)["paused"]
+        controls["paused"] = 0
+        assert not frame(0,0,0,[utc,0])[0]["reused"]
+        assert orbit_tap(470,30)["paused"]
+        assert not orbit_tap(251,30)["paused"]
+        frame(510,225,1,[utc,0])
+        frame(641,225,1,[utc,0])
+        frame(641,225,0,[utc,0])
+        for x in (660,783,536):
+            assert "Reset angle" in regions(orbit_tap(x,505))
+        assert "Recenter" in regions(orbit_tap(532,442))
+        assert "Antenna" in regions(orbit_tap(430,442))
+        orbit_tap(890,505)
+        for _ in range(25):
+            m = frame(0,0,0,[utc,0])[0]
+        assert m["reused"]
+        assert not frame(0,0,0,[utc+1/60,0])[0]["reused"]
+        assert "Antenna" in regions(frame(0,0,0,[utc+45/60,0])[0])
+        assert "Antenna" not in regions(frame(0,0,0,[utc+46/60,0])[0])
     # A cold replay compiles both catalogs, then draws the entire trace.
     # Budget for the 45 s compiler deadline and the measured cost of drawing
     # this sequence under the same sanitizer. Worker timeouts still apply.
@@ -834,7 +1250,7 @@ def weather_session(root):
         raise AssertionError("Accepted invalid coordinates in recording")
     except ValueError as error:
         assert "frame 1" in str(error)
-    print("PASS: nine NOAA feeds, nine GP products, Scope, pass preview, local sky, maps, city and ZIP lookup, reload and replay")
+    print("PASS: NOAA, GP, solar FITS, Signal, Scope, Launch, DSN, pass preview, sky, maps, places, reload and replay")
 
 
 def session(app, trace):

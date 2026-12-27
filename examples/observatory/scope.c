@@ -48,7 +48,9 @@ static void card(FcmCanvas *c, const FcmTheme *t, const char *source, const char
 {
     fcm_box(c,LEFT,71,CARD,87,10,t->panel,t->panel,1);
     label(c,62,86,10,t->accent,source);
-    label(c,62,112,22,t->text,title);
+    int size=22;
+    while (size>10 && fcm_text_width(title,size,1)>264) --size;
+    label(c,62,112+(22-size)/2,size,t->text,title);
 }
 
 static void reading(FcmCanvas *c, const FcmTheme *t, const Plot *p, bool seconds,
@@ -152,6 +154,7 @@ static float plot_x(const Plot *p, double utc)
 static void chart(FcmStage *s, const FcmTheme *t, const Plot *p, int mode, const Weather *w)
 {
     FcmCanvas *c=&s->canvas;
+    bool kp=mode==SCOPE_MODES;
     fcm_profile(s,"Scope traces");
     char buf[32];
     fcm_box(c,X,Y,W+1,H+1,0,t->panel,t->panel,.28f);
@@ -160,12 +163,20 @@ static void chart(FcmStage *s, const FcmTheme *t, const Plot *p, int mode, const
         fcm_line(c,x,Y,x,Y+H,1,t->muted,i%5?.14f:.38f);
         fcm_line(c,X,y,X+W,y,1,t->muted,i%5?.14f:i==10 && mode!=SOLAR?.7f:.38f);
         if (i%5) continue;
-        tick(buf,p->left,i/5,mode==SOLAR,false);
+        if (kp) snprintf(buf,sizeof buf,"%.2f",9-i*9/20.);
+        else tick(buf,p->left,i/5,mode==SOLAR,false);
         label(c,X-10-fcm_text_width(buf,10,1),y-5,10,t->accent,buf);
-        tick(buf,p->right,i/5,mode==SOLAR,true);
-        label(c,X+W+10,y-5,10,mode==SOLAR?t->muted:t->highlight,buf);
+        if (!kp) {
+            tick(buf,p->right,i/5,mode==SOLAR,true);
+            label(c,X+W+10,y-5,10,mode==SOLAR?t->muted:t->highlight,buf);
+        }
         stamp(buf,p->start+(p->end-p->start)*i/20,false,mode==DOPPLER);
         center(c,x,Y+H+16,10,t->muted,buf);
+    }
+    if (kp) {
+        float y=Y+H*4.f/9;
+        for (int x=X; x<X+W; x+=12) fcm_line(c,x,y,x+7,y,1.5f,t->highlight,.8f);
+        label(c,X+W+10,y-5,10,t->highlight,"KP 5");
     }
     trace(c,p->a,p->left,p->count,t->accent);
     trace(c,p->b,p->right,p->count,t->highlight);
@@ -259,7 +270,7 @@ static void doppler(FcmStage *s, Scope *v, Tracking *o, Weather *w, Site site, c
 {
     FcmCanvas *c=&s->canvas;
     tracking_picker(s,o);
-    card(c,t,"SGP4 / PREDICTED PASS",spacecraft[o->satellite].name);
+    card(c,t,"SGP4 / PREDICTED PASS",tracking_name(o));
     label(c,336,114,16,t->accent,o->chooser?"<":">");
     if (o->chooser) { tracking_choices(c,o,t); return; }
     if (fcm_region(s,"Elevation mask",44,405,153,58)&FCM_PRESS) tracking_cycle_mask(o);
@@ -267,12 +278,13 @@ static void doppler(FcmStage *s, Scope *v, Tracking *o, Weather *w, Site site, c
     char buf[64], other[48];
     snprintf(buf,sizeof buf,"MASK %d DEG >",o->mask);
     button(c,t,44,411,153,44,buf,false);
-    snprintf(buf,sizeof buf,"%.2f MHZ >",tracking_mhz(o));
-    button(c,t,202,411,167,44,buf,false);
+    snprintf(buf,sizeof buf,"%.3f MHZ >",tracking_mhz(o));
+    fcm_box(c,202,411,167,44,7,t->panel,t->panel,1);
+    center(c,285,417,9,t->accent,tracking_reference(o));
+    center(c,285,435,11,t->text,buf);
     tracking_prepare(o,w,site,s->paused);
     double age=(o->now-o->model.elements.epoch)/3600;
-    const char *source=(w->failed&(1u<<(GP+o->satellite))) ? "OFFLINE" :
-        w->elements[o->satellite].epoch==o->model.elements.epoch ? "CELESTRAK" : "BUNDLED";
+    const char *source=tracking_source(o,w);
     if (o->archive) snprintf(buf,sizeof buf,"ARCHIVE UTC / %s",source);
     else snprintf(buf,sizeof buf,"%s%s / %.1f H %s",fabs(age)>72?"STALE / ":"",source,
                   fabs(age),age<0?"AHEAD":"OLD");
@@ -543,4 +555,124 @@ void scope_footer(FcmCanvas *c, const Scope *v, const FcmTheme *t)
 {
     for (int i=0; i<SCOPE_MODES; ++i)
         button(c,t,475+i*159,485,153,40,modes[i],v->mode==i);
+}
+
+static void kp_history(FcmStage *s, Scope *v, Weather *w, const FcmTheme *t)
+{
+    FcmCanvas *c=&s->canvas;
+    w->request=1u<<KP;
+    card(c,t,"NOAA / ESTIMATED INDEX","PLANETARY KP");
+    label(c,56,173,10,t->muted,"GLOBAL / ONE MINUTE SAMPLES");
+    legend(c,t,"KP / 0 TO 9","G1 THRESHOLD");
+    select_window(s,t,v);
+    freshness(c,t,w,KP,390,"PLANETARY KP");
+    if (!weather_available(w,KP) || w->at[KP]<HISTORY) {
+        empty(c,t,"NO CURRENT KP HISTORY","CHECK SOURCE STATUS BELOW THE CHART");
+        return;
+    }
+    Plot p={.count=minutes[v->window],.end=w->at[KP]*60.,.left={0,9},.second=nan("")};
+    p.start=p.end-(p.count-1)*60;
+    int high=-1, valid=0;
+    for (int i=0; i<p.count; ++i) {
+        unsigned k=w->kp[HISTORY-p.count+i];
+        p.a[i]=k==255 ? nan("") : k/3.;
+        if (k==255) continue;
+        ++valid;
+        if (high<0 || p.a[i]>=p.a[high]) high=i;
+    }
+    double selected=scrub(s,&p);
+    if (selected>0) v->cursor=round(selected/60)*60;
+    if (v->cursor<p.start || v->cursor>p.end) v->cursor=0;
+    if (high<0) return;
+    double peak=p.start+high*60;
+    if (fcm_region(s,"Peak Kp",44,405,153,58)&FCM_PRESS) v->cursor=peak;
+    button(c,t,44,411,153,44,"Peak Kp",v->cursor==peak);
+    p.time=v->cursor>0 ? v->cursor : p.end;
+    p.first=p.a[(int)round((p.time-p.start)/60)];
+    char value[24]="GAP", maximum[32], clock[32];
+    if (isfinite(p.first)) snprintf(value,sizeof value,"%.2f",p.first);
+    stamp(clock,peak,false,false);
+    snprintf(maximum,sizeof maximum,"%.2f / %.5s",p.a[high],clock);
+    reading(c,t,&p,false,"SELECTED KP",value,"WINDOW PEAK / UTC",maximum);
+    snprintf(value,sizeof value,"%d / %d READINGS",valid,p.count);
+    label(c,56,365,11,t->muted,value);
+    label(c,760,445,10,t->muted,"DRAG TO INSPECT / GAPS ARE MISSING DATA");
+    chart(s,t,&p,SCOPE_MODES,w);
+}
+
+static void scale_guide(FcmStage *s, WeatherDetail *v, Weather *w, const FcmTheme *t)
+{
+    static const char *const names[]={"Geomagnetic","Solar radiation","Radio blackout"};
+    static const char *const source[]={"PLANETARY KP","PROTON FLUX / >=10 MEV / PFU","GOES X-RAY CLASS"};
+    static const char *const threshold[][5]={
+        {"5","6","7","8 / 9-","9"},{"10","100","1000","10000","100000"},{"M1","M5","X1","X10","X20"}
+    };
+    static const char *const effects[]={
+        "Grid voltage changes / satellite drag / aurora at lower latitudes",
+        "Polar radio disruption / spacecraft electronics and radiation exposure",
+        "HF radio loss and navigation interference on the sunlit side of Earth"
+    };
+    static const char *const severity[]={"None","Minor","Moderate","Strong","Severe","Extreme"};
+    FcmCanvas *c=&s->canvas;
+    w->request=1u<<SCALES;
+    bool available=weather_available(w,SCALES);
+    card(c,t,"NOAA / CURRENT REPORT","STORM SCALES");
+    char buf[64];
+    for (int i=0; i<3; ++i) {
+        int y=178+i*80;
+        if (fcm_region(s,names[i],44,y,325,68)&FCM_PRESS) v->category=i;
+    }
+    int k=v->category;
+    for (int i=0; i<3; ++i) {
+        if (available) snprintf(buf,sizeof buf,"%c%d   %s","GSR"[i],w->scales[i],names[i]);
+        else snprintf(buf,sizeof buf,"%c-   %s","GSR"[i],names[i]);
+        button(c,t,44,178+i*80,325,68,buf,i==k);
+    }
+    freshness(c,t,w,SCALES,56,"NOAA");
+    int level=available ? w->scales[k] : -1;
+    snprintf(buf,sizeof buf,"%s / %s",names[k],available?severity[level]:weather_status(w,SCALES));
+    label(c,407,86,18,t->text,buf);
+    label(c,407,129,10,t->muted,"LEVEL");
+    label(c,538,129,10,t->muted,"SEVERITY");
+    label(c,771,129,10,t->muted,source[k]);
+    for (int i=1; i<=5; ++i) {
+        int y=152+(i-1)*47;
+        uint32_t ink=i==level?t->highlight:t->text;
+        fcm_box(c,398,y,755,42,6,t->panel,t->panel,i==level?1:.55f);
+        snprintf(buf,sizeof buf,"%c%d","GSR"[k],i);
+        label(c,411,y+15,11,ink,buf);
+        label(c,538,y+15,11,ink,severity[i]);
+        label(c,771,y+15,11,ink,threshold[k][i-1]);
+        if (i==level) label(c,1042,y+15,11,ink,"CURRENT");
+    }
+    label(c,407,403,10,t->accent,"POSSIBLE EFFECTS AT ELEVATED LEVELS");
+    label(c,407,431,11,t->text,effects[k]);
+}
+
+void weather_detail(FcmStage *s, WeatherDetail *v, Weather *w, const FcmTheme *t)
+{
+    if (v->view==SCALE_GUIDE) {
+        scale_guide(s,v,w,t);
+        return;
+    }
+    /* Independent cursors: inspecting a Weather series leaves Scope's
+     * selected pass, flare and time window untouched. */
+    Scope plot={.window=v->window,.cursor=v->cursor,.mode=SOLAR};
+    if (v->view==KP_HISTORY) kp_history(s,&plot,w,t);
+    else observations(s,&plot,w,t);
+    v->window=plot.window;
+    v->cursor=plot.cursor;
+}
+
+void weather_tabs(FcmStage *s, WeatherDetail *v, const FcmTheme *t, bool draw)
+{
+    static const char *const names[]={"Map","Kp","X-rays","Scales"};
+    for (int i=0; i<4; ++i) {
+        int x=475+117*i;
+        if (draw) button(&s->canvas,t,x,485,111,40,names[i],v->view==i);
+        else if (fcm_region(s,names[i],x,479,111,52)&FCM_PRESS) {
+            v->view=i;
+            v->cursor=0;
+        }
+    }
 }

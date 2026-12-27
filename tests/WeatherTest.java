@@ -1,11 +1,14 @@
 package com.flynncomm.fcmcpux.observatory;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.time.LocalDate;
 import java.util.Arrays;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import org.json.JSONException;
@@ -14,6 +17,42 @@ import org.json.JSONException;
 public final class WeatherTest {
     private static String read(Path file) throws IOException {
         return new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
+    }
+
+    private static void checkRadio(Path root, int minute) throws IOException {
+        String name = "TAIWAN-NCU_20261225_022003_59.fit.gz";
+        List<String> names = Callisto.candidates(read(root.resolve("index")), minute*60L+30,
+                                                 LocalDate.of(2026,12,25));
+        if (!names.equals(Arrays.asList(name,"NZ-WAIRAKEI-DLR_20261225_022003_02.fit.gz")))
+            throw new AssertionError("Different station selection: "+names);
+        byte[] gzip = Files.readAllBytes(root.resolve("burst.fit.gz"));
+        byte[] image = Files.readAllBytes(root.resolve("burst.fit"));
+        if (!Arrays.equals(image, WeatherFeeds.product(new ByteArrayInputStream(gzip),800000)))
+            throw new AssertionError("FITS decompression");
+        for (byte[] data : new byte[][]{image, gzip, Arrays.copyOf(gzip,gzip.length-3)}) {
+            try {
+                WeatherFeeds.product(new ByteArrayInputStream(data),data.length<gzip.length ? 800000 : image.length-1);
+                throw new AssertionError("Accepted an oversized or truncated FITS product");
+            } catch (IOException expected) {
+                // Check both limits independently, including the gzip trailer.
+            }
+        }
+        for (int i=WeatherFeeds.SPECTRUM; i<=WeatherFeeds.BURST; ++i) {
+            boolean burst = i==WeatherFeeds.BURST;
+            byte[] data = Files.readAllBytes(root.resolve(burst ? "burst.fit" : "recent.fit"));
+            byte[] packet = Callisto.decode(i,burst ? Callisto.BURST : name,data);
+            if (!Arrays.equals(packet, Files.readAllBytes(root.resolve(i+".bin"))))
+                throw new AssertionError("Different solar radio bytes for "+i);
+        }
+        for (int i=0; Files.exists(root.resolve("bad"+i+".fit")); ++i) {
+            byte[] data = Files.readAllBytes(root.resolve("bad"+i+".fit"));
+            try {
+                Callisto.decode(WeatherFeeds.SPECTRUM,name,data);
+                throw new AssertionError("Accepted invalid FITS "+i);
+            } catch (IOException expected) {
+                // Truncated, malformed or unsupported.
+            }
+        }
     }
 
     private static void checkPacing() {
@@ -126,7 +165,19 @@ public final class WeatherTest {
         }
         System.out.println("PASS: Android offline coordinate parsing and address matches");
         int minute = Integer.parseInt(args[1]);
-        for (int i = 0; i <= WeatherFeeds.FLARES; ++i) {
+        checkRadio(root,minute);
+        double[] km = MissionFeeds.distances(read(root.resolve("horizons.json")),98,minute/1440*86400L);
+        if (km.length!=145 || km[0]!=10000000 || km[144]!=10001440) throw new AssertionError("Horizons day");
+        ArrayList<Runnable> lookups = new ArrayList<>();
+        MissionFeeds.Ranges ranges = new MissionFeeds.Ranges(lookups::add);
+        String xml = read(root.resolve(WeatherFeeds.DSN+".txt"));
+        for (int j=0; j<2; ++j)
+            if (!Arrays.equals(MissionFeeds.decode(WeatherFeeds.DSN,xml,minute,ranges),
+                               Files.readAllBytes(root.resolve(WeatherFeeds.DSN+".bin"))))
+                throw new AssertionError("DSN report lost during background lookup");
+        if (lookups.size()!=1) throw new AssertionError("Concurrent Horizons requests");
+        for (int i = 0; i <= WeatherFeeds.BOOSTER; ++i) {
+            if (i==WeatherFeeds.SPECTRUM || i==WeatherFeeds.BURST) continue;
             byte[] packet = WeatherFeeds.decode(i, read(root.resolve(i + ".txt")), minute);
             if (!Arrays.equals(packet, Files.readAllBytes(root.resolve(i + ".bin"))))
                 throw new AssertionError("Different weather bytes for product " + i);
@@ -165,9 +216,23 @@ public final class WeatherTest {
                 throw new AssertionError("Independent retries for L1 products");
             if (WeatherFeeds.decode(WeatherFeeds.FLARES,"[]",minute).length!=5)
                 throw new AssertionError("Empty flare list");
+            int recent = 1<<WeatherFeeds.SPECTRUM, radio = recent | 1<<WeatherFeeds.BURST;
+            if (w.begin(radio,10)!=radio || w.begin(radio,11)!=0)
+                throw new AssertionError("Duplicate radio request");
+            w.complete(new WeatherFeeds.Result(WeatherFeeds.SPECTRUM, new byte[1], 1000),true);
+            w.complete(new WeatherFeeds.Result(WeatherFeeds.BURST, new byte[1], 1000),true);
+            if (w.begin(radio,900999)!=0 || w.begin(radio,901000)!=recent || w.begin(radio,90000000)!=0)
+                throw new AssertionError("Recent radio refresh or repeated archive download");
+            int launches=1<<WeatherFeeds.LAUNCHES, network=1<<WeatherFeeds.DSN;
+            if (w.begin(launches|network,10)!=(launches|network)) throw new AssertionError("Mission mask");
+            w.complete(new WeatherFeeds.Result(WeatherFeeds.DSN,new byte[1],1000),true);
+            w.complete(new WeatherFeeds.Result(WeatherFeeds.LAUNCHES,null,1000),false);
+            if (w.begin(launches|network,5999)!=0 || w.begin(launches|network,6000)!=network ||
+                    w.begin(launches,300999)!=0 || w.begin(launches,301000)!=launches)
+                throw new AssertionError("Launch Library retry or DSN cadence");
         } finally {
             w.close();
         }
-        System.out.println("PASS: byte-identical Java/Python NOAA and orbit products, invalid data and refresh timing");
+        System.out.println("PASS: 24 matching Java/Python products, Horizons, invalid data and refresh timing");
     }
 }

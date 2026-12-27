@@ -1,4 +1,4 @@
-"""On-demand NOAA and CelesTrak products. No network work on the render loop."""
+"""On-demand Observatory products. No network work on the render loop."""
 import base64
 import csv
 from datetime import datetime, timezone
@@ -14,8 +14,11 @@ import tempfile
 import threading
 import time
 from urllib.request import Request
+import zlib
 
+import callisto
 import download
+import missions
 
 SWPC = "https://services.swpc.noaa.gov/"
 URLS = (SWPC + "json/ovation_aurora_latest.json",
@@ -31,8 +34,13 @@ WIND, IMF, FLARES = range(len(URLS), len(URLS)+3)
 URLS += (SWPC + "json/rtsw/rtsw_wind_1m.json",
          SWPC + "json/rtsw/rtsw_mag_1m.json",
          SWPC + "json/goes/primary/xray-flares-7-day.json")
+SPECTRUM, BURST = len(URLS), len(URLS)+1
+URLS += (callisto.ROOT, callisto.ROOT+"2024/05/18/"+callisto.BURST)
+LAUNCHES, DSN, FLEET, BOOSTER = range(len(URLS), len(URLS)+4)
+URLS += (missions.LIBRARY, missions.NETWORK, missions.RECENT, missions.IRIDIUM)
 REFRESH = 6*3600
-PERIOD = (300, 120, 300, 120, 120, 120) + (REFRESH,)*len(NORAD) + (120, 120, 120)
+PERIOD = (300, 120, 300, 120, 120, 120) + (REFRESH,)*len(NORAD) + (120, 120, 120, 900, math.inf)
+PERIOD += (300, 5, REFRESH, math.inf)
 LIMIT = 2_000_000
 MAX_PACKET = 5 + 8192*16  # largest normalized product in weather.h
 
@@ -188,9 +196,7 @@ def scales(data):
     return minute(now["DateStamp"] + "T" + now["TimeStamp"]), bytes(map(int, levels))
 
 
-def elements(kind, data):
-    record, = json.loads(data)
-    catalog = NORAD[kind-GP]
+def elements(catalog, record):
     if (record["NORAD_CAT_ID"] != catalog or record.get("MEAN_ELEMENT_THEORY", "SGP4") != "SGP4"
             or record.get("TIME_SYSTEM", "UTC") != "UTC" or record.get("REF_FRAME", "TEME") != "TEME"
             or record.get("CENTER_NAME", "EARTH") != "EARTH"):
@@ -210,7 +216,16 @@ def elements(kind, data):
 
 def decode(kind, data, now=None):
     if GP <= kind < WIND:
-        at, body = elements(kind, data)
+        record, = json.loads(data)
+        at, body = elements(NORAD[kind-GP], record)
+    elif kind == LAUNCHES:
+        at, body = missions.launches(data, int(time.time()//60) if now is None else now)
+    elif kind == FLEET:
+        at, body = missions.fleet(data, int(time.time()//60) if now is None else now, elements)
+    elif kind == DSN:
+        at, body = missions.network(data)
+    elif kind == BOOSTER:
+        at, body = missions.booster(data)
     elif kind in (WIND, IMF):
         at, body = solar_wind(kind, data)
     elif kind == FLARES:
@@ -224,52 +239,79 @@ def decode(kind, data, now=None):
     return at, struct.pack(">BI", kind, at) + body
 
 
-def fetch(kind):
-    request = Request(URLS[kind], headers={"User-Agent": "FCMCPUx-Observatory/0.3 (flynncomm.com)"})
-    orbit = GP <= kind < WIND
-    limit = 16384 if orbit else LIMIT
-    if kind in (WIND, IMF):
-        # These 24-hour multi-spacecraft lists exceed the usual limit.
+def read_product(url, limit, compress=False):
+    request = Request(url, headers={"User-Agent": "FCMCPUx-Observatory/0.3.2 (https://github.com/flynncomm-llc/fcmcpux)"})
+    if compress:
         request.add_header("Accept-Encoding", "gzip")
-        limit = 6_000_000
-    data = download.read(request, limit, timeout=10)
+    data = download.read(request, limit, timeout=45 if url.startswith(missions.LIBRARY) else 10)
     if data.startswith(b"\x1f\x8b"):
-        with gzip.GzipFile(fileobj=io.BytesIO(data)) as stream:
-            data = stream.read(limit+1)
+        try:
+            with gzip.GzipFile(fileobj=io.BytesIO(data)) as stream:
+                data = stream.read(limit+1)
+        except (EOFError, gzip.BadGzipFile, zlib.error) as error:
+            raise ValueError("Invalid gzip") from error
     if len(data) > limit:
         raise ValueError("Large product")
+    return data
+
+
+def background(job, args):
+    threading.Thread(target=job, args=args, daemon=True).start()
+
+
+def fetch(kind, ranges=None):
+    if kind in (SPECTRUM, BURST):
+        at, body = callisto.fetch(read_product, int(time.time()), kind == BURST)
+        return at, struct.pack(">BI", kind, at) + body
+    if kind == DSN:
+        data = read_product(missions.NETWORK+f"?r={int(time.time()//5)*5000}", 65536)
+        # The optional range request must not delay publication of the dish report.
+        resolve = (lambda t, ids: ranges.resolve(read_product, t, ids, background)) if ranges else None
+        at, body = missions.network(data, resolve)
+        return at, struct.pack(">BI", kind, at) + body
+    if kind == LAUNCHES:
+        return read_product(missions.LIBRARY+"&net__gte="+missions.day(time.time()-5*86400)+"T00%3A00%3A00Z",
+                            6_000_000, True)
+    if kind == FLEET:
+        return read_product(missions.RECENT, 2_000_000, True)
+    orbit = GP <= kind < WIND
+    large = kind in (WIND, IMF)
+    data = read_product(URLS[kind], 16384 if orbit else 6_000_000 if large else LIMIT, large)
     return data if orbit else decode(kind, data)
 
 
 def orbital_data(kind, folder, offline):
     # Remember attempts as well as successes across Studio restarts. Never
     # evict the last good solution on an HTTP, validation or clock error.
-    path = folder / f"{NORAD[kind-GP]}.json"
+    cached = {LAUNCHES: ("launches", 6_000_000), FLEET: ("fleet", 2_000_000)}
+    name, limit = cached[kind] if kind in cached else (NORAD[kind-GP], 16384)
+    path = folder / f"{name}.json"
     attempt = path.with_suffix(".attempt")
     now = time.time()
     saved = None
     try:
-        if path.stat().st_size <= 16384:
-            saved = decode(kind, path.read_bytes())
+        if path.stat().st_size <= limit:
+            saved = decode(kind, path.read_bytes(), int(path.stat().st_mtime//60))
             if saved[0] > now//60+5:
                 saved = None
-    except (OSError, KeyError, TypeError, ValueError):
+    except (OSError, KeyError, TypeError, ValueError, OverflowError, struct.error):
         pass
-    if offline or (attempt.exists() and now-attempt.stat().st_mtime < REFRESH):
-        return saved, not saved or (not offline and path.stat().st_mtime < attempt.stat().st_mtime)
+    if offline or (attempt.exists() and now-attempt.stat().st_mtime < PERIOD[kind]):
+        return saved, not saved or (offline and kind in cached) or (
+            not offline and path.stat().st_mtime < attempt.stat().st_mtime)
     folder.mkdir(parents=True, exist_ok=True)
     attempt.touch()
     try:
         data = fetch(kind)
         product = decode(kind, data)
-        if product[0] > now//60+5 or (saved and product[1][9:17] < saved[1][9:17]):
+        if product[0] > now//60+5 or (kind not in cached and saved and product[1][9:17] < saved[1][9:17]):
             raise ValueError("Regressed or future orbit epoch")
         with tempfile.NamedTemporaryFile(dir=folder, delete=False) as f:
             f.write(data)
         Path(f.name).replace(path)
         return product, False
     except Exception as error:
-        print(f"Orbit: {URLS[kind]}: {error}", flush=True)
+        print(f"Product: {URLS[kind]}: {error}", flush=True)
         return saved, True
 
 
@@ -279,15 +321,18 @@ class Client:
         self.finished = queue.SimpleQueue()
         self.due = [0] * len(URLS)
         self.last = [0] * len(URLS)
+        self.spectrum_ms = 0
+        self.dsn_time = 0
+        self.ranges = missions.Ranges()
         self.failed = 0
 
     def download(self, kind):
         try:
-            if GP <= kind < WIND:
+            if GP <= kind < WIND or kind in (LAUNCHES, FLEET):
                 result, failed = orbital_data(kind, Path.home()/".cache/fcmcpux/orbits", self.offline)
                 self.finished.put((kind, *(result or (0, None)), time.monotonic(), failed))
                 return
-            stamp, packet = fetch(kind)
+            stamp, packet = fetch(kind, self.ranges) if kind == DSN else fetch(kind)
         except Exception as error:
             print(f"Weather: {URLS[kind]}: {error}", flush=True)
             stamp, packet = 0, None
@@ -303,7 +348,13 @@ class Client:
         # even after a change of tab, sleep or a long pause.
         while not self.finished.empty():
             kind, at, packet, finished, *status = self.finished.get()
-            if packet and self.last[kind] <= at <= utc+5:
+            start = int.from_bytes(packet[5:13], "big") if packet and kind == SPECTRUM else None
+            stamp = int.from_bytes(packet[5:9], "big") if packet and kind == DSN else self.dsn_time
+            if (packet and self.last[kind] <= at <= int(utc)+5
+                    and stamp >= self.dsn_time and (start is None or start >= self.spectrum_ms)):
+                self.dsn_time = stamp
+                if start is not None:
+                    self.spectrum_ms = start
                 self.last[kind] = at
                 self.failed &= ~(1 << kind)
                 if status and status[0]:
@@ -312,12 +363,12 @@ class Client:
                 updates.append(base64.b64encode(packet).decode("ascii"))
             else:
                 self.failed |= 1 << kind
-                self.due[kind] = finished + (REFRESH if GP <= kind < WIND else 60)
+                self.due[kind] = finished + (PERIOD[kind] if GP <= kind < WIND or kind in (LAUNCHES, FLEET) else 60)
         for kind, due in enumerate(self.due):
             if request & (1 << kind) and now >= due:
-                if self.offline and not GP <= kind < WIND:
+                if self.offline and not (GP <= kind < WIND or kind in (LAUNCHES, FLEET)):
                     self.failed |= 1 << kind
                 else:
                     self.due[kind] = math.inf
-                    threading.Thread(target=self.download, args=(kind,), daemon=True).start()
+                    background(self.download, (kind,))
         return [utc, self.failed, *updates]

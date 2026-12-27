@@ -8,7 +8,7 @@
 
 #define METHOD(name) JNICALL Java_com_flynncomm_fcmcpux_observatory_ObservatoryActivity_##name
 
-enum { REUSED = 1<<24 };
+enum { REUSED = 1<<24, WEBCAST = 1<<25 };
 _Static_assert(PRODUCTS<=24, "product flags overlap REUSED");
 
 /* Only the activity thread touches the stage, frame and native surface. */
@@ -133,8 +133,30 @@ JNIEXPORT void METHOD(place)(JNIEnv *env, jclass cls, jlong handle, jint ticket,
     v->weather->place_lon = lon;
 }
 
+JNIEXPORT jobjectArray METHOD(videos)(JNIEnv *env, jclass cls, jlong handle)
+{
+    (void)cls;
+    View *v=(View *)(uintptr_t)handle;
+    Weather *w=v ? v->weather : NULL;
+    if (!w || w->webcast<=0 || w->webcast>w->missions.count) return NULL;
+    const Launch *launch=&w->missions.launches[w->webcast-1];
+    jclass string=(*env)->FindClass(env,"java/lang/String");
+    if (!string) return NULL;
+    jobjectArray pairs=(*env)->NewObjectArray(env,2*launch->videos,string,NULL);
+    if (!pairs) return NULL;
+    for (int i=0; i<2*launch->videos; ++i) {
+        const Webcast *item=&launch->video[i/2];
+        jstring text=(*env)->NewStringUTF(env,i%2 ? item->url : item->title);
+        if (!text) return NULL;
+        (*env)->SetObjectArrayElement(env,pairs,i,text);
+        if ((*env)->ExceptionCheck(env)) return NULL;
+    }
+    return pairs;
+}
+
 JNIEXPORT jlong METHOD(draw)(JNIEnv *env, jclass cls, jlong handle, jobject surface,
-                             jfloat seconds, jint touch, jint utc, jint second, jint failed, jboolean paced)
+                             jfloat seconds, jint touch, jint utc, jint second, jint failed,
+                             jboolean paced, jboolean reduce_motion)
 {
     (void)cls;
     View *v = (View *)(uintptr_t)handle;
@@ -157,7 +179,9 @@ JNIEXPORT jlong METHOD(draw)(JNIEnv *env, jclass cls, jlong handle, jobject surf
         v->weather->now = (unsigned)utc;
         v->weather->second = (unsigned)second;
         v->weather->failed = (unsigned)failed;
+        v->weather->reduce_motion = reduce_motion;
         v->weather->request = 0;
+        v->weather->webcast = 0;
     }
     int prompt = v->weather ? v->weather->place_prompt : 0;
     fcm_app.frame(&v->stage, v->state, v->weather);
@@ -175,6 +199,7 @@ JNIEXPORT jlong METHOD(draw)(JNIEnv *env, jclass cls, jlong handle, jobject surf
         v->weather->place_lat = v->weather->place_lon = 0;
         if (v->weather->place_prompt > 0 && v->weather->place_prompt != prompt)
             request |= (jlong)v->weather->place_prompt << 32;
+        if (v->weather->webcast) request |= WEBCAST;
     }
     return request | (v->stage.reused ? REUSED : 0);
 }

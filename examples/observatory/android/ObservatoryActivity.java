@@ -1,10 +1,13 @@
 package com.flynncomm.fcmcpux.observatory;
 
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.graphics.PixelFormat;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.text.InputFilter;
@@ -42,12 +45,13 @@ public final class ObservatoryActivity extends Activity implements
     private static native void destroy(long handle);
     private static native void invalidate(long handle);
     private static native long draw(long handle, Surface surface, float seconds, int touch,
-                                    int utc, int second, int failed, boolean paced);
+                                    int utc, int second, int failed, boolean paced, boolean reduceMotion);
     private static native boolean update(long handle, int utc, byte[] packet);
     private static native void place(long handle, int ticket, double lat, double lon);
+    private static native String[] videos(long handle);
     private static native boolean receive(long handle, Surface surface, byte[] data, int size, boolean first);
 
-    private static final int W = 1200, H = 540, REUSED = 1 << 24;
+    private static final int W = 1200, H = 540, REUSED = 1 << 24, WEBCAST = 1 << 25;
     // Keep gestures and Studio packets in logical units even on a 2x surface.
     private static final int OPTIONS = options(), SCALE = (OPTIONS & 4) != 0 ? 2 : 1;
     private static final boolean PACE_FRAMES = (OPTIONS & 8) != 0;
@@ -204,16 +208,38 @@ public final class ObservatoryActivity extends Activity implements
             failed = weather.failed;
         }
         long status = draw(handle, panel.getHolder().getSurface(), dt, contacts.sample(),
-                           utc, (int)(wall%60), failed, paced);
-        int request = (int)status & ~REUSED;
+                           utc, (int)(wall%60), failed, paced, !ValueAnimator.areAnimatorsEnabled());
+        int request = (int)status & ~(REUSED | WEBCAST);
         if (weather != null && request != 0) weather.request(request);
         int ticket = (int)(status >>> 32);
         if (ticket != 0) address(ticket);
+        if ((status & WEBCAST) != 0) webcast();
         boolean reused = (status & REUSED) != 0;
         long delay = frames.delayMillis(reused);
-        if (reused && !touching && (request & WeatherFeeds.ORBIT_MASK) != 0)
+        if (reused && !touching && (request & (WeatherFeeds.ORBIT_MASK | 1<<WeatherFeeds.LAUNCHES |
+                                                1<<WeatherFeeds.DSN | 1<<WeatherFeeds.FLEET)) != 0)
             delay = FrameClock.untilSecond(wall, System.currentTimeMillis());
         schedule(delay);
+    }
+
+    private void webcast() {
+        String[] pairs = videos(handle);
+        if (picker != null || pairs == null || pairs.length == 0) return;
+        cancelGesture();
+        String[] labels = new String[pairs.length/2];
+        for (int i=0; i<labels.length; ++i) {
+            String title = pairs[2*i];
+            labels[i] = (title.isEmpty() ? "Webcast" : title)+"\n"+Uri.parse(pairs[2*i+1]).getHost();
+        }
+        showPicker(new AlertDialog.Builder(this).setTitle("Open video in another app")
+                .setItems(labels, (dialog,index) -> {
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(pairs[2*index+1]))
+                                .addCategory(Intent.CATEGORY_BROWSABLE));
+                    } catch (ActivityNotFoundException | SecurityException unavailable) {
+                        Toast.makeText(this,"No app could open this link",Toast.LENGTH_SHORT).show();
+                    }
+                }).setNegativeButton("Cancel",null).create(), 0);
     }
 
     private void showPicker(AlertDialog dialog, int ticket) {
@@ -221,7 +247,7 @@ public final class ObservatoryActivity extends Activity implements
         dialog.setOnDismissListener(d -> {
             if (picker == d) {
                 picker = null;
-                place(handle, -ticket, 0, 0);
+                if (ticket != 0) place(handle, -ticket, 0, 0);
                 frames.reset();
                 schedule();
             }

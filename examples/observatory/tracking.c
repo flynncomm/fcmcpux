@@ -5,7 +5,29 @@
 
 enum { LEFT=389, TOP=108, WIDTH=766, HEIGHT=316, CX=LEFT+WIDTH/2, CY=TOP+HEIGHT/2 };
 static const char *const views[VIEWS]={"Track","Globe","Passes","Details"};
+/* Nominal receive frequencies, never a claim of an active transmission.
+ * Keep the first four generic references available on every spacecraft. */
 static const double mhz[]={145.8,437,1575.42,2200};
+typedef struct { double mhz; const char *name; } Downlink;
+static const Downlink iss[]={{145.825,"ARISS PACKET"},{437.825,"ARISS PACKET"},
+                             {437.8,"ARISS REPEATER"},{437.55,"ARISS SSTV"}};
+static const Downlink gps[]={{1227.6,"GPS L2"},{1176.45,"GPS L5"}};
+static const Downlink goes[]={{1694.1,"HRIT / EMWIN"},{1686.6,"GOES GRB"}};
+enum { REFERENCES=sizeof mhz/sizeof *mhz };
+
+static const Downlink *channel(const Tracking *v, int i)
+{
+    if (i<REFERENCES) return NULL;
+    i-=REFERENCES;
+#define AT(a) ((size_t)i<sizeof(a)/sizeof *(a) ? &(a)[i] : NULL)
+    switch (v->satellite) {
+    case ISS: return AT(iss);
+    case GPS78: return AT(gps);
+    case GOES18: case GOES19: return AT(goes);
+    default: return NULL;
+    }
+#undef AT
+}
 static const uint32_t violet=0xc699ff;
 
 void tracking_cycle_mask(Tracking *v)
@@ -16,12 +38,23 @@ void tracking_cycle_mask(Tracking *v)
 
 void tracking_cycle_frequency(Tracking *v)
 {
-    v->frequency=(v->frequency+1)%(int)(sizeof mhz/sizeof *mhz);
+    ++v->frequency;
+    if (v->frequency>=REFERENCES && !channel(v,v->frequency)) v->frequency=0;
 }
 
 double tracking_mhz(const Tracking *v)
 {
-    return mhz[v->frequency];
+    const Downlink *d=channel(v,v->frequency);
+    return d ? d->mhz : mhz[v->frequency];
+}
+
+const char *tracking_reference(const Tracking *v)
+{
+    const Downlink *d=channel(v,v->frequency);
+    if (d) return d->name;
+    if (v->satellite==ISS && v->frequency==0) return "ARISS VOICE";
+    if (v->satellite==GPS78 && v->frequency==2) return "GPS L1";
+    return "REFERENCE";
 }
 
 double tracking_doppler(const Tracking *v, double rate)
@@ -68,9 +101,31 @@ static Elements best(const Weather *w, int n)
     return e;
 }
 
+void tracking_object(Tracking *v, const OrbitalObject *object)
+{
+    *v=(Tracking){.satellite=SPACECRAFT,.launched=*object,.view=TRACK,.zoom=1,
+                  .mask=v->mask,.frequency=v->frequency<REFERENCES?v->frequency:0};
+}
+
+const char *tracking_name(const Tracking *v)
+{
+    return v->satellite==SPACECRAFT ? v->launched.name : spacecraft[v->satellite].name;
+}
+
+const char *tracking_source(const Tracking *v, const Weather *w)
+{
+    int n=v->satellite;
+    if (n==SPACECRAFT) return w->failed&(1u<<FLEET) ? "OFFLINE" : "CELESTRAK";
+    if (w->failed&(1u<<(GP+n))) return "OFFLINE";
+    return w->elements[n].epoch==v->model.elements.epoch ? "CELESTRAK" : "BUNDLED";
+}
+
 static void select_satellite(Tracking *v, int n)
 {
     if (n!=v->satellite) {
+        if (n==GPS78) v->frequency=2;
+        else if (n==GOES18 || n==GOES19) v->frequency=REFERENCES;
+        else if (n==ISS || v->frequency>=REFERENCES) v->frequency=0;
         v->scene=(Scene){0};
         v->crossing=0;
         if (v->chooser) {
@@ -165,8 +220,8 @@ static void controls(FcmStage *s, Tracking *v)
         }
     }
     tracking_picker(s,v);
-    if (v->chooser) return;
     if (fcm_region(s,"Run",1034,5,120,53)&FCM_PRESS) s->paused=!s->paused;
+    if (v->chooser) return;
     if (v->view==TRACK) map_input(s,v);
     if (v->view==PASSES && (fcm_region(s,"Elevation mask",934,71,219,46)&FCM_PRESS))
         tracking_cycle_mask(v);
@@ -185,7 +240,7 @@ static void controls(FcmStage *s, Tracking *v)
 
 static bool trajectory(Tracking *v)
 {
-    if (fabs(v->at-v->track_time)<(v->satellite>=GOES18 ? 60 : v->period/SAMPLES)) return true;
+    if (fabs(v->at-v->track_time)<(v->period>80000 ? 60 : v->period/SAMPLES)) return true;
     for (int i=-SAMPLES; i<=SAMPLES; ++i) {
         Position p;
         if (!orbit_position(&v->model,v->at+i*v->period/SAMPLES,(Site){0},&p)) return false;
@@ -234,8 +289,19 @@ void tracking_prepare(Tracking *v, Weather *w, Site site, bool paused)
 {
     if (!v->zoom) v->zoom=1;
     int n=v->satellite;
-    Elements e=best(w,n);
-    if (w->now) w->request|=1u<<(GP+n);
+    Elements e;
+    if (n==SPACECRAFT) {
+        for (int i=0; i<w->missions.satellites; ++i) {
+            const OrbitalObject *a=&w->missions.objects[i];
+            if (a->catalog==v->launched.catalog && !strcmp(a->designator,v->launched.designator) &&
+                a->elements.epoch>=v->launched.elements.epoch) v->launched=*a;
+        }
+        e=v->launched.elements;
+        if (w->now) w->request|=1u<<FLEET;
+    } else {
+        e=best(w,n);
+        if (w->now) w->request|=1u<<(GP+n);
+    }
     if (memcmp(&v->model.elements,&e,sizeof e)) {
         if (!orbit_init(&v->model,e)) { v->model=(Orbit){0}; v->valid=false; return; }
         v->period=86400/e.motion;
@@ -335,9 +401,12 @@ static void card(FcmCanvas *c, const Tracking *v, const FcmTheme *t, const Weath
     double age=(v->now-v->model.elements.epoch)/3600;
     bool stale=fabs(age)>72 || v->archive;
     fcm_box(c,44,71,325,87,10,t->panel,t->panel,1);
-    snprintf(buf,sizeof buf,"%s   /   NORAD %u",n>=GOES18?"GEO":n==GPS78?"MEO":"LEO",norad[n]);
+    snprintf(buf,sizeof buf,"%s   /   NORAD %u",n==SPACECRAFT?"LAUNCH":n>=GOES18?"GEO":n==GPS78?"MEO":"LEO",
+             n==SPACECRAFT?v->launched.catalog:norad[n]);
     text(c,62,86,10,t->accent,buf);
-    text(c,62,112,23,t->text,spacecraft[n].name);
+    int size=23;
+    while (size>10 && fcm_text_width(tracking_name(v),size,1)>264) --size;
+    text(c,62,112+(23-size)/2,size,t->text,tracking_name(v));
     if (!v->sky) text(c,336,114,16,t->accent,v->chooser?"<":">");
     if (!v->valid) {
         text(c,62,185,12,t->highlight,"PROPAGATION UNAVAILABLE");
@@ -345,8 +414,7 @@ static void card(FcmCanvas *c, const Tracking *v, const FcmTheme *t, const Weath
     }
     if (v->now==0) strcpy(buf,"EPOCH PREVIEW / NO CLOCK");
     else {
-        const char *source=w->failed&(1u<<(GP+n)) ? "OFFLINE" :
-                           w->elements[n].epoch==v->model.elements.epoch ? "CELESTRAK" : "BUNDLED";
+        const char *source=tracking_source(v,w);
         snprintf(buf,sizeof buf,"%s / %.1f H %s / %s",stale?"STALE GP":"SGP4",fabs(age),
                  age<0?"AHEAD":"OLD",source);
     }
@@ -519,7 +587,7 @@ static void path(const Projection *map, const FcmTheme *t)
     fcm_circle(c,p.x,p.y,5,10,t->background,1);
     fcm_circle(c,p.x,p.y,3.5f,7,t->highlight,1);
     if (map->radius || p.x<LEFT || p.x>=LEFT+WIDTH || p.y<TOP || p.y>=TOP+HEIGHT) return;
-    const char *name=spacecraft[v->satellite].name;
+    const char *name=tracking_name(v);
     int w=(int)fcm_text_width(name,10,1)+16;
     int x=(int)fmaxf(LEFT+2,fminf(p.x-w/2,LEFT+WIDTH-w-2)), y=(int)p.y+(p.y<TOP+40?15:-36);
     fcm_box(c,x,y,w,21,5,t->highlight,t->highlight,1);
@@ -691,7 +759,8 @@ static void details(FcmCanvas *c, const Tracking *v, const FcmTheme *t)
     char buf[64],clock[32];
     stamp(clock,e->epoch,true);
     time_t raw=(time_t)e->epoch;
-    snprintf(buf,sizeof buf,"%s / GP EPOCH %04d-%s UTC",spacecraft[v->satellite].designator,
+    const char *id=v->satellite==SPACECRAFT?v->launched.designator:spacecraft[v->satellite].designator;
+    snprintf(buf,sizeof buf,"%s / GP EPOCH %04d-%s UTC",id,
              gmtime(&raw)->tm_year+1900,clock);
     text(c,LEFT,81,10,t->accent,buf);
     snprintf(buf,sizeof buf,"%.4f DEG / %.2f MIN",e->inclination,v->period/60);
@@ -704,10 +773,12 @@ static void details(FcmCanvas *c, const Tracking *v, const FcmTheme *t)
     snprintf(buf,sizeof buf,"%.4f / %.4f DEG",e->perigee,e->anomaly);
     field(c,t,LEFT,320,"ARG PERIGEE / MEAN ANOMALY",buf);
     if (v->site.active) {
-        snprintf(buf,sizeof buf,"%.2f MHZ / %+ld HZ",tracking_mhz(v),lround(tracking_doppler(v,v->current.rate)));
-        field(c,t,LEFT,382,"TAP REFERENCE / DOPPLER",buf);
+        char title[48];
+        snprintf(title,sizeof title,"TAP %s / DOPPLER",tracking_reference(v));
+        snprintf(buf,sizeof buf,"%.3f MHZ / %+ld HZ",tracking_mhz(v),lround(tracking_doppler(v,v->current.rate)));
+        field(c,t,LEFT,382,title,buf);
     } else text(c,LEFT,396,10,t->muted,"SET LOCATION FOR DOPPLER");
-    if (v->satellite>=GOES18) {
+    if (v->period>80000) {
         Position next;
         if (orbit_position(&v->model,v->at+86400,(Site){0},&next)) {
             double delta=remainder(next.ground.lon-v->current.ground.lon,360);
