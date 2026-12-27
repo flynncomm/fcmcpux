@@ -135,14 +135,29 @@ static void report_time(char out[32], unsigned seconds)
 
 static unsigned utc(const Weather *w) { return w->now*60+w->second; }
 
+static void retry_time(char out[32], int seconds)
+{
+    if (seconds>=3600) snprintf(out,32,"%d:%02d:%02d",seconds/3600,seconds/60%60,seconds%60);
+    else snprintf(out,32,"%02d:%02d",seconds/60,seconds%60);
+}
+
 static void feed_clock(FcmCanvas *c, const FcmTheme *t, const Weather *w, int kind)
 {
     char text[64], clock[32];
     const char *state=weather_status(w,kind);
     clock_text(clock,utc(w),0);
-    snprintf(text,sizeof text,"%s UTC",clock);
+    /* Share the date's space with the error when the card is showing a
+     * saved schedule. An empty schedule has room for the retry in its body. */
+    bool retry=kind==LAUNCHES && w->launch_retry>0 && weather_available(w,kind);
+    const char *sep=retry ? strchr(clock,' ') : NULL;
+    snprintf(text,sizeof text,"%s UTC",sep?sep+1:clock);
     right(c,1148,13,11,t->text,text);
-    if (!w->at[kind]) snprintf(text,sizeof text,"%s",state);
+    if (retry) {
+        label(c,925,13,10,t->highlight,w->launch_limited?"RATE LIMIT":"NO UPDATE");
+        retry_time(clock,w->launch_retry);
+        snprintf(text,sizeof text,"%uM OLD / RETRY %s",weather_age(w,kind),clock);
+    } else if (kind==LAUNCHES && w->launch_retry<0) strcpy(text,"RETRYING");
+    else if (!w->at[kind]) snprintf(text,sizeof text,"%s",state);
     else if (kind==DSN) {
         unsigned at=w->missions.timestamp;
         snprintf(text,sizeof text,"%s / %u S OLD",state?state:"DSN",utc(w)>at?utc(w)-at:0);
@@ -330,6 +345,8 @@ static void launch_card(FcmStage *s, LaunchView *v, const FcmTheme *t, Weather *
     }
     char text[128], clock[32], end[32];
     uint32_t ink=status_color(t,a->status);
+    bool cached=weather_status(w,LAUNCHES)!=NULL;
+    bool live=!cached && a->webcast==2;
     fcm_box(c,44,73,347,95,10,t->panel,t->panel,1);
     snprintf(text,sizeof text,"%s / %s",a->vehicle,*a->orbit?a->orbit:"ORBIT TBD");
     fit(c,59,86,more?217:313,11,t->accent,text);
@@ -340,14 +357,18 @@ static void launch_card(FcmStage *s, LaunchView *v, const FcmTheme *t, Weather *
     snprintf(text,sizeof text,"%s%s",clock,a->precision<=5?" UTC":"");
     right(c,378,186,10,t->muted,text);
     int64_t delta=(int64_t)now-a->net;
-    if (a->status==HOLD) strcpy(text,"ON HOLD");
+    if (cached) strcpy(text,"SAVED SCHEDULE");
+    else if (a->status==HOLD) strcpy(text,"ON HOLD");
     else if (a->precision<=1 && ((a->status==GO && delta<0) || (a->status==IN_FLIGHT && delta>=0)))
         duration_text(text,delta,a->precision==0);
     else if (a->status==GO && delta>=0) strcpy(text,"AWAITING REPORT");
     else if (a->status==GO || a->status==TBD || a->status==TBC) strcpy(text,"TENTATIVE");
     else strcpy(text,states[a->status]);
-    fit(c,58,209,319,30,ink,text);
-    if (a->status==IN_FLIGHT && a->precision<=1 && delta>=0) strcpy(text,"ELAPSED FROM REPORTED T-0");
+    fit(c,58,209,319,30,cached?t->highlight:ink,text);
+    if (cached) {
+        clock_text(clock,w->at[LAUNCHES]*60,1);
+        snprintf(text,sizeof text,"SAVED %s UTC",clock);
+    } else if (a->status==IN_FLIGHT && a->precision<=1 && delta>=0) strcpy(text,"ELAPSED FROM REPORTED T-0");
     else if (a->start && a->end && a->start!=a->end && a->precision<=1) {
         clock_text(clock,a->start,1);
         clock_text(end,a->end,1);
@@ -360,11 +381,11 @@ static void launch_card(FcmStage *s, LaunchView *v, const FcmTheme *t, Weather *
     fit(c,58,293,170,11,t->accent,text);
     if (a->videos) {
         if (fcm_region(s,"Webcasts",230,276,159,42)&FCM_PRESS) w->webcast=v->index+1;
-        snprintf(text,sizeof text,a->webcast==2?"LIVE VIDEO / %d >":"VIDEOS / %d >",a->videos);
+        snprintf(text,sizeof text,live?"LIVE VIDEO / %d >":"VIDEOS / %d >",a->videos);
         fcm_box(c,238,282,148,32,7,t->panel,t->panel,1);
-        center(c,312,293,10,a->webcast==2?t->highlight:t->accent,text);
-    } else right(c,378,294,10,a->webcast==2?t->highlight:t->muted,
-                 a->webcast==2?"WEBCAST LIVE":a->webcast?"VIDEO LISTED":"NO VIDEO LISTED");
+        center(c,312,293,10,live?t->highlight:t->accent,text);
+    } else right(c,378,294,10,live?t->highlight:t->muted,
+                 live?"WEBCAST LIVE":a->webcast?"VIDEO LISTED":"NO VIDEO LISTED");
     fit(c,58,320,320,12,t->text,*a->site?a->site:"SITE NOT LISTED");
     fit(c,58,344,320,11,t->muted,*a->pad?a->pad:"PAD NOT LISTED");
     fcm_line(c,58,368,377,368,1,t->muted,.33f);
@@ -812,7 +833,17 @@ void launch_view(FcmStage *s, LaunchView *v, const FcmTheme *t, Weather *w, Site
     w->request=1u<<LAUNCHES;
     feed_clock(c,t,w,LAUNCHES);
     if (!weather_available(w,LAUNCHES)) {
-        empty(c,t,"LAUNCH LIBRARY 2",weather_status(w,LAUNCHES),"WORLDWIDE SCHEDULE AND REPORTS");
+        const char *state=weather_status(w,LAUNCHES);
+        const char *hint="WORLDWIDE SCHEDULE AND REPORTS";
+        if (w->launch_retry>0) {
+            hint=w->launch_limited ? "PHONES ON THE SAME NETWORK CAN SHARE THE HOURLY REQUEST LIMIT." :
+                                     "COULD NOT REFRESH THE SCHEDULE. CHECK YOUR CONNECTION.";
+            char clock[32], text[64];
+            retry_time(clock,w->launch_retry);
+            snprintf(text,sizeof text,"RETRY IN %s",clock);
+            label(c,57,271,16,t->highlight,text);
+        }
+        empty(c,t,"LAUNCH LIBRARY 2",state,hint);
         globe_input(s,&v->globe,(Site){20,-70,true});
         globe(s,&v->globe,site,t,w);
         return;

@@ -13,7 +13,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.LocalDateTime;
-import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.Arrays;
 import java.util.List;
@@ -60,6 +59,7 @@ final class WeatherFeeds {
     private final Runnable wake;
     final ConcurrentLinkedQueue<Result> ready = new ConcurrentLinkedQueue<>();
     int failed;
+    boolean launchLimited;
 
     WeatherFeeds(Runnable wake) { this.wake = wake; }
 
@@ -68,9 +68,13 @@ final class WeatherFeeds {
         final byte[] packet;
         final long finished;
         final boolean failed;
+        final LaunchSchedule schedule;
         Result(int k, byte[] data, long when) { this(k, data, when, false); }
         Result(int k, byte[] data, long when, boolean error) {
-            kind = k; packet = data; finished = when; failed = error;
+            kind = k; packet = data; finished = when; failed = error; schedule = null;
+        }
+        Result(LaunchSchedule launch, long when) {
+            kind = LAUNCHES; packet = launch.packet; finished = when; failed = launch.failed; schedule = launch;
         }
     }
 
@@ -86,6 +90,7 @@ final class WeatherFeeds {
     }
 
     void request(int mask) {
+        boolean firstLaunch = due[LAUNCHES]==0;
         int start = begin(mask, SystemClock.elapsedRealtime());
         for (int i=0; i<due.length; ++i) {
             if ((start & (1<<i)) == 0) continue;
@@ -93,7 +98,15 @@ final class WeatherFeeds {
             pool.execute(() -> {
                 byte[] packet = null;
                 try {
-                    if ((kind >= GP && kind < WIND) || kind==LAUNCHES || kind==FLEET) {
+                    if (kind==LAUNCHES) {
+                        LaunchSchedule launch = LaunchSchedule.load(cache,firstLaunch,WeatherFeeds::fetch,
+                                                                    System::currentTimeMillis);
+                        if (launch.error!=null) Log.w("Observatory", "Product launches: "+launch.error);
+                        ready.add(new Result(launch,SystemClock.elapsedRealtime()));
+                        wake.run();
+                        return;
+                    }
+                    if ((kind >= GP && kind < WIND) || kind==FLEET) {
                         ready.add(orbit(kind));
                         wake.run();
                         return;
@@ -123,18 +136,32 @@ final class WeatherFeeds {
         int kind = result.kind;
         if (ok && !result.failed) failed &= ~(1<<kind);
         else failed |= 1<<kind;
+        if (kind==LAUNCHES) {
+            launchLimited = result.schedule!=null && result.schedule.limited;
+            due[kind] = result.finished + (result.schedule==null ? LaunchSchedule.RETRY : result.schedule.delay);
+            return;
+        }
         int period = kind<GP ? PERIOD[kind] : kind<WIND || kind==FLEET ? REFRESH :
-                kind==SPECTRUM ? 900 : kind==LAUNCHES ? 300 : kind==DSN ? 5 : 120;
+                kind==SPECTRUM ? 900 : kind==DSN ? 5 : 120;
         due[kind] = ok && (kind==BURST || kind==BOOSTER) ? Long.MAX_VALUE :
-                result.finished + (ok || (kind>=GP && kind<WIND) || kind==LAUNCHES || kind==FLEET ? period : 60)*1000L;
+                result.finished + (ok || (kind>=GP && kind<WIND) || kind==FLEET ? period : 60)*1000L;
+    }
+
+    // The countdown uses the same monotonic deadline as begin(), even if
+    // the phone sleeps or the user changes the wall clock while waiting.
+    int launchRetry(long now) {
+        if ((failed & (1<<LAUNCHES))==0) return 0;
+        long next = due[LAUNCHES];
+        if (next==Long.MAX_VALUE || next<=now) return -1;
+        return (int)((next-now+999)/1000);
     }
 
     // Only request the selected object, and throttle attempts across app restarts.
     // A failed refresh leaves the previous validated JSON available offline.
     Result orbit(int kind) throws IOException {
         boolean single = kind>=GP && kind<WIND;
-        String name = single ? Integer.toString(NORAD[kind-GP]) : kind==LAUNCHES ? "launches" : "fleet";
-        int limit = single ? 16384 : kind==LAUNCHES ? 6000000 : 2000000;
+        String name = single ? Integer.toString(NORAD[kind-GP]) : "fleet";
+        int limit = single ? 16384 : 2000000;
         Path path = cache.resolve(name+".json"), attempt = cache.resolve(name+".attempt");
         long now = System.currentTimeMillis();
         byte[] saved = null;
@@ -148,12 +175,11 @@ final class WeatherFeeds {
             saved = null;
         }
         long last = attempt.toFile().lastModified();
-        if (now-last < (kind==LAUNCHES ? 300 : REFRESH)*1000L)
+        if (now-last < REFRESH*1000L)
             return new Result(kind, saved, SystemClock.elapsedRealtime(), path.toFile().lastModified()<last);
         try {
             Files.write(attempt, new byte[0]);
             String url = single ? "https://celestrak.org/NORAD/elements/gp.php?CATNR="+name+"&FORMAT=JSON" :
-                    kind==LAUNCHES ? MissionFeeds.LIBRARY+LocalDate.ofEpochDay(now/86400000-5)+"T00%3A00%3A00Z" :
                     MissionFeeds.RECENT;
             String text = fetch(url,limit);
             byte[] packet = decode(kind, text);
@@ -197,6 +223,11 @@ final class WeatherFeeds {
         }
     }
 
+    static void checkStatus(String url, int status, String retryAfter) throws IOException {
+        if (status==429 && url.startsWith(MissionFeeds.LIBRARY)) throw new LaunchSchedule.RateLimit(retryAfter);
+        if (status!=200) throw new IOException("HTTP " + status);
+    }
+
     static byte[] fetchBytes(String url, int limit) throws IOException {
         HttpsURLConnection c = (HttpsURLConnection)new URL(url).openConnection();
         c.setConnectTimeout(10000);
@@ -206,7 +237,7 @@ final class WeatherFeeds {
         c.setRequestProperty("Cache-Control", "no-store");
         c.setRequestProperty("User-Agent", "FCMCPUx-Observatory/0.3.2 (https://github.com/flynncomm-llc/fcmcpux)");
         try {
-            if (c.getResponseCode() != 200) throw new IOException("HTTP " + c.getResponseCode());
+            checkStatus(url,c.getResponseCode(),c.getHeaderField("Retry-After"));
             try (InputStream stream = c.getInputStream()) {
                 return product(stream,limit);
             }

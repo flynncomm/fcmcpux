@@ -37,6 +37,13 @@ rotation, or **Recenter** to return to the pad. The card shows the launch
 window, status, webcast availability and latest report. At zero the
 countdown waits for a provider update.
 
+Schedules normally refresh every 20 minutes while open. Phones sharing
+Wi-Fi can share Launch Library's hourly limit. If **Rate limited** appears
+on Android, leave **Pads** open for the automatic retry or return after the
+timer runs out. **Saved schedule** shows the last successful download for
+up to 24 hours. Check its UTC timestamp before relying on a launch time.
+[Refresh intervals and provider limits](MISSIONS.md#schedule-and-mission-reports)
+
 - Tap **Brief** for the mission description, or **History** for dated
   reports. Choose a report to read it, **Overview** to see the description
   again, or **Back** to return to the previous view.

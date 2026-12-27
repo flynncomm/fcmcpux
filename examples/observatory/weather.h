@@ -47,6 +47,8 @@ typedef struct {
 typedef struct Weather {
     unsigned now, request, failed, at[PRODUCTS], forecast, generation;
     unsigned second;
+    int launch_retry; /* Android: seconds until retry, -1 during retry, 0 otherwise. */
+    bool launch_limited;
     Elements elements[SPACECRAFT];
     /* Observer editor ↔ adapter. Only a chosen coordinate pair crosses this
      * boundary. Echo the prompt for one frame, negated on dismissal. */
@@ -273,7 +275,8 @@ static inline bool weather_stale(const Weather *w, int kind)
         uint64_t now=w->now*60ULL+w->second, at=w->missions.timestamp;
         return at>now+5 || now>at+45;
     }
-    if (kind==FLEET) return !w->now || w->at[kind]>w->now+5 || weather_age(w,kind)>1440;
+    if (kind==FLEET || kind==LAUNCHES)
+        return !w->now || w->at[kind]>w->now+5 || weather_age(w,kind)>1440;
     return !w->now || w->at[kind] > w->now+5 ||
            weather_age(w,kind) > (kind==SURFACE ? 30u : kind==SPECTRUM ? 60u : 15u) ||
            (kind==AURORA && w->forecast > w->at[AURORA] && w->forecast < w->now);
@@ -282,8 +285,13 @@ static inline bool weather_stale(const Weather *w, int kind)
 static inline const char *weather_status(const Weather *w, int kind)
 {
     bool failed=(w->failed & (1u<<kind))!=0;
+    if (kind==LAUNCHES && (!w->at[kind] || weather_stale(w,kind))) {
+        if (w->launch_retry<0) return "RETRYING";
+        if (w->launch_limited && w->launch_retry>0) return "RATE LIMITED";
+    }
     if (!w->at[kind]) return failed ? "UNAVAILABLE" : "LOADING";
     if (weather_stale(w,kind)) return "STALE";
+    if (kind==LAUNCHES && weather_age(w,kind)>=20) return "CACHED";
     return failed ? "CACHED" : NULL;
 }
 

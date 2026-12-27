@@ -57,7 +57,8 @@ public final class ObservatoryActivity extends Activity implements
     private static native boolean restore(long handle, double[] values);
     private static native double[] snapshot(long handle);
     private static native long draw(long handle, Surface surface, float seconds, int touch,
-                                    int utc, int second, int failed, boolean paced, boolean reduceMotion, int shift);
+                                    int utc, int second, int failed, int launchRetry, boolean launchLimited,
+                                    boolean paced, boolean reduceMotion, int shift);
     private static native boolean update(long handle, int utc, byte[] packet);
     private static native void place(long handle, int ticket, double lat, double lon);
     private static native String[] videos(long handle);
@@ -339,7 +340,8 @@ public final class ObservatoryActivity extends Activity implements
         }
         int touch = contacts.sample();
         long status = draw(handle, panel.getHolder().getSurface(), dt, touch,
-                           utc, (int)(wall%60), failed, paced, !ValueAnimator.areAnimatorsEnabled(),
+                           utc, (int)(wall%60), failed, weather==null ? 0 : weather.launchRetry(SystemClock.elapsedRealtime()),
+                           weather!=null && weather.launchLimited, paced, !ValueAnimator.areAnimatorsEnabled(),
                            RELEASE ? viewport.shift : 0);
         if (RELEASE && touching && touch >= 0) savePreferences();
         int request = (int)status & ~(REUSED | WEBCAST);

@@ -40,7 +40,7 @@ LAUNCHES, DSN, FLEET, BOOSTER = range(len(URLS), len(URLS)+4)
 URLS += (missions.LIBRARY, missions.NETWORK, missions.RECENT, missions.IRIDIUM)
 REFRESH = 6*3600
 PERIOD = (300, 120, 300, 120, 120, 120) + (REFRESH,)*len(NORAD) + (120, 120, 120, 900, math.inf)
-PERIOD += (300, 5, REFRESH, math.inf)
+PERIOD += (20*60, 5, REFRESH, math.inf)
 LIMIT = 2_000_000
 MAX_PACKET = 5 + 8192*16  # largest normalized product in weather.h
 

@@ -2,10 +2,12 @@ package com.flynncomm.fcmcpux.observatory;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.nio.file.attribute.FileTime;
 import java.time.LocalDate;
 import java.util.Arrays;
 import java.util.ArrayList;
@@ -17,6 +19,100 @@ import org.json.JSONException;
 public final class WeatherTest {
     private static String read(Path file) throws IOException {
         return new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
+    }
+
+    private static void checkLaunches(Path root, int minute) throws IOException {
+        final int kind = WeatherFeeds.LAUNCHES, mask = 1<<kind;
+        final long start = minute*60000L, period = 20*60_000L;
+        String json = read(root.resolve(kind+".txt"));
+        byte[] packet = Files.readAllBytes(root.resolve(kind+".bin"));
+        LaunchSchedule.Source unexpected = (url,limit) -> { throw new AssertionError("Early LL2 request"); };
+        LaunchSchedule.Source limited = (url,limit) -> {
+            WeatherFeeds.checkStatus(url,429,"201");
+            throw new AssertionError("Accepted a throttled response");
+        };
+        if (LaunchSchedule.retryAfter("Fri, 25 Dec 2026 02:38:21 GMT",start)!=201000 ||
+                LaunchSchedule.retryAfter("48",start)!=60000 || LaunchSchedule.retryAfter("3600",start)!=3600000)
+            throw new AssertionError("Retry-After units, HTTP date or minimum");
+        for (String bad : new String[]{null,"","-1","later","9223372036854775807"})
+            if (LaunchSchedule.retryAfter(bad,start)!=period) throw new AssertionError("Invalid retry header");
+        try {
+            WeatherFeeds.checkStatus(MissionFeeds.NETWORK,429,"3600");
+            throw new AssertionError("DSN HTTP error lost");
+        } catch (IOException e) {
+            if (e instanceof LaunchSchedule.RateLimit) throw new AssertionError("DSN affected LL2");
+        }
+
+        Path cache = Files.createDirectory(root.resolve("schedule"));
+        Path marker = cache.resolve("launches.attempt"), file = cache.resolve("launches.json");
+        LaunchSchedule cold = LaunchSchedule.load(cache,true,limited,() -> start);
+        if (!cold.limited || !cold.failed || cold.delay!=201000 || cold.packet!=null || Files.exists(file))
+            throw new AssertionError("First use during a rate limit");
+        Files.setLastModifiedTime(marker,FileTime.fromMillis(start));
+        LaunchSchedule restart = LaunchSchedule.load(cache,true,unexpected,() -> start+200005);
+        if (!restart.limited || !restart.failed || restart.delay!=995 || restart.packet!=null)
+            throw new AssertionError("Restart lost the provider deadline");
+        WeatherFeeds w = new WeatherFeeds(() -> {});
+        try {
+            w.complete(new WeatherFeeds.Result(restart,1000),false);
+            if (!w.launchLimited || w.launchRetry(1000)!=1 || w.begin(mask,1994)!=0 ||
+                    w.begin(mask,1995)!=mask || w.launchRetry(1996)!=-1 || w.begin(mask,1997)!=0)
+                throw new AssertionError("Retry countdown and scheduler disagree");
+            LaunchSchedule fresh = LaunchSchedule.load(cache,false,(url,limit) -> json,() -> start+201000);
+            w.complete(new WeatherFeeds.Result(fresh,2000),fresh.packet!=null);
+            if (w.failed!=0 || w.launchLimited || w.launchRetry(2001)!=0 || w.begin(mask,2000+period-1)!=0 ||
+                    w.begin(mask,2000+period)!=mask) throw new AssertionError("Refresh after rate limit");
+        } finally {
+            w.close();
+        }
+
+        // The app can be updated with a valid 1.0.0 snapshot and an empty attempt file.
+        Files.write(marker,new byte[0]);
+        Files.setLastModifiedTime(marker,FileTime.fromMillis(start-1000));
+        Files.setLastModifiedTime(file,FileTime.fromMillis(start));
+        LaunchSchedule saved = LaunchSchedule.load(cache,true,unexpected,() -> start+period-1);
+        if (saved.failed || saved.delay!=1 || !Arrays.equals(saved.packet,packet))
+            throw new AssertionError("Cache read reset the schedule age or refresh clock");
+        saved = LaunchSchedule.load(cache,true,unexpected,() -> start+period);
+        if (saved.delay!=0 || !Arrays.equals(saved.packet,packet)) throw new AssertionError("Delayed cold preview");
+        saved = LaunchSchedule.load(cache,false,limited,() -> start+period);
+        if (!saved.limited || !saved.failed || !Arrays.equals(saved.packet,packet))
+            throw new AssertionError("Rate limit erased the saved schedule");
+        Files.setLastModifiedTime(marker,FileTime.fromMillis(start+period));
+        saved = LaunchSchedule.load(cache,true,unexpected,() -> start+period+1000);
+        if (!saved.limited || saved.delay!=200000 || !Arrays.equals(saved.packet,packet))
+            throw new AssertionError("Cached retry after restart");
+        saved = LaunchSchedule.load(cache,false,(url,limit) -> "{}",() -> start+period+201000);
+        if (saved.limited || !saved.failed || saved.delay!=period || !read(file).equals(json) ||
+                !Arrays.equals(saved.packet,packet)) throw new AssertionError("Invalid 200 replaced the cache");
+        Files.delete(marker);
+        saved = LaunchSchedule.load(cache,true,(url,limit) -> { throw new IOException("Offline"); },
+                                    () -> start+86400001);
+        if (saved.packet!=null || saved.limited || !saved.failed || saved.delay!=300000)
+            throw new AssertionError("Expired schedule or wrong network retry");
+
+        // Simulate closing and reopening four phones just before every refresh.
+        int[] requests = {0};
+        for (int phone=0; phone<4; ++phone) {
+            Path dir = Files.createDirectory(root.resolve("phone"+phone));
+            for (long t=0; t<3600000; t+=period) {
+                final long now = start+t;
+                LaunchSchedule result = LaunchSchedule.load(dir,false,(url,limit) -> {
+                    if (!url.equals(MissionFeeds.LIBRARY+"2026-12-20T00%3A00%3A00Z") || limit!=6000000)
+                        throw new AssertionError("Schedule query changed");
+                    ++requests[0];
+                    return json;
+                },() -> now);
+                if (result.delay!=period || result.failed || ByteBuffer.wrap(result.packet).getInt(1)!=now/60000)
+                    throw new AssertionError("Unexpected schedule cadence or download timestamp");
+                for (String name : new String[]{"launches.attempt","launches.json"})
+                    Files.setLastModifiedTime(dir.resolve(name),FileTime.fromMillis(now));
+                result = LaunchSchedule.load(dir,true,unexpected,() -> now+period-1);
+                if (result.delay!=1 || result.failed) throw new AssertionError("Early refresh after restart");
+            }
+        }
+        if (requests[0]!=12) throw new AssertionError("Shared request budget");
+        System.out.println("PASS: 12 routine requests across four simulated phones in one hour, 429, restart and recovery");
     }
 
     private static void checkRadio(Path root, int minute) throws IOException {
@@ -208,6 +304,7 @@ public final class WeatherTest {
         System.out.println("PASS: Android offline coordinate parsing and address matches");
         int minute = Integer.parseInt(args[1]);
         checkRadio(root,minute);
+        checkLaunches(root,minute);
         double[] km = MissionFeeds.distances(read(root.resolve("horizons.json")),98,minute/1440*86400L);
         if (km.length!=145 || km[0]!=10000000 || km[144]!=10001440) throw new AssertionError("Horizons day");
         ArrayList<Runnable> lookups = new ArrayList<>();

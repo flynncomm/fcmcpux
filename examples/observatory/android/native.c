@@ -211,7 +211,8 @@ JNIEXPORT jobjectArray METHOD(videos)(JNIEnv *env, jclass cls, jlong handle)
 
 JNIEXPORT jlong METHOD(draw)(JNIEnv *env, jclass cls, jlong handle, jobject surface,
                              jfloat seconds, jint touch, jint utc, jint second, jint failed,
-                             jboolean paced, jboolean reduce_motion, jint shift)
+                             jint launch_retry, jboolean launch_limited, jboolean paced,
+                             jboolean reduce_motion, jint shift)
 {
     (void)cls;
     View *v = (View *)(uintptr_t)handle;
@@ -244,6 +245,8 @@ JNIEXPORT jlong METHOD(draw)(JNIEnv *env, jclass cls, jlong handle, jobject surf
         v->weather->now = (unsigned)utc;
         v->weather->second = (unsigned)second;
         v->weather->failed = (unsigned)failed;
+        v->weather->launch_retry = launch_retry;
+        v->weather->launch_limited = launch_limited;
         v->weather->reduce_motion = reduce_motion;
         v->weather->request = 0;
         v->weather->webcast = 0;

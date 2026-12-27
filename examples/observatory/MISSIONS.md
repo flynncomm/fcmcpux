@@ -15,9 +15,27 @@ supplies launch sites, windows, vehicles, missions, webcast flags, updates,
 While the schedule is open, one detailed query returns up to 32 launches
 in order of nominal launch time (NET), starting at midnight UTC five
 days ago. The list can end before later missions. The free service allows
-15 requests per hour. Each installation waits five minutes between
-attempts and keeps a timestamp across restarts. Multiple clients can
-share the same upstream quota.
+15 requests per hour. Phones on the same Wi-Fi can share that allowance.
+Routine refreshes are 20 minutes apart, allowing four active phones to
+make 12 scheduled requests in an hour. Earlier releases, other clients
+and retries can use more of the allowance. The UTC clock and countdown
+continue to tick between downloads.
+
+On Android, **Rate limited** means Launch Library returned HTTP 429.
+The app uses the provider's `Retry-After` delay (seconds or HTTP date,
+bounded to one minute through 24 hours), or 20 minutes without a usable
+header. Connection errors normally retry after five minutes. A response
+that fails validation still counts against the normal refresh interval.
+The retry timer shows the remaining wait, including after a restart.
+Requests resume automatically when **Pads**, **Plan** or **Objects**
+is open. Switching to **F9 replay**, **DSN** or another tab stops new
+schedule requests.
+
+If a refresh fails or the download is 20 minutes old, **Saved schedule**
+shows the time of the last successful download. Mission status and videos
+belong to that snapshot. The live webcast indicator and countdown stay
+off until a fresh schedule arrives. Saved schedules expire after 24 hours.
+On a first install there may be no snapshot to show during a rate limit.
 
 **Go** means the provider has a launch time. Only launches with second
 or minute precision count down. At zero, **Awaiting report** remains
@@ -64,8 +82,8 @@ The nine built-in spacecraft remain available from Orbit's picker.
 
 The recent object list refreshes at most once per six hours. Like the
 launch list, the last good response and attempt time are kept in Studio's
-`~/.cache/fcmcpux/orbits` or the app's private cache. The schedule expires
-after 15 minutes and the recent object list after 24 hours.
+`~/.cache/fcmcpux/orbits` or the app's private cache. The recent object
+list expires after 24 hours.
 
 ## Falcon 9 replay
 

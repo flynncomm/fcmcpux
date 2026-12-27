@@ -577,6 +577,7 @@ def weather_packets(java_jar=None):
     flights, raw = mission_packets(utc)
     packets.extend(flights)
     assert len(weather.URLS) == len(packets) == len(weather.PERIOD) == 24
+    assert weather.PERIOD[weather.LAUNCHES] == 20*60
     assert struct.unpack(">360H", packets[weather.WIND][5:])[-3:] == (4030, 65535, 4133)
     assert struct.unpack(">360H", packets[weather.IMF][5:])[-3:] == (30000, 65535, 29575)
     assert packets[weather.FLARES][5:] == struct.pack(">IcHIcH", utc-2, b"C", 48, utc, b"M", 13)
@@ -663,6 +664,7 @@ def check_android(jar, feeds, invalid, packets, utc, samples, raw):
                         "-d", work, ROOT / "examples/observatory/android/WeatherFeeds.java",
                         ROOT / "examples/observatory/android/Callisto.java",
                         ROOT / "examples/observatory/android/MissionFeeds.java",
+                        ROOT / "examples/observatory/android/LaunchSchedule.java",
                         ROOT / "examples/observatory/android/Places.java",
                         ROOT / "examples/observatory/android/Contacts.java",
                         ROOT / "examples/observatory/android/FrameClock.java",
