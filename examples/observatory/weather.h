@@ -8,7 +8,9 @@
 #include <string.h>
 #include "elements.h"
 
-enum { AURORA, RADIO, SURFACE, KP, SCALES, XRAY, GP, PRODUCTS = GP + SPACECRAFT };
+/* Keep the original weather and GP packet numbers stable for replay. */
+enum { AURORA, RADIO, SURFACE, KP, SCALES, XRAY, GP, WIND=GP+SPACECRAFT, IMF, FLARES, PRODUCTS };
+enum { HISTORY=360, GAP=65535, BZ_ZERO=30000, MAX_FLARES=256 };
 enum { OTHER, RAIN, SNOW, THUNDER, FOG, CONDITIONS };
 enum { STATIONS = 8192, REPORT_BYTES = 16, MAX_UPDATE = 5 + STATIONS * REPORT_BYTES };
 
@@ -19,6 +21,12 @@ typedef struct {
     int temp, wind, gust, condition;
 } Station;
 
+typedef struct {
+    unsigned minute;
+    char band;
+    unsigned tenths;
+} Flare;
+
 typedef struct Weather {
     unsigned now, request, failed, at[PRODUCTS], forecast, generation;
     unsigned second;
@@ -27,10 +35,14 @@ typedef struct Weather {
      * boundary. Echo the prompt for one frame, negated on dismissal. */
     int place_prompt, place_reply;
     double place_lat, place_lon;
-    uint8_t oval[181*360], kp[360], scales[3];
+    uint8_t oval[181*360], kp[HISTORY], scales[3];
     uint16_t radio[90*90]; /* tenths of MHz */
     unsigned max_radio;
-    uint32_t flux[360]; /* GOES 0.1-0.8 nm, nW/m²; zero for missing minutes */
+    uint32_t flux[HISTORY]; /* GOES 0.1-0.8 nm, nW/m²; zero for missing minutes */
+    /* Each series ends at its own at[kind]. GAP is missing, including at L1. */
+    uint16_t wind[HISTORY], bz[HISTORY]; /* 0.1 km/s, 0.01 nT + BZ_ZERO */
+    Flare flares[MAX_FLARES];
+    int flare_count;
     Station stations[STATIONS];
     int count;
 #ifdef FCM_GLOBE_VULKAN
@@ -123,6 +135,30 @@ static inline bool weather_update(Weather *w, const uint8_t *p, size_t size)
         for (size_t i=0; i<size; i+=4) if (weather_u32(p+i)>1000000000) return false;
         for (size_t i=0; i<size; i+=4) w->flux[i/4] = weather_u32(p+i);
         break;
+    case WIND:
+    case IMF: {
+        if (size!=2*HISTORY || weather_u16(p+size-2)==GAP) return false;
+        for (size_t i=0; i<size; i+=2) {
+            unsigned v=weather_u16(p+i);
+            if (v!=GAP && (kind==WIND ? v<1 || v>40000 : v>2*BZ_ZERO)) return false;
+        }
+        uint16_t *dest=kind==WIND ? w->wind : w->bz;
+        for (size_t i=0; i<size; i+=2) dest[i/2]=(uint16_t)weather_u16(p+i);
+        break;
+    }
+    case FLARES:
+        /* The event list has no publication time. 'at' is the fetch minute;
+         * an empty report is valid. Each peak has its own UTC and NOAA class. */
+        if (size%7 || size>7*MAX_FLARES) return false;
+        for (size_t i=0; i<size; i+=7) {
+            unsigned t=weather_u32(p+i);
+            if (!t || t>at+5 || (i && t<=weather_u32(p+i-7)) ||
+                !memchr("ABCMX",p[i+4],5) || weather_u16(p+i+5)>9999) return false;
+        }
+        w->flare_count=(int)(size/7);
+        for (int i=0; i<w->flare_count; ++i,p+=7)
+            w->flares[i]=(Flare){weather_u32(p),(char)p[4],weather_u16(p+5)};
+        break;
     default: {
         unsigned i=kind-GP;
         if (size!=68 || weather_u32(p)!=norad[i]) return false;
@@ -154,6 +190,29 @@ static inline bool weather_stale(const Weather *w, int kind)
     return !w->now || w->at[kind] > w->now+5 ||
            weather_age(w,kind) > (kind==SURFACE ? 30u : 15u) ||
            (kind==AURORA && w->forecast > w->at[AURORA] && w->forecast < w->now);
+}
+
+static inline const char *weather_status(const Weather *w, int kind)
+{
+    bool failed=(w->failed & (1u<<kind))!=0;
+    if (!w->at[kind]) return failed ? "UNAVAILABLE" : "LOADING";
+    if (weather_stale(w,kind)) return "STALE";
+    return failed ? "CACHED" : NULL;
+}
+
+static inline bool weather_available(const Weather *w, int kind)
+{
+    return w->at[kind] && !weather_stale(w,kind);
+}
+
+/* Instantaneous level in the GOES long band. NOAA reports flare events
+ * separately; a local maximum alone does not establish an event. */
+static inline unsigned xray_unit(unsigned flux, char *letter)
+{
+    unsigned unit=10, band=0;
+    while (band<4 && flux>=10*unit) { unit*=10; ++band; }
+    *letter="ABCMX"[band];
+    return unit;
 }
 
 /* Bilinear interpolation between grid samples. NOAA's OVATION grid runs

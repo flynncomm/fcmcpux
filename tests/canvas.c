@@ -2,7 +2,7 @@
 #include "weather.h"
 #include "observer.h"
 #include "gazetteer.h"
-#include "tracking.h"
+#include "scope.h"
 #ifdef FCM_GLOBE_VULKAN
 #include "android/globe.h"
 #endif
@@ -886,6 +886,45 @@ static void products(void)
     assert(!weather_update(w,data,n));
     put32(data+n-4,23899);
     assert(weather_update(w,data,n) && w->flux[359]==23899);
+    /* Reject an entire correction if one word is invalid. Distinguish
+     * missing readings from a genuine zero in the signed GSM component. */
+    data[0]=WIND;
+    n=5+2*HISTORY;
+    memset(data+5,255,n-5);
+    assert(!weather_update(w,data,n));
+    put32(data+n-4,(4123u<<16)|3956);
+    assert(!weather_update(w,data,n-1));
+    assert(weather_update(w,data,n) && w->wind[359]==3956);
+    put32(data+n-4,(40001u<<16)|3552);
+    assert(!weather_update(w,data,n) && w->wind[359]==3956);
+    data[0]=IMF;
+    put32(data+1,w->now-1);
+    put32(data+n-4,(30000u<<16)|29775);
+    assert(weather_update(w,data,n));
+    put32(data+n-4,(60001u<<16)|34567);
+    assert(!weather_update(w,data,n) && w->bz[359]==29775);
+    double speed,bz;
+    scope_reading(w,SPACE_WEATHER,w->now,&speed,&bz);
+    assert(speed==395.6 && isnan(bz));
+    scope_reading(w,SPACE_WEATHER,w->now-1,&speed,&bz);
+    assert(speed==412.3 && bz==-2.25);
+    scope_reading(w,SPACE_WEATHER,w->now-2,&speed,&bz);
+    assert(isnan(speed) && bz==0);
+    w->now+=15;
+    scope_reading(w,SPACE_WEATHER,w->at[WIND]-1,&speed,&bz);
+    assert(speed==412.3 && isnan(bz)); /* only the magnetic field is stale */
+    w->now-=15;
+    data[0]=FLARES;
+    put32(data+1,w->now);
+    put32(data+5,w->now-2);
+    data[9]='M'; data[10]=0; data[11]=13;
+    assert(weather_update(w,data,12) && w->flare_count==1 && w->flares[0].tenths==13);
+    memcpy(data+12,data+5,7);
+    assert(!weather_update(w,data,19) && w->flare_count==1);
+    data[9]='Z';
+    assert(!weather_update(w,data,12) && w->flares[0].band=='M');
+    assert(weather_update(w,data,5) && !w->flare_count);
+    memset(data+5,0,sizeof w->kp);
     data[0]=KP;
     n = 5+sizeof w->kp;
     data[5]=255;
@@ -968,7 +1007,7 @@ static void scene(void)
     void *state = calloc(1,fcm_app.state_size);
     assert(state);
     FcmStage s = {0};
-    const char *const regions[] = {"Star chart","Ground track","Waterfall","Oscilloscope","Weather map"};
+    const char *const regions[] = {"Star chart","Ground track","Waterfall",SCOPE_TRACE,"Weather map"};
     for (unsigned t=0; t<FCM_THEME_COUNT; ++t) {
         s.theme = t;
         for (int page=-1; page<4; ++page) {
@@ -986,7 +1025,7 @@ static void scene(void)
                 for (int i=0; i<s.count; ++i)
                     if (!strcmp(s.regions[i].id,regions[page+1])) found = true;
                 assert(found);
-                if (page==0) assert(weather.request==(1u<<GP));
+                if (page==0 || page==2) assert(weather.request==(1u<<GP));
                 else assert((weather.request!=0)==(page==3));
                 if (RASTER_SCALE==1) {
                     size_t n = encode_tiles(data,a,b);
@@ -1186,6 +1225,139 @@ static bool render(FcmStage *s, void *state, FcmTouch touch)
     return s->reused;
 }
 
+static void scope_touch(FcmStage *s, Scope *scope, Tracking *orbit, Site site, int x, int y, bool down)
+{
+    weather.request=0;
+    FcmInput in={.touch={(uint16_t)x,(uint16_t)y,down}};
+    assert(fcm_begin(s,view_frame(a),in));
+    scope_view(s,scope,orbit,&weather,site,fcm_theme(s->theme));
+    fcm_end(s);
+    assert(!s->overflow);
+}
+
+static void scope_tap(FcmStage *s, Scope *scope, Tracking *orbit, Site site, int x, int y)
+{
+    scope_touch(s,scope,orbit,site,x,y,true);
+    scope_touch(s,scope,orbit,site,x,y,false);
+}
+
+static void scope_controls(void)
+{
+    FcmStage stage={0};
+    Scope v={.window=2};
+    Tracking o={.mask=10};
+    Site site={34.1182,-118.3003,true};
+    memset(&weather,0,sizeof weather);
+    scope_touch(&stage,&v,&o,(Site){0},0,0,false);
+    assert(o.archive && !o.site.active && v.site.active && !weather.request);
+    weather.now=1798336800/60;
+    scope_touch(&stage,&v,&o,site,0,0,false);
+    assert(v.schedule.count>1 && weather.request==1u<<GP && o.site.active && !o.archive);
+    assert(fabs(v.closest-1798357442.3)<1);
+    Position q;
+    assert(orbit_position(&o.model,v.closest,site,&q) && fabs(q.rate)<.00001);
+    assert(fabs(q.el-65.604)<.01 && fabs(q.range-459.963)<.01);
+    assert(fabs(tracking_doppler(&o,v.rate[0])-3281.1)<1);
+    assert(fabs(tracking_doppler(&o,v.rate[HISTORY])+3282)<1);
+    double initial=o.at;
+    scope_touch(&stage,&v,&o,site,449,200,true);
+    assert(v.cursor==v.begin);
+    scope_touch(&stage,&v,&o,site,1199,40,false);
+    assert(v.cursor==v.end && !stage.paused && initial==o.at);
+    scope_tap(&stage,&v,&o,site,1100,90);
+    assert(v.cursor==v.closest);
+    scope_tap(&stage,&v,&o,site,287,425);
+    assert(tracking_mhz(&o)==437 && fabs(tracking_doppler(&o,v.rate[0])-9834.3)<1);
+    scope_tap(&stage,&v,&o,site,912,88);
+    assert(v.pass==1 && v.cursor==0 && v.begin==v.schedule.passes[1].rise);
+    scope_tap(&stage,&v,&o,site,780,205);
+    double pinned=v.cursor;
+    weather.now=(unsigned)(v.schedule.passes[0].set/60)+1;
+    scope_touch(&stage,&v,&o,site,0,0,false);
+    assert(v.pass==0 && v.cursor==pinned && v.begin<pinned && v.end>pinned);
+    weather.now=(unsigned)(initial/60);
+    scope_tap(&stage,&v,&o,site,135,432);
+    assert(o.mask==20 && v.mask==20 && !v.pass);
+    scope_tap(&stage,&v,&o,site,150,100);
+    assert(o.chooser);
+    scope_tap(&stage,&v,&o,site,460,400);
+    assert(o.satellite==GOES18 && v.schedule.continuous && v.end-v.begin==86400);
+    scope_touch(&stage,&v,&o,(Site){10,50,true},0,0,false);
+    assert(!v.schedule.continuous && !v.schedule.count && v.begin==0);
+    scope_tap(&stage,&v,&o,site,701,505);
+    assert(v.mode==SOLAR && weather.request==((1u<<XRAY)|(1u<<FLARES)));
+    unsigned now=weather.now;
+    weather.at[XRAY]=weather.at[FLARES]=now;
+    for (int i=0; i<15; ++i) weather.flux[359-i]=(unsigned)(100+i);
+    weather.flux[200]=12345;
+    double flux,avg;
+    scope_reading(&weather,SOLAR,now,&flux,&avg);
+    assert(flux==100 && avg==107);
+    weather.flux[350]=0;
+    scope_reading(&weather,SOLAR,now,&flux,&avg);
+    assert(flux==100 && isnan(avg));
+    scope_reading(&weather,SOLAR,now-9,&flux,&avg);
+    assert(isnan(flux) && isnan(avg));
+    weather.flares[0]=(Flare){now-90,'C',26};
+    weather.flares[1]=(Flare){now-3,'M',13};
+    weather.flares[2]=(Flare){now+1,'M',14}; /* beyond the X-ray series */
+    weather.flare_count=3;
+    scope_tap(&stage,&v,&o,site,284,430);
+    assert(v.cursor==(now-3)*60.0);
+    scope_tap(&stage,&v,&o,site,284,430);
+    assert(v.cursor==(now-90)*60.0);
+    scope_tap(&stage,&v,&o,site,120,430);
+    assert(v.cursor==(now-159)*60.0);
+    scope_tap(&stage,&v,&o,site,975,90);
+    assert(!v.window && v.cursor==0);
+    scope_tap(&stage,&v,&o,site,449,230);
+    assert(v.cursor==(now-59)*60.0);
+    scope_tap(&stage,&v,&o,site,1100,30);
+    assert(v.cursor==0);
+    weather.at[WIND]=now-2;
+    weather.at[IMF]=now;
+    memset(weather.wind,255,sizeof weather.wind);
+    memset(weather.bz,255,sizeof weather.bz);
+    weather.wind[355]=4276;
+    weather.wind[359]=4105;
+    weather.bz[350]=29003;
+    weather.bz[359]=30000;
+    scope_tap(&stage,&v,&o,site,866,505);
+    assert(v.mode==SPACE_WEATHER && weather.request==((1u<<WIND)|(1u<<IMF)));
+    scope_tap(&stage,&v,&o,site,120,430);
+    assert(v.cursor==(now-6)*60.0);
+    scope_tap(&stage,&v,&o,site,273,430);
+    assert(v.cursor==(now-9)*60.0);
+    memset(&weather,0,sizeof weather);
+    puts("PASS: Scope pass geometry, frequency selection, GOES reports, gapped means and UTC-aligned solar wind");
+}
+
+static void scope_frames(void)
+{
+    void *state=calloc(1,fcm_app.state_size);
+    assert(state);
+    FcmStage s={0};
+    const FcmTouch up={0}, cursor={635,210,true};
+    weather.now=1798357440/60; /* ISS in view at the public example site. */
+    assert(!render(&s,state,(FcmTouch){720,30,true}));
+    for (int i=0; i<30 && !s.reused; ++i) render(&s,state,up);
+    assert(s.reused && render(&s,state,up));
+    ++weather.second;
+    assert(!render(&s,state,up) && render(&s,state,up));
+    assert(!render(&s,state,cursor) && render(&s,state,cursor));
+    ++weather.second;
+    assert(render(&s,state,cursor));
+    weather.request=0;
+    assert(render(&s,state,cursor) && weather.request==1u<<GP);
+    fcm_cancel(&s);
+    assert(!render(&s,state,up) && render(&s,state,up));
+    ++weather.generation;
+    assert(!render(&s,state,up) && render(&s,state,up));
+    free(state);
+    memset(&weather,0,sizeof weather);
+    puts("PASS: Scope live UTC tick, retained cursor, cancellation and feed refresh");
+}
+
 #ifdef FCM_GLOBE_VULKAN
 /* Exercise the native dispatch boundary on a host without a Vulkan driver.
  * Return a recognizable disk, or fail after the CPU has drawn the halo. */
@@ -1269,7 +1441,7 @@ static void gpu_globe(void)
 static void hold_frames(void)
 {
     const FcmTouch up={0}, run={1090,30,true};
-    for (int page=0; page<3; ++page) {
+    for (int page=0; page<2; ++page) {
         void *state=calloc(1,fcm_app.state_size);
         assert(state);
         FcmStage s={0};
@@ -1374,6 +1546,8 @@ int main(void)
     sky_controls();
     orbital_mechanics();
     orbit_controls();
+    scope_controls();
+    scope_frames();
     scene();
 #ifdef FCM_GLOBE_VULKAN
     gpu_globe();

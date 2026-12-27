@@ -47,12 +47,12 @@ rotate the diagram and see both possible tilts for Andromeda.
 
 ![Observatory Sky showing the Triangulum Galaxy above the local horizon at Griffith Observatory](assets/sky.png)
 
-You can also open **Location** from Sky or Weather. Spin the globe to see
+You can also open **Location** from Sky, Scope or Weather. Spin the globe to see
 the five nearest major cities.
 Pick a city to explore towns, airports, helipads, rail and bus stations,
 or enter a U.S. ZIP code. The map and coordinate keypad work offline.
 You can also search online for an address. Tap **Apply** to share the
-site with Sky and Weather and center it in Orbit. [Location and privacy](examples/observatory/README.md#observer-location) ·
+site with Sky, Scope and Weather and center it in Orbit. [Location and privacy](examples/observatory/README.md#observer-location) ·
 [Map sources and GeoNames credits](examples/observatory/PLACES.md)
 
 ![Observer Location showing nearby places around Boston ZIP area 02108](assets/location.png)
@@ -61,6 +61,11 @@ Sky shows where to look, the next rise, peak and set in UTC, and a
 24-hour altitude plot. **Compare planes** adds the local horizon in violet.
 
 ![Andromeda’s modeled disk compared with the local horizon and three reference planes at a common center](assets/planes.png)
+
+Open [**Scope**](examples/observatory/README.md#scope) to inspect predicted
+satellite Doppler shift and elevation, GOES solar X-ray activity and reported
+flare peaks, or solar wind speed and magnetic field Bz. Drag the cursor to
+read both traces at the same UTC.
 
 Open **Weather** for NOAA's aurora forecast, modeled HF radio absorption,
 and observed weather at reporting stations. Tap the globe to inspect a

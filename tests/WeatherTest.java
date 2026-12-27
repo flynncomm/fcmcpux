@@ -125,13 +125,14 @@ public final class WeatherTest {
             // Non-array provider response.
         }
         System.out.println("PASS: Android offline coordinate parsing and address matches");
-        for (int i = 0; i < 6+WeatherFeeds.NORAD.length; ++i) {
-            byte[] packet = WeatherFeeds.decode(i, read(root.resolve(i + ".txt")));
+        int minute = Integer.parseInt(args[1]);
+        for (int i = 0; i <= WeatherFeeds.FLARES; ++i) {
+            byte[] packet = WeatherFeeds.decode(i, read(root.resolve(i + ".txt")), minute);
             if (!Arrays.equals(packet, Files.readAllBytes(root.resolve(i + ".bin"))))
                 throw new AssertionError("Different weather bytes for product " + i);
             String bad = read(root.resolve(i + ".bad"));
             try {
-                WeatherFeeds.decode(i, bad);
+                WeatherFeeds.decode(i, bad, minute);
                 throw new AssertionError("Accepted invalid product " + i);
             } catch (IOException | JSONException expected) {
                 // Invalid shape, missing data or unavailable reading.
@@ -153,6 +154,17 @@ public final class WeatherTest {
             w.complete(new WeatherFeeds.Result(kind, new byte[73], 1000, true), true);
             if ((w.failed&mask)==0 || w.begin(mask, 21600999)!=0 || w.begin(mask, 21601000)!=mask)
                 throw new AssertionError("Failed GP refresh must preserve the retry interval");
+            int wind = 1<<WeatherFeeds.WIND, mag = 1<<WeatherFeeds.IMF, flares = 1<<WeatherFeeds.FLARES;
+            int scope = wind | mag | flares;
+            if ((WeatherFeeds.ORBIT_MASK&scope)!=0 || (WeatherFeeds.ORBIT_MASK&mask)==0 ||
+                    w.begin(scope, 10)!=scope || w.begin(scope, 11)!=0)
+                throw new AssertionError("Scope product mask");
+            w.complete(new WeatherFeeds.Result(WeatherFeeds.IMF, null, 1000),false);
+            w.complete(new WeatherFeeds.Result(WeatherFeeds.WIND, new byte[1], 1000),true);
+            if (w.begin(scope, 60999)!=0 || w.begin(scope, 61000)!=mag || w.begin(scope, 121000)!=wind)
+                throw new AssertionError("Independent retries for L1 products");
+            if (WeatherFeeds.decode(WeatherFeeds.FLARES,"[]",minute).length!=5)
+                throw new AssertionError("Empty flare list");
         } finally {
             w.close();
         }

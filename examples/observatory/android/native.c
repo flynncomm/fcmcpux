@@ -8,6 +8,9 @@
 
 #define METHOD(name) JNICALL Java_com_flynncomm_fcmcpux_observatory_ObservatoryActivity_##name
 
+enum { REUSED = 1<<24 };
+_Static_assert(PRODUCTS<=24, "product flags overlap REUSED");
+
 /* Only the activity thread touches the stage, frame and native surface. */
 typedef struct {
     FcmStage stage;
@@ -173,7 +176,7 @@ JNIEXPORT jlong METHOD(draw)(JNIEnv *env, jclass cls, jlong handle, jobject surf
         if (v->weather->place_prompt > 0 && v->weather->place_prompt != prompt)
             request |= (jlong)v->weather->place_prompt << 32;
     }
-    return request | (v->stage.reused ? 1u<<16 : 0);
+    return request | (v->stage.reused ? REUSED : 0);
 }
 
 JNIEXPORT jboolean METHOD(receive)(JNIEnv *env, jclass cls, jlong handle, jobject surface,

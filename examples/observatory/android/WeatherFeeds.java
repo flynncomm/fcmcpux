@@ -16,6 +16,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.Arrays;
 import java.util.List;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -41,8 +42,15 @@ final class WeatherFeeds {
     private static final int[] PERIOD = {300,120,300,120,120,120};
     static final int[] NORAD = {25544,39084,49260,20580,43013,44506,51850,60133,36516};
     static final int GP = URLS.length;
+    static final int WIND = GP+NORAD.length, IMF = WIND+1, FLARES = IMF+1;
+    static final int ORBIT_MASK = ((1<<NORAD.length)-1)<<GP;
+    private static final String[] SCOPE = {
+        SWPC + "json/rtsw/rtsw_wind_1m.json",
+        SWPC + "json/rtsw/rtsw_mag_1m.json",
+        SWPC + "json/goes/primary/xray-flares-7-day.json"
+    };
     private static final int REFRESH = 6*3600;
-    private final long[] due = new long[GP+NORAD.length];
+    private final long[] due = new long[WIND+SCOPE.length];
     Path cache;
     private final ExecutorService pool = Executors.newFixedThreadPool(3);
     private final Runnable wake;
@@ -81,12 +89,14 @@ final class WeatherFeeds {
             pool.execute(() -> {
                 byte[] packet = null;
                 try {
-                    if (kind >= GP) {
+                    if (kind >= GP && kind < WIND) {
                         ready.add(orbit(kind));
                         wake.run();
                         return;
                     }
-                    packet = decode(kind, fetch(URLS[kind], 2000000));
+                    String url = kind>=WIND ? SCOPE[kind-WIND] : URLS[kind];
+                    String text = fetch(url, kind==WIND || kind==IMF ? 6000000 : 2000000);
+                    packet = decode(kind, text, (int)(System.currentTimeMillis()/60000));
                 } catch (IOException | JSONException | RuntimeException e) {
                     Log.w("Observatory", "Product " + kind + ": " + e);
                 }
@@ -100,7 +110,8 @@ final class WeatherFeeds {
         int kind = result.kind;
         if (ok && !result.failed) failed &= ~(1<<kind);
         else failed |= 1<<kind;
-        due[kind] = result.finished + (kind>=GP ? REFRESH : ok ? PERIOD[kind] : 60)*1000L;
+        int period = kind<GP ? PERIOD[kind] : kind<WIND ? REFRESH : 120;
+        due[kind] = result.finished + (ok || (kind>=GP && kind<WIND) ? period : 60)*1000L;
     }
 
     // Only request the selected object, and throttle attempts across app restarts.
@@ -179,7 +190,11 @@ final class WeatherFeeds {
 
     // The canonical formats and the final integrity checks live in weather.h.
     static byte[] decode(int kind, String text) throws JSONException, IOException {
-        if (kind>=GP && kind<GP+NORAD.length) return elements(kind, text);
+        return decode(kind, text, (int)(System.currentTimeMillis()/60000));
+    }
+
+    static byte[] decode(int kind, String text, int now) throws JSONException, IOException {
+        if (kind>=GP && kind<WIND) return elements(kind, text);
         ByteBuffer out = ByteBuffer.allocate(5 + 8192*16);
         out.put((byte)kind).putInt(0);
         int at;
@@ -243,9 +258,11 @@ final class WeatherFeeds {
             for (int i=0; i<samples.length(); ++i) {
                 JSONObject sample = samples.getJSONObject(i);
                 if (xray && (!"0.1-0.8nm".equals(sample.getString("energy")) ||
-                        sample.optBoolean("electron_contaminaton") ||
-                        sample.optBoolean("electron_contamination"))) continue;
-                double v = sample.optDouble(xray ? "flux" : "estimated_kp");
+                        contaminated(sample, "electron_contaminaton") ||
+                        contaminated(sample, "electron_contamination"))) continue;
+                Object value = sample.opt(xray ? "flux" : "estimated_kp");
+                if (!(value instanceof Number)) continue;
+                double v = ((Number)value).doubleValue();
                 if (!(xray ? v>=1e-9 && v<=1 : v>=0 && v<=9)) continue;
                 int t = minute(sample.getString("time_tag"));
                 if (t>at) {
@@ -271,11 +288,63 @@ final class WeatherFeeds {
             }
             break;
         default:
-            throw new IOException("Unknown product");
+            if (kind==WIND || kind==IMF) at = solarWind(kind, text, out);
+            else if (kind==FLARES) {
+                flares(text, now, out);
+                at = now;
+            } else throw new IOException("Unknown product");
         }
         if (at <= 0) throw new IOException("No valid NOAA readings");
         out.putInt(1,at);
         return Arrays.copyOf(out.array(),out.position());
+    }
+
+    // SWPC has used both spellings. A present flag must explicitly be false.
+    private static boolean contaminated(JSONObject row, String key) {
+        return row.has(key) && !Boolean.FALSE.equals(row.opt(key));
+    }
+
+    private static int solarWind(int kind, String text, ByteBuffer out) throws JSONException, IOException {
+        JSONArray rows = new JSONArray(text);
+        TreeMap<Integer,Integer> series = new TreeMap<>();
+        for (int i=0; i<rows.length(); ++i) {
+            JSONObject row = rows.getJSONObject(i);
+            if (!Boolean.TRUE.equals(row.opt("active")) || !(row.opt("overall_quality") instanceof Number)
+                    || row.getDouble("overall_quality")!=0) continue;
+            Object value = row.opt(kind==WIND ? "proton_speed" : "bz_gsm");
+            if (!(value instanceof Number)) continue;
+            double v = ((Number)value).doubleValue();
+            int sample;
+            if (kind==WIND && v>=.1 && v<=4000) sample = (int)Math.floor(v*10+.5);
+            else if (kind==IMF && v>=-300 && v<=300) sample = (int)Math.floor(v*100+.5)+30000;
+            else continue;
+            series.put(minute(row.getString("time_tag")), sample);
+        }
+        if (series.isEmpty()) throw new IOException("No valid primary solar wind data");
+        int at = series.lastKey();
+        for (int i=0; i<360; ++i) out.putShort(series.getOrDefault(at-359+i,65535).shortValue());
+        return at;
+    }
+
+    private static void flares(String text, int now, ByteBuffer out) throws JSONException, IOException {
+        JSONArray rows = new JSONArray(text);
+        Pattern level = Pattern.compile("([ABCMX])([0-9]{1,3})\\.([0-9])");
+        TreeMap<Integer,String> peaks = new TreeMap<>();
+        for (int i=0; i<rows.length(); ++i) {
+            JSONObject row = rows.getJSONObject(i);
+            if (row.get("max_time")==JSONObject.NULL && row.get("max_class")==JSONObject.NULL) continue;
+            int t = minute(row.getString("max_time"));
+            String value = row.getString("max_class");
+            if (!level.matcher(value).matches() || t<=0 || t>now+5)
+                throw new IOException("Invalid GOES flare peak");
+            peaks.put(t,value);
+        }
+        while (peaks.size()>256) peaks.pollFirstEntry();
+        for (int t : peaks.keySet()) {
+            String value = peaks.get(t);
+            int tenths = Integer.parseInt(value.substring(1).replace(".",""));
+            out.putInt(t).put((byte)value.charAt(0)).putShort((short)tenths);
+        }
     }
 
     private static byte[] elements(int kind, String text) throws JSONException, IOException {

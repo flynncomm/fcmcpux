@@ -2,6 +2,7 @@
 from http.client import HTTPConnection
 from contextlib import ExitStack
 import base64
+import gzip
 import io
 import json
 import os
@@ -289,7 +290,7 @@ def place_controls():
 
 
 def weather_packets(java_jar=None):
-    """Build the six NOAA shapes locally, with deliberate gaps and bad records."""
+    """Build all NOAA and orbital products locally, including gaps and bad records."""
     stamp = "2026-12-25T02:35:00Z"
     utc = weather.minute(stamp)
     assert utc == 29969435
@@ -308,7 +309,10 @@ def weather_packets(java_jar=None):
                     "G": {"Scale": "1"}, "R": {"Scale": "3"}, "S": {"Scale": "0"}}}
     xray = [{"time_tag": stamp, "energy": "0.1-0.8nm", "flux": 1.3e-5},
             {"time_tag": stamp, "energy": "0.05-0.4nm", "flux": .003},
-            {"time_tag": stamp, "energy": "0.1-0.8nm", "flux": .012, "electron_contaminaton": True}]
+            {"time_tag": stamp, "energy": "0.1-0.8nm", "flux": .012, "electron_contaminaton": True},
+            {"time_tag": stamp, "energy": "0.1-0.8nm", "flux": .012, "electron_contamination": True},
+            {"time_tag": stamp, "energy": "0.1-0.8nm", "flux": .012, "electron_contaminaton": None},
+            {"time_tag": stamp, "energy": "0.1-0.8nm", "flux": "0.012"}]
     feeds = (json.dumps(oval), radio, metar, json.dumps(kp), json.dumps(scales), json.dumps(xray))
     packets = []
     for k, text in enumerate(feeds):
@@ -349,6 +353,34 @@ def weather_packets(java_jar=None):
         packets.append(packet)
         feeds += (data,)
         invalid += (json.dumps([dict(record, NORAD_CAT_ID=0)]),)
+    # Primary selection can change between minutes; alternate spacecraft,
+    # flagged samples and missing values must not silently fill the gaps.
+    active = dict(active=True, overall_quality=0, time_tag=stamp, source="SOLAR1")
+    old = dict(active, time_tag="2026-12-25T02:33:00", source="ACE")
+    rows = [dict(active, proton_speed=413.25, bz_gsm=-4.25),
+            dict(active, active=False, proton_speed=861, bz_gsm=40),
+            dict(active, time_tag="2026-12-25T02:34:00", overall_quality=1, proton_speed=300, bz_gsm=-8),
+            dict(active, time_tag="2026-12-25T02:36:00", proton_speed=None, bz_gsm=None),
+            dict(old, proton_speed=403, bz_gsm=0, bz_gse=3),
+            dict(old, proton_speed="800", bz_gsm=False)]
+    flares = [dict(max_time=stamp, max_class="M1.3"), dict(max_time=None, max_class=None),
+              dict(max_time=old["time_tag"], max_class="C4.8")]
+    feeds += (json.dumps(rows), json.dumps(rows), json.dumps(flares))
+    invalid += (json.dumps([dict(active, proton_speed=-1)]), json.dumps([dict(active, bz_gsm=301)]),
+                json.dumps([dict(max_time=stamp, max_class="Z1.2")]))
+    for kind in (weather.WIND, weather.IMF, weather.FLARES):
+        at, packet = weather.decode(kind, feeds[kind].encode(), utc)
+        assert at == utc and kind == len(packets)
+        packets.append(packet)
+    assert len(weather.URLS) == len(packets) == len(weather.PERIOD) == 18
+    assert struct.unpack(">360H", packets[weather.WIND][5:])[-3:] == (4030, 65535, 4133)
+    assert struct.unpack(">360H", packets[weather.IMF][5:])[-3:] == (30000, 65535, 29575)
+    assert packets[weather.FLARES][5:] == struct.pack(">IcHIcH", utc-2, b"C", 48, utc, b"M", 13)
+    assert weather.decode(weather.FLARES, b"[]", utc)[1] == packets[weather.FLARES][:5]
+    with patch("urllib.request.build_opener") as opener:
+        reply = opener.return_value.open.return_value = io.BytesIO(gzip.compress(feeds[weather.WIND].encode()))
+        reply.status = 200
+        assert weather.fetch(weather.WIND) == (utc, packets[weather.WIND])
     with tempfile.TemporaryDirectory() as folder, patch.object(weather, "fetch", return_value=feeds[6].encode()) as fetch:
         path = Path(folder)
         assert weather.orbital_data(6, path, True) == (None, True)
@@ -374,16 +406,16 @@ def weather_packets(java_jar=None):
         assert fetch.call_count == 2
     for kind, bad in enumerate(invalid):
         try:
-            weather.decode(kind, bad.encode())
+            weather.decode(kind, bad.encode(), utc)
         except ValueError:
             continue
         raise AssertionError(f"Accepted invalid weather product {kind}")
     if java_jar:
-        check_android(java_jar, feeds, invalid, packets)
-    return utc, packets[:6]
+        check_android(java_jar, feeds, invalid, packets, utc)
+    return utc, packets[:6], packets[weather.WIND:]
 
 
-def check_android(jar, feeds, invalid, packets):
+def check_android(jar, feeds, invalid, packets, utc):
     """Run the native Android adapter's Java parser on the same offline samples."""
     sdk = Path(os.environ["ANDROID_HOME"]) / "platforms/android-35/android.jar"
     java = Path(os.environ["JAVA_HOME"]) / "bin"
@@ -401,11 +433,11 @@ def check_android(jar, feeds, invalid, packets):
                         ROOT / "examples/observatory/android/FrameClock.java",
                         ROOT / "tests/WeatherTest.java"], check=True)
         subprocess.run([java / "java", "-cp", os.pathsep.join((jar, folder)),
-                        "com.flynncomm.fcmcpux.observatory.WeatherTest", work], check=True)
+                         "com.flynncomm.fcmcpux.observatory.WeatherTest", work, str(utc)], check=True)
 
 
 def weather_session(root):
-    utc, packets = weather_packets()
+    utc, packets, scope = weather_packets()
     client = weather.Client()
     client.due[0] = client.due[1] = float("inf")
     client.finished.put((0, utc, packets[0], 30))
@@ -420,11 +452,20 @@ def weather_session(root):
         assert threads.call_count == 2
         client.inputs(3)
         assert threads.call_count == 2
+        client.finished.put((weather.WIND, utc, scope[0], 3540))
+        client.finished.put((weather.IMF, 0, None, 3540))
+        client.finished.put((weather.FLARES, utc, scope[2], 3540))
+        result = client.inputs(7 << weather.WIND)
+        assert result[1] == 2 | (1 << weather.IMF)
+        assert list(map(base64.b64decode, result[2:])) == [scope[0], scope[2]]
+        assert threads.call_count == 3 and threads.call_args.kwargs["args"] == (weather.IMF,)
+        assert client.due[weather.WIND] == client.due[weather.FLARES] == 3660
     with patch.object(weather, "fetch", side_effect=AssertionError("unexpected network call")) as fetch:
         offline = weather.Client(offline=True)
         with patch.object(weather.time, "time", return_value=utc*60):
             assert offline.inputs(0) == [utc, 0]  # Sky has a clock before Weather opens.
         assert offline.inputs(25)[1:] == [25]
+        assert offline.inputs(7 << weather.WIND)[1:] == [25 | (7 << weather.WIND)]
         client = weather.Client()
         client.due = [float("inf")]*len(packets)
         for k, packet in enumerate(packets):
@@ -530,7 +571,7 @@ def weather_session(root):
 
         assert frame(850,30,1,[])[0]["weather"] == 25
         meta = frame(850,30,0,update)[0]
-        assert meta["updated"] == [utc]*6+[0]*len(weather.NORAD)
+        assert meta["updated"] == [utc]*6+[0]*(len(weather.URLS)-6)
         calls = {r["id"]: r["calls"] for r in meta["regions"]}
         assert not calls["Surface"] and calls["Layer details"] > 300 and calls["Weather readout"]
         for _ in range(40):
@@ -694,7 +735,52 @@ def weather_session(root):
         stack.callback(new.close)
         assert new.restored
         meta, _ = new.frame(rt.frame_input(.05, (0,0,0), False, False, controls)+[utc+16,0])
-        assert meta["updated"] == [utc]*6+[0]*len(weather.NORAD) and meta["weather"] == 25 and "My site" in regions(meta)
+        assert meta["updated"] == [utc]*6+[0]*(len(weather.URLS)-6)
+        assert meta["weather"] == 25 and "My site" in regions(meta)
+        # The new NOAA flags and minute histories survive a retained touch,
+        # replay and a reload with the cursor on the one-hour window.
+        tap(720,30)
+        assert "Location globe" in regions(tap(410,500))
+        tap(1090,30)
+        solar_mask = 1<<5 | 1<<weather.FLARES
+        space_mask = 1<<weather.WIND | 1<<weather.IMF
+        assert tap(700,505)["weather"] == solar_mask
+        encoded = [base64.b64encode(p).decode("ascii") for p in scope]
+        meta, _ = frame(0,0,0,[utc,0,*encoded])
+        assert meta["updated"][weather.WIND:] == [utc]*3
+        assert {"Reported flare", "Peak flux", "Latest", "Scope cursor"} <= regions(meta)
+        for _ in range(36):
+            meta, _ = frame(0,0,0,[utc,0])
+        assert meta["reused"] and meta["weather"] == solar_mask
+        frame(1000,250,1,[utc,0])
+        assert frame(1000,250,1,[utc,0])[0]["reused"]
+        assert not frame(1000,250,1,[utc,1<<weather.FLARES])[0]["reused"]
+        frame(*studio.CANCEL,[utc,0])
+        frame(870,505,1,[utc,0])
+        meta, _ = frame(870,505,0,[utc,0])
+        assert meta["weather"] == space_mask and {"Max speed","Min Bz","6 H"} <= regions(meta)
+        frame(985,88,1,[utc,0])
+        meta, _ = frame(985,88,0,[utc,0])
+        restored = rt.Worker(program, worker)
+        stack.callback(restored.close)
+        snap, tiles = restored.frame(rt.frame_input(.05,studio.IDLE,False,False,controls)+[utc,0])
+        assert restored.restored and snap["updated"]==meta["updated"] and tiles==screen.full()
+        # A clock correction during reload must not stop the new worker.
+        # Only the later IMF packet has to wait for the clock to catch up.
+        later = scope[1][:1]+struct.pack(">I",utc+6)+scope[1][5:]
+        idle = rt.frame_input(.05,studio.IDLE,False,False,controls)
+        restored.frame(idle+[utc+6,0,base64.b64encode(later).decode("ascii")])
+        rewound = rt.Worker(program, restored)
+        stack.callback(rewound.close)
+        snap, _ = rewound.frame(idle+[utc,0])
+        assert snap["updated"][weather.WIND:] == [utc,0,utc]
+        assert "Max speed" in regions(snap) and "Min Bz" not in regions(snap)
+        snap, _ = rewound.frame(idle+[utc+6,0])
+        assert snap["updated"][weather.IMF] == utc+6 and "Min Bz" in regions(snap)
+        stale = frame(0,0,0,[utc+16,0])[0]
+        assert "Scope cursor" not in regions(stale) and stale["weather"] == space_mask
+        assert not frame(601,30,1,[utc+16,0])[0]["weather"]
+        frame(601,30,0,[utc+16,0])
         # A GP correction with fractional seconds must survive reload and a
         # cold replay. Previewing a pass leaves the regular chart unchanged.
         gp = struct.pack(">BII8d", 6, 29972280, 25544, 1798336800.25, 15.50006571,
@@ -717,6 +803,16 @@ def weather_session(root):
         snap, _ = resumed.frame(rt.frame_input(.05, studio.IDLE, False, False, controls)+update[:2])
         assert "Pass time" in regions(snap) and snap["updated"][6]==29972280
         orbit_frame(588,449)
+        # Scope follows the held pass but owns its cursor.
+        doppler = orbit_frame(720,30)
+        assert doppler["weather"] == 1<<6 and doppler["paused"]
+        assert {"Doppler", "Solar activity", "Space weather", "Location", "Scope cursor",
+                "Closest", "Reference MHz", "Now"} <= regions(doppler)
+        assert not {"Gain", "Frequency", "Time scale"} & regions(doppler)
+        assert orbit_frame(449,250)["paused"]
+        assert orbit_frame(470,30)["paused"]
+        assert "Pass 1" in regions(orbit_frame(760,505))
+        assert "Pass time" in regions(orbit_frame(610,187))
         assert "Elevation mask" in regions(orbit_frame(545,506))
         assert "Plane model" in regions(orbit_frame(355,30))
         orbit_frame(850,30)
@@ -738,7 +834,7 @@ def weather_session(root):
         raise AssertionError("Accepted invalid coordinates in recording")
     except ValueError as error:
         assert "frame 1" in str(error)
-    print("PASS: six NOAA feeds, nine GP products, pass preview, local sky, maps, city and ZIP lookup, reload and replay")
+    print("PASS: nine NOAA feeds, nine GP products, Scope, pass preview, local sky, maps, city and ZIP lookup, reload and replay")
 
 
 def session(app, trace):

@@ -27,8 +27,12 @@ URLS = (SWPC + "json/ovation_aurora_latest.json",
 GP = len(URLS)
 NORAD = (25544, 39084, 49260, 20580, 43013, 44506, 51850, 60133, 36516)
 URLS += tuple(f"https://celestrak.org/NORAD/elements/gp.php?CATNR={n}&FORMAT=JSON" for n in NORAD)
+WIND, IMF, FLARES = range(len(URLS), len(URLS)+3)
+URLS += (SWPC + "json/rtsw/rtsw_wind_1m.json",
+         SWPC + "json/rtsw/rtsw_mag_1m.json",
+         SWPC + "json/goes/primary/xray-flares-7-day.json")
 REFRESH = 6*3600
-PERIOD = (300, 120, 300, 120, 120, 120) + (REFRESH,)*len(NORAD)
+PERIOD = (300, 120, 300, 120, 120, 120) + (REFRESH,)*len(NORAD) + (120, 120, 120)
 LIMIT = 2_000_000
 MAX_PACKET = 5 + 8192*16  # largest normalized product in weather.h
 
@@ -124,19 +128,56 @@ def series(data, xray=False):
     for row in json.loads(data):
         if xray:
             # SWPC has also published the flag with the spelling "contaminaton".
-            if (row["energy"] != "0.1-0.8nm" or row.get("electron_contamination")
-                    or row.get("electron_contaminaton")):
+            if (row["energy"] != "0.1-0.8nm" or row.get("electron_contamination", False) is not False
+                    or row.get("electron_contaminaton", False) is not False):
                 continue
-            value = row["flux"]
+            value = row.get("flux")
             if type(value) in (int, float) and 1e-9 <= value <= 1:
                 history[minute(row["time_tag"])] = math.floor(value*1e9+.5)
         else:
-            value = row["estimated_kp"]
+            value = row.get("estimated_kp")
             if type(value) in (int, float) and 0 <= value <= 9:
                 history[minute(row["time_tag"])] = math.floor(value*3+.5)
     at = max(history)
     samples = [history.get(t, 0 if xray else 255) for t in range(at-359, at+1)]
     return at, struct.pack(">360I", *samples) if xray else bytes(samples)
+
+
+def solar_wind(kind, data):
+    """SWPC selects the primary instrument independently for each minute and product."""
+    history = {}
+    for row in json.loads(data):
+        quality = row.get("overall_quality")
+        if row.get("active") is not True or type(quality) not in (int, float) or quality != 0:
+            continue
+        v = row.get("proton_speed" if kind == WIND else "bz_gsm")
+        if type(v) not in (int, float):
+            continue
+        if kind == WIND and .1 <= v <= 4000:
+            value = math.floor(v*10 + .5)
+        elif kind == IMF and -300 <= v <= 300:
+            value = math.floor(v*100 + .5) + 30000
+        else:
+            continue
+        history[minute(row["time_tag"])] = value
+    at = max(history)
+    return at, struct.pack(">360H", *(history.get(t, 65535) for t in range(at-359, at+1)))
+
+
+def flares(data, now):
+    rows = json.loads(data)
+    if not isinstance(rows, list):
+        raise ValueError("Invalid GOES report")
+    peaks = {}
+    for row in rows:
+        if row["max_time"] is None and row["max_class"] is None:
+            continue
+        t = minute(row["max_time"])
+        level = re.fullmatch(r"([ABCMX])([0-9]{1,3})\.([0-9])", row["max_class"])
+        if not level or not 0 < t <= now+5:
+            raise ValueError("Invalid GOES flare peak")
+        peaks[t] = struct.pack(">IcH", t, level[1].encode("ascii"), 10*int(level[2])+int(level[3]))
+    return now, b"".join(peaks[t] for t in sorted(peaks)[-256:])
 
 
 def scales(data):
@@ -167,9 +208,13 @@ def elements(kind, data):
     return int(epoch//60), struct.pack(">I8d", catalog, epoch, *values)
 
 
-def decode(kind, data):
-    if kind >= GP:
+def decode(kind, data, now=None):
+    if GP <= kind < WIND:
         at, body = elements(kind, data)
+    elif kind in (WIND, IMF):
+        at, body = solar_wind(kind, data)
+    elif kind == FLARES:
+        at, body = flares(data, int(time.time()//60) if now is None else now)
     elif kind in (3, 5):
         at, body = series(data, xray=kind == 5)
     else:
@@ -181,14 +226,19 @@ def decode(kind, data):
 
 def fetch(kind):
     request = Request(URLS[kind], headers={"User-Agent": "FCMCPUx-Observatory/0.3 (flynncomm.com)"})
-    limit = 16384 if kind >= GP else LIMIT
+    orbit = GP <= kind < WIND
+    limit = 16384 if orbit else LIMIT
+    if kind in (WIND, IMF):
+        # These 24-hour multi-spacecraft lists exceed the usual limit.
+        request.add_header("Accept-Encoding", "gzip")
+        limit = 6_000_000
     data = download.read(request, limit, timeout=10)
     if data.startswith(b"\x1f\x8b"):
         with gzip.GzipFile(fileobj=io.BytesIO(data)) as stream:
             data = stream.read(limit+1)
     if len(data) > limit:
         raise ValueError("Large product")
-    return data if kind >= GP else decode(kind, data)
+    return data if orbit else decode(kind, data)
 
 
 def orbital_data(kind, folder, offline):
@@ -233,7 +283,7 @@ class Client:
 
     def download(self, kind):
         try:
-            if kind >= GP:
+            if GP <= kind < WIND:
                 result, failed = orbital_data(kind, Path.home()/".cache/fcmcpux/orbits", self.offline)
                 self.finished.put((kind, *(result or (0, None)), time.monotonic(), failed))
                 return
@@ -249,8 +299,8 @@ class Client:
         if not request and not any(self.due) and not self.failed:
             return [utc, 0]
         updates = []
-        # Leaving Weather stops new requests. Completed downloads still belong
-        # in the cache and replay stream, including after sleep or a long pause.
+        # Completed downloads still belong in the cache and replay stream,
+        # even after a change of tab, sleep or a long pause.
         while not self.finished.empty():
             kind, at, packet, finished, *status = self.finished.get()
             if packet and self.last[kind] <= at <= utc+5:
@@ -262,10 +312,10 @@ class Client:
                 updates.append(base64.b64encode(packet).decode("ascii"))
             else:
                 self.failed |= 1 << kind
-                self.due[kind] = finished + (REFRESH if kind >= GP else 60)
+                self.due[kind] = finished + (REFRESH if GP <= kind < WIND else 60)
         for kind, due in enumerate(self.due):
             if request & (1 << kind) and now >= due:
-                if self.offline and kind < GP:
+                if self.offline and not GP <= kind < WIND:
                     self.failed |= 1 << kind
                 else:
                     self.due[kind] = math.inf

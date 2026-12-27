@@ -15,8 +15,8 @@ GOES 18 (51850), GOES 19 (60133) and SES-1 (36516).
 
 Studio and Android request one object at a time, by catalog number, using
 `https://celestrak.org/NORAD/elements/gp.php?CATNR=25544&FORMAT=JSON`.
-Only selecting a spacecraft in Orbit requests its elements. This includes
-the default ISS at startup. Neither location nor pass queries go to
+Orbit and Scope's Doppler view request elements for the selected spacecraft
+only. This includes the default ISS at startup. Neither location nor pass queries go to
 CelesTrak. Each adapter records attempts and stores the last validated GP
 JSON locally (Android app files or `~/.cache/fcmcpux/orbits/` in Studio).
 The refresh interval is six hours per object, including after errors.
@@ -50,8 +50,12 @@ does not consult the network, local cache or system clock.
   approximates UT1; polar motion and nutation corrections are omitted.
   The map and observer use WGS-84 geodetic coordinates. The observer is
   at sea level. Azimuth runs clockwise from true north. Positive range
-  rate means receding. First-order Doppler uses a user-selected reference
-  frequency; no radio frequency is attributed to the spacecraft.
+  rate means receding. Orbit and Scope calculate first-order Doppler shift
+  in Hz as `−reference_Hz × range_rate_km_s / 299792.458`. The user selects
+  the reference frequency; no radio frequency is attributed to the spacecraft.
+  Scope samples the pass at 361 evenly spaced times. It calculates the
+  cursor position directly with SGP4 and refines closest approach by
+  bisecting a change in range rate from negative to positive.
 - Passes use geometric elevation, without terrain or refraction. Search
   starts at the selected UTC, includes a pass in progress and lists up to
   four passes in 24 hours. The scan step is the smaller of 180 seconds and

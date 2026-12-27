@@ -8,6 +8,27 @@ static const char *const views[VIEWS]={"Track","Globe","Passes","Details"};
 static const double mhz[]={145.8,437,1575.42,2200};
 static const uint32_t violet=0xc699ff;
 
+void tracking_cycle_mask(Tracking *v)
+{
+    v->mask=(v->mask+10)%30;
+    v->pass_time=0;
+}
+
+void tracking_cycle_frequency(Tracking *v)
+{
+    v->frequency=(v->frequency+1)%(int)(sizeof mhz/sizeof *mhz);
+}
+
+double tracking_mhz(const Tracking *v)
+{
+    return mhz[v->frequency];
+}
+
+double tracking_doppler(const Tracking *v, double rate)
+{
+    return -rate*tracking_mhz(v)*1e6/299792.458;
+}
+
 static void text(FcmCanvas *c, float x, float y, int size, uint32_t ink, const char *str)
 {
     fcm_label(c,x,y,size,fmaxf(1.35f,size*.118f),1,ink,str);
@@ -125,6 +146,16 @@ static void map_input(FcmStage *s, Tracking *v)
     constrain(v);
 }
 
+void tracking_picker(FcmStage *s, Tracking *v)
+{
+    if (fcm_region(s,"Satellite",44,68,325,91)&FCM_PRESS) v->chooser=!v->chooser;
+    if (!v->chooser) return;
+    for (int i=0; i<SPACECRAFT; ++i) {
+        if (fcm_region(s,spacecraft[i].name,LEFT+i%3*259,112+i/3*115,247,102)&FCM_PRESS)
+            select_satellite(v,i);
+    }
+}
+
 static void controls(FcmStage *s, Tracking *v)
 {
     for (int i=0; i<VIEWS; ++i) {
@@ -133,22 +164,14 @@ static void controls(FcmStage *s, Tracking *v)
             v->chooser=v->sky=false;
         }
     }
-    if (fcm_region(s,"Satellite",44,68,325,91)&FCM_PRESS) v->chooser=!v->chooser;
-    if (v->chooser) {
-        for (int i=0; i<SPACECRAFT; ++i) {
-            if (fcm_region(s,spacecraft[i].name,LEFT+i%3*259,112+i/3*115,247,102)&FCM_PRESS)
-                select_satellite(v,i);
-        }
-        return;
-    }
+    tracking_picker(s,v);
+    if (v->chooser) return;
     if (fcm_region(s,"Run",1034,5,120,53)&FCM_PRESS) s->paused=!s->paused;
     if (v->view==TRACK) map_input(s,v);
-    if (v->view==PASSES && (fcm_region(s,"Elevation mask",934,71,219,46)&FCM_PRESS)) {
-        v->mask=(v->mask+10)%30;
-        v->pass_time=0;
-    }
+    if (v->view==PASSES && (fcm_region(s,"Elevation mask",934,71,219,46)&FCM_PRESS))
+        tracking_cycle_mask(v);
     if (v->site.active && v->view==DETAILS && (fcm_region(s,"Reference MHz",LEFT,377,370,50)&FCM_PRESS))
-        v->frequency=(v->frequency+1)%4;
+        tracking_cycle_frequency(v);
     if (v->view==TRACK || v->view==DETAILS) {
         int ev=fcm_region(s,"Scrub UTC",LEFT,427,WIDTH,44);
         if ((ev&(FCM_HIT|FCM_RELEASE)) && v->period>0) {
@@ -207,24 +230,9 @@ static void select_pass(FcmStage *s, Tracking *v)
     }
 }
 
-void tracking_input(FcmStage *s, Tracking *v, Weather *w, Site site)
+void tracking_prepare(Tracking *v, Weather *w, Site site, bool paused)
 {
     if (!v->zoom) v->zoom=1;
-    if (v->sky) {
-        if (!s->paused || (fcm_region(s,"Run",1034,5,120,53)&FCM_PRESS)) v->sky=s->paused=false;
-        else if (fcm_region(s,"Back to Orbit",475,479,190,52)&FCM_PRESS) v->sky=false;
-        else {
-            int ev=v->schedule.count ? fcm_region(s,"Pass time",LEFT,423,WIDTH,48) : 0;
-            if (ev&(FCM_HIT|FCM_RELEASE)) {
-                Pass pass=v->schedule.passes[0];
-                double f=fmin(1,fmax(0,(s->input.touch.x-LEFT-20)/(WIDTH-40.0)));
-                v->at=pass.rise+f*(pass.set-pass.rise);
-                v->anchor=v->at;
-                v->valid=orbit_position(&v->model,v->at,v->site,&v->current);
-            }
-            return;
-        }
-    } else controls(s,v);
     int n=v->satellite;
     Elements e=best(w,n);
     if (w->now) w->request|=1u<<(GP+n);
@@ -250,12 +258,33 @@ void tracking_input(FcmStage *s, Tracking *v, Weather *w, Site site)
     v->now=w->now ? w->now*60.0+w->second : 0;
     v->archive=!w->now || fabs(v->now-e.epoch)>14*86400;
     double base=v->archive ? floor(e.epoch) : v->now;
-    if (!s->paused || !v->paused || v->at==0 || fabs(v->anchor-e.epoch)>16*86400)
+    if (!paused || !v->paused || v->at==0 || fabs(v->anchor-e.epoch)>16*86400)
         v->at=v->anchor=base;
-    v->paused=s->paused;
+    v->paused=paused;
     v->at=fmin(e.epoch+16*86400,fmax(e.epoch-16*86400,v->at));
     if (v->at>v->crossing) v->crossing=0;
     v->valid=orbit_position(&v->model,v->at,site,&v->current);
+}
+
+void tracking_input(FcmStage *s, Tracking *v, Weather *w, Site site)
+{
+    if (!v->zoom) v->zoom=1;
+    if (v->sky) {
+        if (!s->paused || (fcm_region(s,"Run",1034,5,120,53)&FCM_PRESS)) v->sky=s->paused=false;
+        else if (fcm_region(s,"Back to Orbit",475,479,190,52)&FCM_PRESS) v->sky=false;
+        else {
+            int ev=v->schedule.count ? fcm_region(s,"Pass time",LEFT,423,WIDTH,48) : 0;
+            if (ev&(FCM_HIT|FCM_RELEASE)) {
+                Pass pass=v->schedule.passes[0];
+                double f=fmin(1,fmax(0,(s->input.touch.x-LEFT-20)/(WIDTH-40.0)));
+                v->at=pass.rise+f*(pass.set-pass.rise);
+                v->anchor=v->at;
+                v->valid=orbit_position(&v->model,v->at,v->site,&v->current);
+            }
+            return;
+        }
+    } else controls(s,v);
+    tracking_prepare(v,w,site,s->paused);
     if (!v->valid) return;
     if (v->view==TRACK || v->view==GLOBE || v->view==DETAILS)
         v->valid=trajectory(v);
@@ -361,7 +390,7 @@ static void card(FcmCanvas *c, const Tracking *v, const FcmTheme *t, const Weath
         button(c,t,48,409,316,46,v->schedule.count?"Show pass in Sky":"Show in Sky",false);
 }
 
-static void chooser(FcmCanvas *c, const Tracking *v, const FcmTheme *t)
+void tracking_choices(FcmCanvas *c, const Tracking *v, const FcmTheme *t)
 {
     text(c,LEFT,82,12,t->accent,"SELECT SPACECRAFT / CELESTRAK GP");
     for (int i=0; i<SPACECRAFT; ++i) {
@@ -675,8 +704,7 @@ static void details(FcmCanvas *c, const Tracking *v, const FcmTheme *t)
     snprintf(buf,sizeof buf,"%.4f / %.4f DEG",e->perigee,e->anomaly);
     field(c,t,LEFT,320,"ARG PERIGEE / MEAN ANOMALY",buf);
     if (v->site.active) {
-        double f=mhz[v->frequency];
-        snprintf(buf,sizeof buf,"%.2f MHZ / %+ld HZ",f,lround(-v->current.rate*f*1e6/299792.458));
+        snprintf(buf,sizeof buf,"%.2f MHZ / %+ld HZ",tracking_mhz(v),lround(tracking_doppler(v,v->current.rate)));
         field(c,t,LEFT,382,"TAP REFERENCE / DOPPLER",buf);
     } else text(c,LEFT,396,10,t->muted,"SET LOCATION FOR DOPPLER");
     if (v->satellite>=GOES18) {
@@ -710,7 +738,7 @@ void tracking_draw(FcmStage *s, Tracking *v, const FcmTheme *t, const Weather *w
     fcm_profile(s,"Orbital data");
     card(c,v,t,w);
     if (v->sky) return;
-    if (v->chooser) { chooser(c,v,t); return; }
+    if (v->chooser) { tracking_choices(c,v,t); return; }
     if (!v->valid || v->view==GLOBE) return;
     if (v->view==PASSES) { passes(c,v,t); return; }
     if (v->view==TRACK) world(s,v,t,land);

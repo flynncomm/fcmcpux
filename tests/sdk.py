@@ -74,6 +74,7 @@ def display_kit(work, version):
                  "examples/observatory/android/FrameClock.java", "tools/studio/download.py",
                  "examples/observatory/android/Places.java", "tools/studio/places.py",
                  "examples/observatory/observer.c", "examples/observatory/observer.h",
+                 "examples/observatory/scope.c", "examples/observatory/scope.h",
                  "examples/observatory/locator.c", "examples/observatory/gazetteer.c",
                  "examples/observatory/gazetteer.h", "examples/observatory/gazetteer.inc",
                  "tools/gazetteer.py", "tools/string_pool.py", meta["gazetteer"]["notice"],

@@ -126,7 +126,7 @@ class Worker:
             self.restored = bool(old and len(old.state) == size and
                                  all(old.app[k] == self.app[k] for k in ("name", "schema", "size")))
             self.products = dict(old.products) if old and self.app["weather"] else {}
-            self.sync = bool(self.products)
+            self.sync = set(self.products)
             self.socket.sendall(old.state if self.restored else bytes(size))
         except BaseException:
             self.close()
@@ -157,10 +157,16 @@ class Worker:
                 raise ValueError("Invalid weather packet")
             updates[packet[0]] = packet
         self.products.update(updates)
-        if self.sync and utc:
-            updates = self.products  # the new renderer has no local cache yet
-            self.sync = False
         minute, second = divmod(round(utc*60), 60)
+        if self.sync and utc:
+            # A wall-clock correction before reload can put a cached packet
+            # beyond weather_update's five-minute tolerance. Defer that
+            # product alone until UTC catches up or a new packet replaces it.
+            for kind in self.sync:
+                packet = self.products[kind]
+                if int.from_bytes(packet[1:5], "big") <= minute+5:
+                    updates[kind] = packet
+            self.sync.difference_update(updates)
         header = [*values[:13], minute, failed, len(updates), *place, second]
         self.held = values[3] == 1
         if self.wait_for_lift:

@@ -24,6 +24,15 @@ typedef struct {
     bool moved;
 } Tracking;
 
+/* Orbit and Scope share selection, reference frequency and time, but each
+ * chart owns its cursor and pass preview. */
+void tracking_picker(FcmStage *s, Tracking *v);
+void tracking_choices(FcmCanvas *c, const Tracking *v, const FcmTheme *t);
+void tracking_prepare(Tracking *v, Weather *w, Site site, bool paused);
+void tracking_cycle_mask(Tracking *v);
+void tracking_cycle_frequency(Tracking *v);
+double tracking_mhz(const Tracking *v);
+double tracking_doppler(const Tracking *v, double rate);
 void tracking_input(FcmStage *s, Tracking *v, Weather *w, Site site);
 void tracking_draw(FcmStage *s, Tracking *v, const FcmTheme *t, const Weather *w,
                    const unsigned char land[static 16384]);

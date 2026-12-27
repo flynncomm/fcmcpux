@@ -47,7 +47,7 @@ public final class ObservatoryActivity extends Activity implements
     private static native void place(long handle, int ticket, double lat, double lon);
     private static native boolean receive(long handle, Surface surface, byte[] data, int size, boolean first);
 
-    private static final int W = 1200, H = 540, REUSED = 1 << 16;
+    private static final int W = 1200, H = 540, REUSED = 1 << 24;
     // Keep gestures and Studio packets in logical units even on a 2x surface.
     private static final int OPTIONS = options(), SCALE = (OPTIONS & 4) != 0 ? 2 : 1;
     private static final boolean PACE_FRAMES = (OPTIONS & 8) != 0;
@@ -211,7 +211,7 @@ public final class ObservatoryActivity extends Activity implements
         if (ticket != 0) address(ticket);
         boolean reused = (status & REUSED) != 0;
         long delay = frames.delayMillis(reused);
-        if (reused && !touching && (request >>> WeatherFeeds.GP) != 0)
+        if (reused && !touching && (request & WeatherFeeds.ORBIT_MASK) != 0)
             delay = FrameClock.untilSecond(wall, System.currentTimeMillis());
         schedule(delay);
     }
