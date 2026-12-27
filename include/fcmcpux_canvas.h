@@ -14,7 +14,30 @@ typedef struct {
     FcmFrame frame;
     int left, top, right, bottom;
     uint32_t calls;
+#ifdef FCM_CANVAS_LOGICAL_HEIGHT
+    int shift; /* Physical horizontal adjustment for an asymmetric safe area. */
+#endif
 } FcmCanvas;
+
+/* Optional centered logical viewport. Map edges, not widths, so adjacent
+ * spans share a boundary at fractional scales. Raw raster writers use the
+ * same transform as the canvas. The normal SDK has a 1:1 grid. */
+#ifdef FCM_CANVAS_LOGICAL_HEIGHT
+static inline float fcm_pixel_scale(const FcmCanvas *c)
+{
+    return (float)c->frame.height / FCM_CANVAS_LOGICAL_HEIGHT;
+}
+static inline int64_t fcm_pixel_edge(const FcmCanvas *c, int64_t n)
+{
+    int64_t num = n * c->frame.height;
+    int64_t half = FCM_CANVAS_LOGICAL_HEIGHT / 2;
+    return (num + (num < 0 ? -half : half)) / FCM_CANVAS_LOGICAL_HEIGHT;
+}
+static inline int fcm_pixel_origin(const FcmCanvas *c)
+{
+    return (int)((c->frame.width - fcm_pixel_edge(c, FCM_CANVAS_LOGICAL_WIDTH)) / 2) + c->shift;
+}
+#endif
 
 typedef struct { float value, velocity; } FcmSpring;
 typedef struct {

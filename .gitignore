@@ -1,4 +1,7 @@
 /.deps/
+*.p12
+*.jks
+*.keystore
 /build/
 /dist/fcmcpux-sdk.tar.gz
 /dist/fcmcpux-sdk.tar.gz.sha256

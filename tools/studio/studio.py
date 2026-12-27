@@ -577,6 +577,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("devices", help="list ADB devices and transport IDs")
+    commands.add_parser("release", help="sign the adaptive Observatory APK with its pinned release key")
     new = commands.add_parser("new", help="create an editable C scene in a new folder")
     new.add_argument("directory", type=Path)
     for name, help_text in (("dev", "watch C sources and start Studio"), ("inspect", "start in inspection mode"),
@@ -619,6 +620,8 @@ def main():
             print(f"Created {path}. Run ./fcm dev --app \"{args.directory}\"")
         elif args.command == "devices":
             subprocess.run([*adb(args), "devices", "-l"], check=True)
+        elif args.command == "release":
+            subprocess.run([sys.executable, "-B", "apk.py", "release"], check=True, cwd=rt.ANDROID)
         elif args.command == "build":
             mode = "observatory-2x" if args.render_scale == 2 else "observatory"
             if args.cpu_only and args.render_scale == 2:

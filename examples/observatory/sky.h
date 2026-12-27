@@ -49,7 +49,7 @@ typedef struct {
 } SkyLook;
 enum { MILKY_WAY, ECLIPTIC, SOLAR_EQUATOR, SKY_PLANES };
 enum { ALL_SKY, STARS, NEBULAE, CLUSTERS, GALAXIES, DISKS, SKY_FILTERS };
-enum { SKY_RESULTS=6 };
+enum { SKY_RESULTS=6, SKY_ZOOMS=8 };
 
 SkyBasis sky_basis(float ra, float dec);
 SkyVector sky_j2000(SkyVector mean_of_date, double centuries);

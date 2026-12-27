@@ -39,7 +39,7 @@ def display_kit(work, version):
             path = Path(member.name)
             assert member.isfile() and path.parts[0] == "fcmcpux-display"
             assert not set(path.parts) & {"..", "build", "managed_components", ".deps", ".git"}
-            assert path.suffix not in {".elf", ".o", ".a", ".bin", ".apk", ".p12", ".keystore", ".so", ".wad"}
+            assert path.suffix not in {".elf", ".o", ".a", ".bin", ".apk", ".p12", ".keystore", ".jks", ".so", ".wad"}
     run("tar", "-xzf", name, cwd=work)
     kit = work / "fcmcpux-display"
     run("shasum", "-a", "256", "-c", "SHA256SUMS", cwd=kit)
@@ -68,7 +68,15 @@ def display_kit(work, version):
     assert "--serial" in run(sys.executable, "-B", "usb.py", "--help", cwd=android)
     assert "PASS: Android" in run("make", "check", cwd=android)
     assert "apk.py observatory" in run("make", "-n", "observatory", cwd=android)
+    assert "release" in run("./fcm", "--help", cwd=kit)
     for item in ("examples/observatory/android/WeatherFeeds.java", "examples/observatory/android/Contacts.java",
+                 "examples/observatory/preferences.h", "examples/observatory/android/Viewport.java",
+                 "examples/observatory/android/release.json", "examples/observatory/android/res/xml/extraction_rules.xml",
+                 "examples/observatory/android/res/mipmap-anydpi-v26/observatory.xml",
+                 "examples/observatory/android/res/mipmap-anydpi-v33/observatory.xml",
+                 "examples/observatory/android/res/drawable/armillary.xml",
+                 "examples/observatory/android/res/drawable/night.xml",
+                 "examples/observatory/android/res/drawable/silhouette.xml", "tests/release.c", "tests/release.py",
                  "examples/observatory/android/globe.h", "examples/observatory/android/globe.c",
                  "examples/observatory/android/globe.comp",
                  "examples/observatory/android/FrameClock.java", "tools/studio/download.py",
@@ -103,6 +111,7 @@ def display_kit(work, version):
     assert "PASS: Observatory" in run("./fcm", "test", "--out", "frame.png", cwd=kit)
     assert (kit / "frame.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
     assert "PASS:" in run(sys.executable, "-B", "tests/studio.py", cwd=kit)
+    assert "PASS:" in run(sys.executable, "-B", "tests/release.py", cwd=kit)
     flags = ["cc", "-std=c11", "-I", meta["include"], "-Iexamples/display", *meta["sources"]]
     run(*flags, "tests/display.c", "-o", "test", cwd=kit)
     assert "PASS:" in run("./test", cwd=kit)

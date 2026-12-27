@@ -19,6 +19,10 @@ For a phone, try the [Android touchscreen](#android-touchscreen).
 
 ## Studio and Observatory
 
+For the standalone Android app, follow the
+[signed APK installation guide](../observatory/README.md#install-the-signed-apk).
+The Studio test builds below use their own application ID and signing key.
+
 Run `./fcm dev` in the repository or the extracted kit to edit a C scene
 with live preview. [Observatory](../observatory/README.md) defaults to a
 1200 × 540 RGB565 canvas, antialiased geometry, stroke lettering, five

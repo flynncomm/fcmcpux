@@ -36,7 +36,7 @@ static void stars(FcmCanvas *c, const FcmTheme *t, float sec, float opacity)
         float dx=(int)(seed&2047)-1024, dy=(int)((seed>>11)&1023)-512;
         float depth=(seed>>24)/255.f, scale=.73f+depth*(.34f*coast+sec*.044f);
         float x=600+dx*scale, y=203+dy*scale;
-        if (x<0 || x>=VIEW_W || y<0 || y>=VIEW_H) continue;
+        if (x<-extra_width(c) || x>=VIEW_W+extra_width(c) || y<0 || y>=VIEW_H) continue;
         uint32_t color=i%5 ? t->text : t->accent;
         float a=opacity*(.18f+.7f*depth*depth);
         if (y>336 && y<462) a*=.25f+.75f*ease(fabsf(x-600),222,275);
@@ -115,7 +115,7 @@ static void opening(FcmCanvas *c, const FcmTheme *t, float sec)
 {
     float fade=1-ease(sec,1.13f,INTRO);
     float span=ease(sec,0,.67f);
-    fcm_box(c,0,0,VIEW_W,VIEW_H,0,t->background,t->background,1);
+    fcm_box(c,-BLEED,0,VIEW_W+2*BLEED,VIEW_H,0,t->background,t->background,1);
     stars(c,t,sec,1);
     for (int i=0; i<120; ++i) {
         float a=i*TAU/120, dx=cosf(a), dy=sinf(a);
@@ -167,7 +167,7 @@ bool motion_intro(FcmStage *s, Motion *m, const FcmTheme *t, bool disabled)
 }
 
 /* A shrinking box filter over the native RGB565 image. Three 16-bit lanes
- * hold the exact channel sums for up to 25 x 25 samples. Keep only the
+ * hold the exact channel sums for up to 31 x 31 samples. Keep only the
  * source rows still needed by the sliding window; never blur a prior frame. */
 static uint64_t lanes(uint16_t pixel)
 {
@@ -178,16 +178,18 @@ typedef struct { int x,y,w,h; } Rect;
 
 static void focus(FcmCanvas *c, Rect area, float blur)
 {
-    enum { MAX_R=6*RASTER_SCALE };
-    int radius=(int)ceilf(blur*MAX_R);
+    enum { MAX_R=MAX_SCALE==3 ? 15 : 6*MAX_SCALE, MAX_W=(VIEW_W+BLEED)*MAX_SCALE };
+    int radius=(int)ceilf(blur*fminf(MAX_R,6*density(c)));
     if (!radius) return;
-    int width=area.w*RASTER_SCALE, height=area.h*RASTER_SCALE;
+    int left=raster_x(c,area.x), top=raster_y(c,area.y);
+    int end=area.x+area.w==VIEW_W ? c->frame.width : raster_x(c,area.x+area.w);
+    int width=end-left, height=raster_y(c,area.y+area.h)-top;
     unsigned side=2*radius+1, weight=(unsigned)(65536*blur/(side*side));
     unsigned keep=65536-weight*side*side;
     size_t stride=c->frame.stride;
-    uint16_t *source=c->frame.pixels+area.y*RASTER_SCALE*stride+area.x*RASTER_SCALE;
-    uint16_t saved[MAX_R+1][RASTER_W];
-    uint64_t columns[RASTER_W+2*MAX_R], *col=columns+MAX_R;
+    uint16_t *source=c->frame.pixels+top*stride+left;
+    uint16_t saved[MAX_R+1][MAX_W];
+    uint64_t columns[MAX_W+2*MAX_R], *col=columns+MAX_R;
     for (int i=0; i<width; ++i) col[i]=lanes(source[i])*(radius+1);
     for (int j=1; j<=radius; ++j)
         for (int i=0; i<width; ++i) col[i]+=lanes(source[j*stride+i]);
@@ -219,6 +221,8 @@ static void focus(FcmCanvas *c, Rect area, float blur)
 
 static void cover(FcmCanvas *c, Rect r, uint32_t color, float alpha)
 {
+    if (r.x+r.w==VIEW_W) r.w+=BLEED;
+    if (!r.x) { r.x-=BLEED; r.w+=BLEED; }
     fcm_box(c,r.x,r.y,r.w,r.h,0,color,color,alpha);
 }
 
@@ -347,7 +351,7 @@ static bool loaded(Instrument before, Instrument after)
 bool motion_reveal(FcmStage *s, Motion *m, const FcmTheme *t, Instrument view, bool disabled)
 {
     uint32_t bit=1u<<view;
-    FcmTouch touch=s->input.touch;
+    FcmStageTouch touch=s->input.touch;
     if (!m->seen) {
         m->docking=true;
         m->seconds=m->focus=m->seconds-INTRO-DEPART;

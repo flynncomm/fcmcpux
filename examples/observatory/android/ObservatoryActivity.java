@@ -2,18 +2,25 @@ package com.flynncomm.fcmcpux.observatory;
 
 import android.animation.ValueAnimator;
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.graphics.PixelFormat;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.view.Choreographer;
 import android.view.Display;
+import android.view.DisplayCutout;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.Surface;
@@ -31,7 +38,9 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import org.json.JSONException;
@@ -44,8 +53,11 @@ public final class ObservatoryActivity extends Activity implements
     private static native long create();
     private static native void destroy(long handle);
     private static native void invalidate(long handle);
+    private static native boolean resize(long handle, int width, int height);
+    private static native boolean restore(long handle, double[] values);
+    private static native double[] snapshot(long handle);
     private static native long draw(long handle, Surface surface, float seconds, int touch,
-                                    int utc, int second, int failed, boolean paced, boolean reduceMotion);
+                                    int utc, int second, int failed, boolean paced, boolean reduceMotion, int shift);
     private static native boolean update(long handle, int utc, byte[] packet);
     private static native void place(long handle, int ticket, double lat, double lon);
     private static native String[] videos(long handle);
@@ -55,6 +67,17 @@ public final class ObservatoryActivity extends Activity implements
     // Keep gestures and Studio packets in logical units even on a 2x surface.
     private static final int OPTIONS = options(), SCALE = (OPTIONS & 4) != 0 ? 2 : 1;
     private static final boolean PACE_FRAMES = (OPTIONS & 8) != 0;
+    private static final boolean RELEASE = (OPTIONS & 16) != 0;
+    private FrameLayout root;
+    private Viewport viewport;
+    private SharedPreferences preferences;
+    private double[] saved;
+    private int cutLeft, cutRight, cutY, quality;
+    private final BroadcastReceiver powerChanges = new BroadcastReceiver() {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (running && quality == Viewport.AUTO) layoutPanel();
+        }
+    };
     private SurfaceView panel;
     private long handle;
     private final FrameClock frames = new FrameClock();
@@ -80,28 +103,115 @@ public final class ObservatoryActivity extends Activity implements
             params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
             getWindow().setAttributes(params);
         }
-        FrameLayout root = new FrameLayout(this);
+        root = new FrameLayout(this);
         root.setBackgroundColor(0xff030b18);
         panel = new SurfaceView(this);
         root.addView(panel);
+        if (RELEASE) {
+            loadPreferences();
+            if (android.os.Build.VERSION.SDK_INT >= 28) {
+                root.setOnApplyWindowInsetsListener((v, insets) -> {
+                    DisplayCutout cut = insets.getDisplayCutout();
+                    cutLeft = cut == null ? 0 : cut.getSafeInsetLeft();
+                    cutRight = cut == null ? 0 : cut.getSafeInsetRight();
+                    cutY = cut == null ? 0 : Math.max(cut.getSafeInsetTop(), cut.getSafeInsetBottom());
+                    layoutPanel();
+                    return insets;
+                });
+            }
+        }
         root.addOnLayoutChangeListener((view,l,t,r,b,ol,ot,or,ob) -> {
-            if (r-l == or-ol && b-t == ob-ot) return;
-            float scale = Math.min((r-l)/(float)W, (b-t)/(float)H);
-            panel.setLayoutParams(new FrameLayout.LayoutParams(Math.round(W*scale),
-                    Math.round(H*scale), Gravity.CENTER));
+            if (r-l != or-ol || b-t != ob-ot) layoutPanel();
         });
         panel.getHolder().setFormat(PixelFormat.RGB_565);
-        panel.getHolder().setFixedSize(W*SCALE, H*SCALE);
+        if (!RELEASE) panel.getHolder().setFixedSize(W*SCALE, H*SCALE);
         panel.getHolder().addCallback(this);
         panel.setOnTouchListener(this::onTouch);
         setContentView(root);
-        connect = state == null && getIntent().getBooleanExtra("studio", false);
+        connect = !RELEASE && state == null && getIntent().getBooleanExtra("studio", false);
         updateRefreshPreference();
+    }
+
+    private void loadPreferences() {
+        preferences = getSharedPreferences("observatory", MODE_PRIVATE);
+        Map<String, ?> entries = preferences.getAll();
+        Object choice = entries.get("quality"), view = entries.get("view");
+        quality = choice instanceof Integer ? (Integer)choice : Viewport.AUTO;
+        if (quality < Viewport.AUTO || quality > Viewport.ECONOMY) quality = Viewport.AUTO;
+        if (view == null) return;
+        String state = view instanceof String ? (String)view : "";
+        if (state.length() <= 2048) {
+            try {
+                String[] fields = state.split(",", -1);
+                double[] values = new double[fields.length];
+                for (int i=0; i<fields.length; ++i) values[i] = Double.parseDouble(fields[i]);
+                if (restore(handle, values)) {
+                    saved = values;
+                    return;
+                }
+            } catch (NumberFormatException invalid) {
+                // Do not log preference contents, even if damaged.
+            }
+        }
+        preferences.edit().remove("view").apply();
+    }
+
+    private void savePreferences() {
+        double[] values = snapshot(handle);
+        if (values == null || Arrays.equals(saved, values)) return;
+        StringBuilder text = new StringBuilder();
+        for (double value : values) {
+            if (text.length() != 0) text.append(',');
+            text.append(value);
+        }
+        preferences.edit().putString("view", text.toString()).apply();
+        saved = values;
+    }
+
+    private void layoutPanel() {
+        int w = root.getWidth(), h = root.getHeight();
+        if (w <= 0 || h <= 0 || handle == 0) return;
+        if (!RELEASE) {
+            float scale = Math.min(w/(float)W, h/(float)H);
+            panel.setLayoutParams(new FrameLayout.LayoutParams(Math.round(W*scale),
+                    Math.round(H*scale), Gravity.CENTER));
+            return;
+        }
+        boolean constrained = getSystemService(ActivityManager.class).isLowRamDevice()
+                || getSystemService(PowerManager.class).isPowerSaveMode();
+        Viewport next = new Viewport(w, h, cutLeft, cutRight, cutY, quality, constrained);
+        boolean replace = viewport == null || viewport.bufferWidth != next.bufferWidth
+                || viewport.bufferHeight != next.bufferHeight;
+        if (!replace && viewport.width == next.width && viewport.height == next.height
+                && viewport.shift == next.shift) return;
+        finger = -1;
+        contacts.clear();
+        invalidate(handle);
+        viewport = next;
+        if (replace) {
+            ready = false;
+            panel.getHolder().setFixedSize(next.bufferWidth, next.bufferHeight);
+        }
+        panel.setLayoutParams(new FrameLayout.LayoutParams(next.width, next.height, Gravity.CENTER));
+        schedule();
+    }
+
+    private void displayOptions() {
+        if (picker != null || viewport == null) return;
+        String title = "Render size · " + viewport.bufferWidth + " × " + viewport.bufferHeight;
+        String[] choices = {"Automatic", "High detail (up to 1440p)", "Save power (up to 720p)"};
+        showPicker(new AlertDialog.Builder(this).setTitle(title)
+                .setSingleChoiceItems(choices, quality, (dialog, index) -> {
+                    quality = index;
+                    preferences.edit().putInt("quality", quality).apply();
+                    dialog.dismiss();
+                    layoutPanel();
+                }).setNegativeButton("Cancel", null).create(), 0);
     }
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        connect = intent.getBooleanExtra("studio", false);
+        connect = !RELEASE && intent.getBooleanExtra("studio", false);
         if (connect) { stopLink(); schedule(); }
     }
 
@@ -156,10 +266,18 @@ public final class ObservatoryActivity extends Activity implements
     @Override protected void onResume() {
         super.onResume();
         running = true;
+        if (RELEASE && handle != 0) {
+            registerReceiver(powerChanges, new IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED));
+            layoutPanel();
+        }
         schedule();
     }
     @Override protected void onPause() {
         running = false;
+        if (RELEASE && handle != 0) {
+            unregisterReceiver(powerChanges);
+            savePreferences();
+        }
         stopLink();
         schedule();
         super.onPause();
@@ -175,7 +293,19 @@ public final class ObservatoryActivity extends Activity implements
         cancelGesture();
         invalidate(handle);
         frames.reset();
-        ready = w == W*SCALE && height == H*SCALE;
+        if (RELEASE) {
+            ready = viewport != null && viewport.bufferWidth == w && viewport.bufferHeight == height;
+            if (ready && !resize(handle, w, height)) {
+                ready = false;
+                if (height > 720) {
+                    quality = Viewport.ECONOMY;
+                    layoutPanel();
+                } else {
+                    Toast.makeText(this, "Cannot allocate display buffer", Toast.LENGTH_LONG).show();
+                    finish();
+                }
+            }
+        } else ready = w == W*SCALE && height == H*SCALE;
         schedule();
     }
     @Override public void surfaceDestroyed(SurfaceHolder h) {
@@ -207,8 +337,11 @@ public final class ObservatoryActivity extends Activity implements
                 weather.complete(result, update(handle, utc, result.packet));
             failed = weather.failed;
         }
-        long status = draw(handle, panel.getHolder().getSurface(), dt, contacts.sample(),
-                           utc, (int)(wall%60), failed, paced, !ValueAnimator.areAnimatorsEnabled());
+        int touch = contacts.sample();
+        long status = draw(handle, panel.getHolder().getSurface(), dt, touch,
+                           utc, (int)(wall%60), failed, paced, !ValueAnimator.areAnimatorsEnabled(),
+                           RELEASE ? viewport.shift : 0);
+        if (RELEASE && touching && touch >= 0) savePreferences();
         int request = (int)status & ~(REUSED | WEBCAST);
         if (weather != null && request != 0) weather.request(request);
         int ticket = (int)(status >>> 32);
@@ -340,6 +473,7 @@ public final class ObservatoryActivity extends Activity implements
     }
 
     private boolean onTouch(View view, MotionEvent e) {
+        if (RELEASE && (!ready || viewport == null)) return true;
         int action = e.getActionMasked();
         if (action == MotionEvent.ACTION_CANCEL) {
             cancelGesture();
@@ -352,8 +486,13 @@ public final class ObservatoryActivity extends Activity implements
         if (finger < 0) return true;
         int i = e.findPointerIndex(finger);
         if (i < 0) return true;
-        int x = Math.max(0, Math.min(W-1, (int)(e.getX(i)*W/view.getWidth())));
-        int y = Math.max(0, Math.min(H-1, (int)(e.getY(i)*H/view.getHeight())));
+        int x = RELEASE ? viewport.x(e.getX(i)) : Math.max(0, Math.min(W-1, (int)(e.getX(i)*W/view.getWidth())));
+        int y = RELEASE ? viewport.y(e.getY(i)) : Math.max(0, Math.min(H-1, (int)(e.getY(i)*H/view.getHeight())));
+        if (RELEASE && action == MotionEvent.ACTION_DOWN && x >= 950 && x < 1160 && y >= 473) {
+            cancelGesture();
+            displayOptions();
+            return true;
+        }
         if (usbButton && action == MotionEvent.ACTION_DOWN && x >= 950 && x < 1160 && y >= 473) {
             connect = link == null;
             stopLink();

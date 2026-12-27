@@ -100,7 +100,7 @@ int fcm_region_at(FcmStage *s, const char *id, int x, int y, int w, int h,
                   const char *file, int line)
 {
     if (w <= 0 || h <= 0 || !start(s,(FcmRegion){id,file,line,x,y,w,h,0,0})) return 0;
-    FcmTouch t = s->input.touch;
+    FcmStageTouch t = s->input.touch;
     uint32_t key = identity(id);
     if (t.pressed && !s->previous.pressed && t.x >= x && t.y >= y &&
         t.x < (int64_t)x + w && t.y < (int64_t)y + h) {

@@ -22,6 +22,7 @@ static const char *const compass[] = {"N","NNE","NE","ENE","E","ESE","SE","SSE",
 static const char *const filters[] = {"All","Stars","Nebulae","Clusters","Galaxies","Disks"};
 static const float fields[] = {166,90,45,20,8,3,1,.25f};
 enum { LAST_ZOOM=sizeof fields/sizeof *fields-1 };
+_Static_assert(SKY_ZOOMS==LAST_ZOOM+1, "saved zoom levels");
 
 static void label(FcmCanvas *c, float x, float y, float h, uint32_t ink, const char *text)
 {
@@ -324,9 +325,10 @@ static bool project(SkyBasis view, SkyVector ray, float k, SkyPoint *p)
     return true;
 }
 
-static bool on_screen(SkyPoint p)
+static bool on_screen(const FcmCanvas *c, SkyPoint p)
 {
-    return p.x>=0 && p.x<VIEW_W && p.y>=0 && p.y<VIEW_H;
+    int margin=extra_width(c);
+    return p.x>=-margin && p.x<VIEW_W+margin && p.y>=0 && p.y<VIEW_H;
 }
 
 static bool in_chart(SkyPoint p)
@@ -428,12 +430,13 @@ static void ground(FcmCanvas *c, SkyBasis view, float k, const Horizon *h)
     /* Work in physical scanlines. Clip a logical fill to the exact span
      * under the horizon, including half-unit boundaries at 2x. */
     FcmCanvas span_canvas=*c;
-    k*=RASTER_SCALE;
+    float pixels=k*density(c);
+    int cx=raster_x(c,CX), cy=raster_y(c,CY);
     for (int y=c->top; y<c->bottom; ++y) {
-        float v=(y-CY*RASTER_SCALE)/k, base=a*(1-v*v)+d*v;
+        float v=(y-cy)/pixels, base=a*(1-v*v)+d*v;
         int start=-1;
         for (int x=c->left; x<=c->right; ++x) {
-            float u=(x-CX*RASTER_SCALE)/k;
+            float u=(x-cx)/pixels;
             if (x<c->right && base+u*(b-a*u)<0) {
                 if (start<0) start=x;
             } else if (start>=0) {
@@ -441,7 +444,7 @@ static void ground(FcmCanvas *c, SkyBasis view, float k, const Horizon *h)
                 span_canvas.right=x;
                 span_canvas.top=y;
                 span_canvas.bottom=y+1;
-                fcm_box(&span_canvas,0,0,VIEW_W,VIEW_H,0,0x221636,0x221636,.65f);
+                fcm_box(&span_canvas,-BLEED,0,VIEW_W+2*BLEED,VIEW_H,0,0x221636,0x221636,.65f);
                 start=-1;
             }
         }
@@ -458,12 +461,12 @@ static void ground(FcmCanvas *c, SkyBasis view, float k, const Horizon *h)
         }
     }
     SkyPoint p;
-    if (project(view,up,k,&p) && on_screen(p)) {
+    if (project(view,up,k,&p) && on_screen(c,p)) {
         fcm_circle(c,p.x,p.y,8,1.5f,VIOLET,1);
         dot(c,p.x,p.y,2,VIOLET,1);
         horizon_label(c,p,13,VIOLET,"ZENITH");
     }
-    if (project(view,h->sun,k,&p) && on_screen(p)) {
+    if (project(view,h->sun,k,&p) && on_screen(c,p)) {
         star(c,p.x,p.y,5,GOLD);
         horizon_label(c,p,17,GOLD,"SUN");
     }
@@ -479,7 +482,7 @@ static uint32_t star_color(const SkyObject *o)
 static void pinpoint(FcmCanvas *c, SkyPoint p, uint32_t ink, float opacity)
 {
     /* Keep the fractional projection for faint objects on the denser chart. */
-    if (RASTER_SCALE == 2) dot(c,p.x,p.y,.55f,ink,opacity);
+    if (density(c)>1) dot(c,p.x,p.y,.55f,ink,opacity);
     else fcm_dot(c,(int)p.x,(int)p.y,ink,opacity);
 }
 
@@ -517,7 +520,7 @@ static void marker(FcmCanvas *c, const SkyObject *o, SkyBasis view, SkyPoint p, 
     }
 }
 
-static int pick(const SkyView *v, int x, int y)
+static int pick(const FcmCanvas *c, const SkyView *v, int x, int y)
 {
     /* A label and its marker take priority over unresolved neighbors.
      * For example, several stars overlap the Pleiades in the wide view. */
@@ -532,7 +535,7 @@ static int pick(const SkyView *v, int x, int y)
         const SkyObject *o=&sky_objects[i];
         SkyPoint p;
         if (!sky_matches(o,v->filter) || !project(view,sky_basis(o->ra,o->dec).sight,k,&p) ||
-            !on_screen(p)) continue;
+            !on_screen(c,p)) continue;
         float d=(p.x-x)*(p.x-x)+(p.y-y)*(p.y-y);
         if (d>4 && (o->messier || *sky_name(o) || o->mag<3)) d*=.42f;
         if (d<best) { best=d; result=i; }
@@ -569,7 +572,7 @@ static void starfield(FcmStage *s, SkyView *v, const FcmTheme *t, const Horizon 
 {
     FcmCanvas *c=&s->canvas;
     fcm_profile(s,"Background");
-    fcm_box(c,0,0,VIEW_W,VIEW_H,0,0x020813,0x0a1729,1);
+    fcm_box(c,-BLEED,0,VIEW_W+2*BLEED,VIEW_H,0,0x020813,0x0a1729,1);
     float k=pass_scale>0 ? pass_scale : scale(v);
     SkyBasis view=sky_basis(v->ra,v->dec);
     bool chart=!v->compare && !v->search && !v->guide;
@@ -578,7 +581,7 @@ static void starfield(FcmStage *s, SkyView *v, const FcmTheme *t, const Horizon 
     bool visible=pass_scale==0 && chart && project(view,sky_basis(o->ra,o->dec).sight,k,&target) && in_chart(target);
     /* Declination separation is a lower bound on angular separation.
      * Include the whole screen and the outer glow of the Galactic equator. */
-    float reach=hypotf(fmaxf(CX,VIEW_W-CX),fmaxf(CY,VIEW_H-CY))+20;
+    float reach=hypotf(fmaxf(CX,VIEW_W-CX)+extra_width(c),fmaxf(CY,VIEW_H-CY))+20;
     float arc=2*atanf(reach/k);
     float radius=arc/RAD;
     if (chart) {
@@ -595,7 +598,7 @@ static void starfield(FcmStage *s, SkyView *v, const FcmTheme *t, const Horizon 
         const SkyObject *p=&sky_objects[i];
         SkyPoint q;
         if (fabsf(p->dec-v->dec)>radius || (visible && i==v->selected) || !sky_matches(p,v->filter) ||
-            !project(view,sky_basis(p->ra,p->dec).sight,k,&q) || !on_screen(q)) continue;
+            !project(view,sky_basis(p->ra,p->dec).sight,k,&q) || !on_screen(c,q)) continue;
         if (last_label<0 && in_chart(q)) last_label=i;
         marker(c,p,view,q,v);
     }
@@ -775,7 +778,7 @@ static void gesture(FcmStage *s, SkyView *v)
      * available for panning, but never pick through a control or the card. */
     if (!v->compare) fcm_region(s,"Object card",CARD_X,CARD_Y,CARD_W,CARD_H);
     int ev=v->compare ? fcm_region(s,"Plane model",LEFT,TOP,WIDTH,HEIGHT) :
-                        fcm_region(s,SKY_CHART_REGION,0,HEADER_END,VIEW_W,FOOTER_Y-HEADER_END);
+                        fcm_region(s,SKY_CHART_REGION,-BLEED,HEADER_END,VIEW_W+2*BLEED,FOOTER_Y-HEADER_END);
     int x=s->input.touch.x, y=s->input.touch.y;
     if (ev&FCM_PRESS) {
         v->press_x=x;
@@ -795,7 +798,7 @@ static void gesture(FcmStage *s, SkyView *v)
                 v->dec=fmaxf(-90,fminf(90,v->dec+dy*d));
             }
         } else if ((ev&FCM_RELEASE) && !v->compare) {
-            int index=pick(v,v->press_x,v->press_y);
+            int index=pick(&s->canvas,v,v->press_x,v->press_y);
             if (index>=0) select_object(v,index);
         }
     }
@@ -853,7 +856,7 @@ static void search(Buttons *buttons, SkyView *v, const FcmTheme *t, const Horizo
         for (int i=0; i<length; ++i) {
             int x=start+i*61, y=139+row*78;
             char key[]={keys[row][i],0};
-            FcmTouch p=s->input.touch;
+            FcmStageTouch p=s->input.touch;
             bool hit=(keyboard&FCM_HIT) && p.x>=x && p.x<x+61 && p.y>=y && p.y<y+78;
             if (hit && (keyboard&FCM_PRESS) && n<(int)sizeof v->query-1) {
                 v->query[n]=key[0];

@@ -8,6 +8,15 @@ renderer together or independently. The [portable display module](#embedded-disp
 also works without a graphics library or an OS. The public headers work from C++.
 See [Footprint](#footprint) for measured code sizes, memory use and downloads.
 
+## Install Observatory on Android
+
+Sign in to GitHub with repository access and open
+[Releases](https://github.com/flynncomm-llc/fcmcpux/releases). Download the
+Observatory **arm64-v8a.apk** asset and open it on an Android 8.0 or newer
+ARM64 phone. The signed app runs independently of Studio and remembers
+your applied location and view settings. See the
+[installation and update guide](examples/observatory/README.md#install-the-signed-apk).
+
 ## Run Observatory in Studio
 
 ```sh

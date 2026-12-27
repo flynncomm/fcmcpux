@@ -242,20 +242,20 @@ static void waterfall(FcmCanvas *c, const SolarRadio *v, const Spectrum *r, cons
  * narrower than a pixel. The numerical readout always uses one channel. */
 static void spectrogram(FcmCanvas *c, const SolarRadio *v, const Spectrum *r, const FcmTheme *t, float scale)
 {
-    enum { HEIGHT=H*RASTER_SCALE };
+    int left=raster_x(c,X), bottom=raster_y(c,Y+H), height=bottom-raster_y(c,Y);
     uint16_t palette[256]={fcm_rgb565(t->background)};
     for (int i=0; i<255; ++i) {
         float strength=unit(i*scale);
         palette[i+1]=fcm_rgb565(color(t,strength,true));
     }
-    int first[HEIGHT]={0}, past[HEIGHT]={0};
+    int first[H*MAX_SCALE]={0}, past[H*MAX_SCALE]={0};
     for (int j=0; j<r->count; ++j) {
         float f=frequency(r,j), span=1.5f/(r->count-1);
         float hi=j+1==r->count ? 1 : fminf(f+span,(f+frequency(r,j+1))*.5f);
         float lo=j==0 ? 0 : fmaxf(f-span,(f+frequency(r,j-1))*.5f);
-        int start=(int)roundf(lo*HEIGHT), end=(int)roundf(hi*HEIGHT);
+        int start=(int)roundf(lo*height), end=(int)roundf(hi*height);
         if (start==end) {
-            start=(int)fminf(HEIGHT-1,f*HEIGHT);
+            start=(int)fminf(height-1,f*height);
             end=start+1;
         }
         for (int k=start; k<end; ++k) {
@@ -266,11 +266,11 @@ static void spectrogram(FcmCanvas *c, const SolarRadio *v, const Spectrum *r, co
     /* Observatory owns an unrotated RGB565 view. Expand each time strip
      * once and copy it when adjacent rows cover the same frequency band. */
     int edge_x[RADIO_BINS+1];
-    for (int i=0; i<=r->bins; ++i) edge_x[i]=W*i/r->bins*RASTER_SCALE;
-    for (int k=HEIGHT-1; k>=0; --k) {
-        uint16_t *row=c->frame.pixels+((Y+H)*RASTER_SCALE-1-k)*c->frame.stride+X*RASTER_SCALE;
-        if (k+1<HEIGHT && first[k]==first[k+1] && past[k]==past[k+1]) {
-            memcpy(row,row-c->frame.stride,W*RASTER_SCALE*sizeof *row);
+    for (int i=0; i<=r->bins; ++i) edge_x[i]=raster_x(c,X+W*i/r->bins)-left;
+    for (int k=height-1; k>=0; --k) {
+        uint16_t *row=c->frame.pixels+(bottom-1-k)*c->frame.stride+left;
+        if (k+1<height && first[k]==first[k+1] && past[k]==past[k+1]) {
+            memcpy(row,row-c->frame.stride,edge_x[r->bins]*sizeof *row);
             continue;
         }
         for (int i=0; i<r->bins; ++i) {

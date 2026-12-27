@@ -1,5 +1,8 @@
 # Observatory and FCMCPUx Studio
 
+On an ARM64 Android phone, [install the signed APK](#install-the-signed-apk)
+to run Observatory without Studio or USB.
+
 Run these commands at the repository or display kit root. The preview
 requires a C11 compiler (`cc`, or set `CC` to the executable), Python
 3.9+ and a browser. It runs offline on macOS with Command Line Tools.
@@ -13,7 +16,8 @@ requires a C11 compiler (`cc`, or set `CC` to the executable), Python
 On startup, a satellite circles the Observatory mark as the star field
 slows. The mark moves into the navigation bar, the panels draw in and
 the ISS ground track comes into focus. The first orbit request starts
-during the opening. The animation runs offline, too.
+during the opening. Subsequent launches of the signed Android app open
+on the last tab you used. The animation runs offline, too.
 
 Touch to go straight to the controls. The touch goes to its usual target.
 Each new viewer sharpens once per session. Switching back, updating a
@@ -261,8 +265,9 @@ You can also go straight to a location:
 Check the coordinates and map preview, then **Apply** to set the local sky
 and center both Orbit and Weather at that site. **Cancel** leaves the
 previous site alone. **Clear site** removes it and returns Orbit to its
-initial rotation. The site lives in the current activity or Studio session and
-survives a compatible Studio reload. No GPS permission is needed.
+initial rotation. The signed Android app remembers the applied coordinates
+on this device. Studio and test APKs keep the site for the session, including
+compatible Studio reloads. No GPS permission is needed.
 
 The [offline place index](PLACES.md) includes GeoNames data under CC BY 4.0.
 Coverage varies by country. Transport locations can be historical or
@@ -425,8 +430,56 @@ renderer when you save a correction. Only build sources you trust.
 
 ## On an Android phone
 
+### Install the signed APK
+
+1. On the phone, sign in to GitHub with an account that can read this
+   private repository. Open [Releases](https://github.com/flynncomm-llc/fcmcpux/releases)
+   and choose the latest **Observatory** release.
+2. Under **Assets**, download `Observatory-<version>-arm64-v8a.apk`.
+   The `.sha256` file is for optional verification. On a Mac, put both
+   files in the same folder and run `shasum -a 256 -c <filename>.apk.sha256`
+   there, substituting the actual filename.
+3. Open the APK from Downloads. Android may ask you to allow installs
+   from the app that opened the file. Review the source, tap **Install**
+   and revoke that app's installation permission afterward.
+4. Open **Observatory** in landscape. The release has a globe with an
+   amber satellite and a **Display** button showing the version. If the
+   Studio test app is also installed, its footer says **USB / Studio**.
+   They have separate storage. Set **Location** once in the release.
+
+For an update, download the newer APK and choose **Update**. Keep the
+existing installation: uninstalling or clearing storage erases the site's
+coordinates and other settings. If Android rejects an update, check the
+package, version and signing certificate before proceeding.
+
+One APK supports ARM64 Android 8.0 (API 26) and later. It targets API 35,
+aligns native code for 16 KiB pages and requests only Internet access.
+It uses the available landscape window, shifts controls clear of camera
+cutouts, and draws extra sky at the sides on wide displays. A narrow
+window can have margins. The app resizes again when the window changes.
+On a Flip, use the open main display.
+
+**Display** shows the current drawing resolution. **Automatic** uses the
+window resolution up to 1440 pixels high, capped at 720 on low-RAM devices
+or while Android Battery Saver is active. **High detail** keeps the 1440
+cap even in Battery Saver; **Save power** keeps the 720 cap. Small windows
+scale down from a minimum 540-pixel drawing height. Controls stay in the
+same place when changing detail. The Android app uses Vulkan when available
+and can draw the globes entirely on the CPU.
+
+**Storage and privacy.** Android keeps the applied site, theme, tab,
+display quality, built-in spacecraft, Orbit view, mask and Doppler reference,
+Weather layer, chart windows, Sky selection and pointing, and Signal view
+and playback rate in private preferences. An open editor, a draft address,
+a held clock and downloaded observations are excluded from preferences.
+The [address search](#observer-location) is optional. The existing offline
+cache for public orbital elements and launch schedules is separate.
+Preferences and files are excluded from Android backup and device transfer.
+
+### Building for Studio
+
 The reference device is a Moto G Power 5G (2023), ARM64 Android 14. The
-local app requires API 26 or later. For a first install, set `JAVA_HOME`
+test app requires API 26 or later. For a first test install, set `JAVA_HOME`
 to JDK 17 and `ANDROID_HOME` to an SDK with `platforms;android-35`,
 `build-tools;35.0.0`, `platform-tools` and `ndk;28.2.13676358`. Set `ADB`
 to the adb executable if it is outside `PATH` and the SDK. Authorize the
@@ -446,14 +499,14 @@ including the globe and text. The default `./fcm build` uses 1200 × 540.
 Both builds use the same app ID and touch coordinates. USB preview still
 receives 1200 × 540 frames from Studio.
 
-The 2× build uses Vulkan compute for the Launch, DSN, Orbit, Weather and location globes.
+The release and 2× build use Vulkan compute for the Launch, DSN, Orbit, Weather and location globes.
 The GPU projects the land mask, shades the disk and blends the aurora or
 HF radio grid when available. The CPU draws the glow while the GPU works,
 then copies the disk into the RGB565 frame and adds the rim and markers.
 Station reports, Sky, Scope, Signal and controls stay on the CPU. A retained frame skips
 both renderers. Studio, custom apps and the 1× build use the CPU throughout.
 
-The 2× Vulkan build uses frame pacing by default and targets 30 fps for
+The release and 2× Vulkan build use frame pacing by default and target 30 fps for
 local animation. It requests 60 Hz for its window and follows the display
 rate Android selects. It posts the finished frame at the start of the next
 scheduled draw: every two refreshes at 60 Hz, three at 90 Hz or four at
@@ -499,6 +552,36 @@ cancels an interrupted Android gesture. Older Studio hosts disconnect on
 that value. Only one frame is in flight. During a slow reply
 Studio continues rendering, combines pending tile changes and sends their
 latest pixels after the acknowledgement. Reconnecting starts with a full image.
+
+### Signing and publishing an update
+
+Keep `com.flynncomm.observatory` and its signing certificate stable. Change
+`version` in [android/release.json](android/release.json) before each new
+publication. Use `major.minor.patch` with a positive major, minor and patch
+in 0–99 and no leading zeroes. The Android version code is
+`major × 10000 + minor × 100 + patch` (1.0.0 → 10000). Increase it for
+every update, including a rollback built from older sources.
+
+Use the JDK, SDK and NDK listed above. Run `python3 -B tests/release.py`
+for the offline checks, then `./fcm release` on the signing Mac. The build
+verifies the certificate fingerprint before signing and on the signed APK,
+checks the manifest and 16 KiB alignment, and writes the versioned APK and
+its `.apk.sha256` file in `examples/display/android/build/`. Test the APK
+on a clean install and as an update to the previous release. Tag the tested
+commit `observatory-v<version>` and publish those two files in GitHub
+Releases. Download both assets and verify the checksum and signer again.
+Keep previous releases available.
+
+The encrypted PKCS12 keystore lives outside the checkout at
+`~/Library/Application Support/Observatory/Signing/observatory.p12`
+(mode `0600`, alias `observatory`). The login Keychain item uses service
+`com.flynncomm.observatory.release` and account `observatory`. Back up the
+encrypted file to a private offline volume and store its password separately
+in a recovery vault. Verify the backup on a trusted machine by pointing
+`OBSERVATORY_KEYSTORE` to the restored file and running `./fcm release` in
+an interactive terminal. The tool prompts for its password and checks the
+pinned certificate. Never put either secret in Git, a release, a command
+argument or a CI log. Losing either can prevent future in-place updates.
 
 ## Your first instrument
 
@@ -616,7 +699,8 @@ CI uses `com.vaadin.external.google:android-json:0.0.20131108.vaadin1` from
 Maven Central for the host JVM only. This check compares nine NOAA products,
 nine GP packets, two solar radio and four mission products byte for byte and exercises
 FITS validation, telescope selection, retries, a long absence from Weather,
-Android touch cancellation, coordinate parsing and place results.
+Android touch cancellation, resizing, cutouts, display modes, coordinate
+parsing and place results.
 
 The globe uses Natural Earth 5.1.2 public-domain 1:110m land data. The
 source checkout can regenerate `land.inc` with `python3 -B tools/earth.py`.

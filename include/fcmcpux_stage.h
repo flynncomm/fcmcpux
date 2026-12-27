@@ -17,8 +17,16 @@ typedef struct {
     uint64_t ns;
 } FcmRegion;
 
+/* A centered chart can extend left of its logical origin. Display packets
+ * still carry unsigned physical coordinates in both configurations. */
+#ifdef FCM_CANVAS_LOGICAL_HEIGHT
+typedef struct { int16_t x; uint16_t y; bool pressed; } FcmStageTouch;
+#else
+typedef FcmTouch FcmStageTouch;
+#endif
+
 typedef struct {
-    FcmTouch touch;
+    FcmStageTouch touch;
     float seconds; /* Supply elapsed time. fcm_begin caps this UI step at 0.1 s. */
     bool remote, studio;
     float cpu, ram; /* Host samples in [0,1], negative when unavailable. */
@@ -27,7 +35,7 @@ typedef struct {
 typedef struct {
     FcmCanvas canvas;
     FcmInput input;
-    FcmTouch previous;
+    FcmStageTouch previous;
     unsigned theme;
     float speed, scale;
     bool paused, inspecting;

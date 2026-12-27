@@ -32,7 +32,8 @@ final class Contacts {
             dropped = down;
             return;
         }
-        int next = (down ? 0x80000000 : 0) | (x<<16) | y;
+        // The adaptive view uses a signed 15-bit x. Bit 31 belongs to down.
+        int next = (down ? 0x80000000 : 0) | ((x & 0x7fff)<<16) | y;
         if ((next ^ current) < 0) {
             // Reserve both edges before admitting a new gesture.
             if (down && edges.size() > 14) {

@@ -1,15 +1,19 @@
-"""Build and locally sign the ARM64 sample using the installed Android tools."""
+"""Build ARM64 samples and the separately signed Observatory release."""
+import getpass
 import os
 from hashlib import sha256
 import io
+import json
 from pathlib import Path
 import platform
+import re
 import struct
 import subprocess
 import sys
 import tarfile
 import tempfile
 from urllib.request import urlopen
+import xml.etree.ElementTree as ET
 import zipfile
 
 
@@ -83,7 +87,97 @@ def globe_shaders(stage, tools, source):
             header.write("};\n")
 
 
-def build(version=None, checksum=None, *, application=None, double_size=False, cpu_only=False):
+def version_code(version):
+    # Two decimal digits per minor and patch; no aliases like 01.0.0.
+    if not re.fullmatch(r"[1-9][0-9]{0,4}(?:\.(?:0|[1-9][0-9]?)){2}", version):
+        raise ValueError("Expected release version MAJOR.MINOR.PATCH with minor and patch below 100")
+    major, minor, patch = map(int, version.split("."))
+    return major * 10000 + minor * 100 + patch
+
+
+def release_manifest(resources, stage, info):
+    android = "{http://schemas.android.com/apk/res/android}"
+    manifest = ET.parse(resources / "AndroidManifest.xml")
+    root = manifest.getroot()
+    activity = root.find("application/activity")
+    activity.set(android + "name", root.get("package") + ".ObservatoryActivity")
+    activity.set(android + "configChanges", "orientation|screenSize|screenLayout|smallestScreenSize|density")
+    app = root.find("application")
+    app.set(android + "icon", "@mipmap/observatory")
+    app.set(android + "roundIcon", "@mipmap/observatory")
+    app.set(android + "fullBackupContent", "false")
+    app.set(android + "dataExtractionRules", "@xml/extraction_rules")
+    app.set(android + "usesCleartextTraffic", "false")
+    root.set("package", info["package"])
+    root.set(android + "versionCode", str(version_code(info["version"])))
+    root.set(android + "versionName", info["version"])
+    path = stage / "AndroidManifest.xml"
+    ET.register_namespace("android", android[1:-1])
+    manifest.write(path, encoding="utf-8", xml_declaration=True)
+    return path
+
+
+def sign_release(tools, stage, apk, info):
+    # The login Keychain holds the password; neither it nor the key is
+    # copied into a build tree, a command line or the distributable.
+    alias = "observatory"
+    custom = os.environ.get("OBSERVATORY_KEYSTORE")
+    key = Path(custom) if custom else Path.home() / "Library/Application Support/Observatory/Signing/observatory.p12"
+    key = key.expanduser().resolve(strict=True)
+    if not key.is_file() or key.stat().st_mode & 0o077 or Path(__file__).resolve().parents[3] in key.parents:
+        raise ValueError("Keep the private release key outside the project with mode 0600")
+    if custom:
+        if not sys.stdin.isatty():
+            raise ValueError("Use an interactive terminal for the release keystore password")
+        password = getpass.getpass("Observatory signing password: ").encode() + b"\n"
+    else:
+        password = subprocess.check_output(["/usr/bin/security", "find-generic-password",
+                                            "-s", info["package"] + ".release", "-a", alias, "-w"])
+    cert = subprocess.check_output(["keytool", "-exportcert", "-alias", alias, "-keystore", key,
+                                    "-storepass:file", "/dev/stdin"], input=password)
+    if sha256(cert).hexdigest() != info["certificate_sha256"]:
+        raise ValueError("Release certificate mismatch")
+    subprocess.run([tools / "apksigner", "sign", "--ks", key, "--ks-key-alias", alias,
+                    "--ks-pass", "stdin", "--v4-signing-enabled", "false", "--out", stage / apk.name,
+                    stage / "aligned.apk"], input=password, check=True)
+    verify_release(tools, stage / apk.name, info)
+
+
+def verify_release(tools, apk, info):
+    signed = subprocess.check_output([tools / "apksigner", "verify", "--print-certs", apk], text=True)
+    if re.findall(r"certificate SHA-256 digest: (\w+)", signed) != [info["certificate_sha256"]]:
+        raise ValueError("Unexpected APK signer")
+    metadata = subprocess.check_output([tools / "aapt2", "dump", "badging", apk], text=True)
+    identity = (f"package: name='{info['package']}' versionCode='{version_code(info['version'])}' "
+                f"versionName='{info['version']}'")
+    permissions = [line for line in metadata.splitlines() if line.startswith("uses-permission")]
+    if (not metadata.startswith(identity) or "application-debuggable" in metadata or
+            permissions != ["uses-permission: name='android.permission.INTERNET'"] or
+            "minSdkVersion:'26'" not in metadata or "native-code: 'arm64-v8a'" not in metadata or
+            "launchable-activity: name='com.flynncomm.fcmcpux.observatory.ObservatoryActivity'" not in metadata):
+        raise ValueError("Unexpected release metadata")
+    # zipalign checks the offset in the archive. Each ELF LOAD segment also
+    # needs 16 KiB alignment for devices using larger memory pages.
+    with zipfile.ZipFile(apk) as archive:
+        if archive.testzip() is not None:
+            raise ValueError("Damaged APK")
+        lib = archive.read("lib/arm64-v8a/libfcmcpux.so")
+    header = struct.unpack_from("<16sHHIQQQIHHHHHH", lib)
+    if not header[0].startswith(b"\x7fELF\x02\x01") or header[2] != 183:
+        raise ValueError("Expected a little-endian ARM64 library")
+    for i in range(header[10]):
+        kind, _, offset, addr, _, _, _, alignment = struct.unpack_from("<IIQQQQQQ", lib,
+                                                                       header[5] + i*header[9])
+        if kind == 1 and (alignment < 16384 or (addr - offset) % 16384):
+            raise ValueError("Native library requires 16 KiB alignment")
+
+
+def build(version=None, checksum=None, *, application=None, double_size=False, cpu_only=False, release=False):
+    if release and (version or application or cpu_only or double_size):
+        raise ValueError("Release is only available for the bundled Observatory")
+    if release:
+        application = Path("../../observatory/app.c")
+        double_size = True
     sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
     if not sdk:
         sys.exit("Set ANDROID_HOME to the Android SDK directory; see the display guide.")
@@ -120,14 +214,24 @@ def build(version=None, checksum=None, *, application=None, double_size=False, c
         sources = ["-O3", "-flto", f"-fmacro-prefix-map={application.parent}=app",
                    *config.flags(), "-I", scene, resources / "native.c", application, *config.sources,
                    "../../../src/canvas.c", "../../../src/stage.c", "../../../src/display.c"]
-        if double_size:
+        if release:
+            info = json.loads((resources / "release.json").read_text())
+            version_code(info["version"])
+            if info["package"] != "com.flynncomm.observatory":
+                raise ValueError("Unexpected Observatory application ID")
+            apk = out / f"Observatory-{info['version']}-arm64-v8a.apk"
+            sources += ["-UFCM_APP_USB_BUTTON", "-DFCM_APP_USB_BUTTON=0",
+                        f'-DOBSERVATORY_RELEASE="{info["version"]}"',
+                        "-DFCM_CANVAS_LOGICAL_WIDTH=1200", "-DFCM_CANVAS_LOGICAL_HEIGHT=540",
+                        "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections"]
+        elif double_size:
             # Other scenes can write raw pixels assuming Studio's fixed stride.
             if application != (scene / "app.c").resolve():
                 raise ValueError("2x rendering requires the bundled Observatory scene")
             sources.insert(0, "-DFCM_CANVAS_2X")
         java = [resources / name for name in
                 ("ObservatoryActivity.java", "WeatherFeeds.java", "Callisto.java", "MissionFeeds.java",
-                 "Contacts.java", "FrameClock.java", "Places.java")]
+                 "Contacts.java", "FrameClock.java", "Viewport.java", "Places.java")]
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         stage = Path(tmp)
         lib = stage / "libfcmcpux.so"
@@ -143,7 +247,8 @@ def build(version=None, checksum=None, *, application=None, double_size=False, c
             "-I../../../include", "-I..", *sources,
             *extra, "-landroid", "-lm", "-o", lib)
         run(tools / "aapt2", "compile", "--dir", resources / "res", "-o", stage / "resources.zip")
-        run(tools / "aapt2", "link", "-I", jar, "--manifest", resources / "AndroidManifest.xml",
+        manifest = release_manifest(resources, stage, info) if release else resources / "AndroidManifest.xml"
+        run(tools / "aapt2", "link", "-I", jar, "--manifest", manifest,
             "--java", stage, "-o", stage / "base.apk", stage / "resources.zip")
         classes = stage / "classes"
         classes.mkdir()
@@ -170,8 +275,10 @@ def build(version=None, checksum=None, *, application=None, double_size=False, c
                         if notice.is_file() or application.parent == scene.resolve():
                             package.writestr(zipfile.ZipInfo("assets/" + credits), notice.read_bytes())
         run(tools / "zipalign", "-P", "16", "4", stage / "base.apk", stage / "aligned.apk")
-        # Local test identity only. Reuse it so subsequent builds can update this install.
-        if not key.exists():
+        if release:
+            sign_release(tools, stage, apk, info)
+        elif not key.exists():
+            # Local test identity only. Reuse it for subsequent test updates.
             run("keytool", "-genkeypair", "-keystore", stage / "debug.p12", "-storetype", "PKCS12",
                 "-storepass", "android", "-alias", "local", "-keyalg", "RSA", "-keysize", "2048",
                 "-validity", "3650", "-dname", "CN=FCMCPUx local test")
@@ -181,18 +288,26 @@ def build(version=None, checksum=None, *, application=None, double_size=False, c
                 os.link(stage / "debug.p12", key)
             except FileExistsError:
                 pass
-        run(tools / "apksigner", "sign", "--ks", key, "--ks-pass", "pass:android",
-            "--v4-signing-enabled", "false", "--out", stage / apk.name, stage / "aligned.apk")
-        run(tools / "apksigner", "verify", stage / apk.name)
+        if not release:
+            run(tools / "apksigner", "sign", "--ks", key, "--ks-pass", "pass:android",
+                "--v4-signing-enabled", "false", "--out", stage / apk.name, stage / "aligned.apk")
+            run(tools / "apksigner", "verify", stage / apk.name)
         run(tools / "zipalign", "-c", "-P", "16", "4", stage / apk.name)
         (stage / apk.name).replace(apk)
-    print("Verified ARM64 test APK:", apk)
+    if release:
+        digest = sha256(apk.read_bytes()).hexdigest()
+        apk.with_suffix(".apk.sha256").write_text(f"{digest}  {apk.name}\n")
+        print(f"Verified Observatory {info['version']}: {apk.resolve()}\nSHA-256: {digest}")
+    else:
+        print("Verified ARM64 test APK:", apk)
 
 
 if __name__ == "__main__":
     try:
         if len(sys.argv) == 1:
             build()
+        elif sys.argv[1:] == ["release"]:
+            build(release=True)
         elif len(sys.argv) in (2, 3) and sys.argv[1] in ("observatory", "observatory-2x", "observatory-2x-cpu"):
             build(application=Path(sys.argv[2] if len(sys.argv) == 3 else "../../observatory/app.c"),
                   double_size=sys.argv[1] != "observatory", cpu_only=sys.argv[1] == "observatory-2x-cpu")

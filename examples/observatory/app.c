@@ -6,6 +6,9 @@
 #include "missions.h"
 #include "motion.h"
 #include "observer.h"
+#ifdef OBSERVATORY_RELEASE
+#include "preferences.h"
+#endif
 #include "scope.h"
 #include "solar_radio.h"
 #include "weather.h"
@@ -88,7 +91,7 @@ static void backdrop(FcmCanvas *c, const FcmTheme *t)
     uint32_t seed = 17;
     for (int i = 0; i < 1300; ++i) {
         seed = seed * 1664525u + 1013904223u;
-        int x = 356 + (int)(seed % 841), y = 62 + (int)((seed >> 16) % 410);
+        int x = 356 + (int)(seed % (841+extra_width(c))), y = 62 + (int)((seed >> 16) % 410);
         float a = (float)(seed & 63)/90 * limit((x-356)/320.f,0,1);
         fcm_dot(c,x,y,i % 2 ? t->muted : t->text,a);
         if (i % 73 == 0) {
@@ -145,7 +148,7 @@ static void earth(FcmCanvas *c, const FcmTheme *t, int cx, int cy, int r, float 
     float sn = sinf(tilt), cs = cosf(tilt);
     uint32_t water = fcm_mix(t->background,t->secondary,.105f);
     uint32_t coast = fcm_mix(t->accent,WHITE,.32f);
-    int radius = r * RASTER_SCALE;
+    int radius = raster_y(c,r), center_x = raster_x(c,cx), center_y = raster_y(c,cy);
 #ifdef FCM_GLOBE_VULKAN
     GlobeParams params = {
         .radius=radius, .layer=!map ? -1 : map->visible ? map->layer : SURFACE,
@@ -169,7 +172,7 @@ static void earth(FcmCanvas *c, const FcmTheme *t, int cx, int cy, int r, float 
     for (int j = -radius; j <= radius; ++j) {
         float y = -(float)j/radius, q = fmaxf(0,1-y*y);
         int w = (int)(radius * sqrtf(q));
-        uint16_t *row = c->frame.pixels + (cy*RASTER_SCALE+j)*c->frame.stride + cx*RASTER_SCALE;
+        uint16_t *row = c->frame.pixels + (center_y+j)*c->frame.stride + center_x;
 #ifdef FCM_GLOBE_VULKAN
         if (disk) {
             /* Both paths use the same silhouette, including the two poles. */
@@ -755,7 +758,7 @@ static void header(FcmStage *s, Observatory *o, const FcmTheme *t, const Weather
 {
     FcmCanvas *c = &s->canvas;
     if (o->page>=0 || o->editor.open) {
-        fcm_box(c,0,0,VIEW_W,62,0,t->panel,t->background,.68f);
+        fcm_box(c,-BLEED,0,VIEW_W+2*BLEED,62,0,t->panel,t->background,.68f);
         hair(c,43,61,1114,t->muted,.22f);
     }
     fcm_circle(c,65,31,12,1.7f,t->accent,1);
@@ -802,7 +805,7 @@ static void footer(FcmStage *s, const FcmTheme *t, Observatory *o, unsigned now)
     fcm_profile(s,"Footer");
     bool sky=o->page<0 && !o->editor.open;
     if (!sky) {
-        fcm_box(c,0,473,VIEW_W,67,0,t->background,t->panel,.6f);
+        fcm_box(c,-BLEED,473,VIEW_W+2*BLEED,67,0,t->background,t->panel,.6f);
         hair(c,43,473,1114,t->muted,.26f);
     }
     type(c,62,500,11,t->muted,"THEME");
@@ -849,6 +852,14 @@ static void footer(FcmStage *s, const FcmTheme *t, Observatory *o, unsigned now)
     disc(c,979,505,4,usb ? t->accent : t->muted,1);
     fcm_label(c,993,500,11,1.45f,1,usb ? t->accent : t->text,
               usb ? "USB / DISCONNECT" : s->input.studio ? "STUDIO / LOCAL" : "USB / STUDIO");
+#elif defined(OBSERVATORY_RELEASE)
+    if (sky) sky_panel(c,t,959,485,190,40,9,t->panel);
+    else fcm_box(c,959,485,190,40,9,t->panel,t->panel,1);
+    fcm_box(c,981,498,19,13,2,t->accent,t->accent,1);
+    fcm_box(c,983,500,15,9,1,t->panel,t->panel,1);
+    hair(c,985,513,11,t->accent,1);
+    type(c,1014,500,11,t->text,"Display");
+    type(c,1090,501,9,t->muted,OBSERVATORY_RELEASE);
 #endif
 }
 
@@ -938,15 +949,95 @@ static Instrument instrument(const Observatory *o, const Weather *w)
     return o->launch.mode==OBJECTS ? FLEET_VIEW : PAD_VIEW;
 }
 
+static void initialize(Observatory *o, float speed)
+{
+    *o = (Observatory){.ready=true,.earth=initial_earth,.tab={472,0},.orbit_speed=speed,
+                       .signal={.target=1,.gain={1,0},.speed=1},.launch={.speed=1},.detail={.window=2},
+                       .scope={.window=2},.map={.lon=-85*DEG,.lat=64*DEG}};
+    sky_reset(&o->chart);
+}
+
+#ifdef OBSERVATORY_RELEASE
+bool observatory_save(const FcmStage *s, const void *state, double p[PREF_COUNT])
+{
+    const Observatory *o=state;
+    if (!o->ready) return false;
+    const SkyView *v=&o->chart;
+    const Tracking *a=&o->tracking;
+    bool built_in=a->satellite<SPACECRAFT;
+    double values[PREF_COUNT]={
+        [PREF_SCHEMA]=1, [THEME]=s->theme, [PAGE]=o->page, [HAS_SITE]=o->site.active,
+        [LATITUDE]=o->site.active ? o->site.lat : 0, [LONGITUDE]=o->site.active ? o->site.lon : 0,
+        [SATELLITE]=built_in ? a->satellite : ISS, [ORBIT_VIEW]=a->view, [MASK]=a->mask,
+        [REFERENCE]=built_in ? a->frequency : 0, [LAYER]=o->map.layer,
+        [HISTORY_WINDOW]=o->detail.window, [TRACE_MODE]=o->scope.mode, [TRACE_WINDOW]=o->scope.window,
+        [FLAT]=o->signal.flat, [REPLAY_SPEED]=(double)o->signal.speed,
+        [OBJECT]=v->selected, [RA]=(double)v->ra, [DEC]=(double)v->dec, [PANNED]=v->panned,
+        [ZOOM]=v->zoom, [FILTER]=v->filter, [COMPARE]=v->compare, [CATALOG]=v->catalog
+    };
+    for (int i=0; i<SKY_PLANES; ++i) if (v->hidden[i]) values[PLANES]+=1<<i;
+    memcpy(p,values,sizeof values);
+    return true;
+}
+
+bool observatory_restore(FcmStage *s, void *state, const double p[PREF_COUNT])
+{
+    Observatory *o=state;
+    if (o->ready || p[PREF_SCHEMA]!=1) return false;
+    /* Validate before converting to array indices or changing live state. */
+    for (int i=0; i<PREF_COUNT; ++i) {
+        if (!isfinite(p[i])) return false;
+        if (i!=LATITUDE && i!=LONGITUDE && i!=RA && i!=DEC &&
+            (p[i]<(i==PAGE ? -1 : 0) || p[i]>INT32_MAX || p[i]!=trunc(p[i]))) return false;
+    }
+    if (p[THEME]>=FCM_THEME_COUNT || p[PAGE]>NETWORK_PAGE || p[HAS_SITE]>1 ||
+        fabs(p[LATITUDE])>90 || fabs(p[LONGITUDE])>180 || p[SATELLITE]>=SPACECRAFT ||
+        p[ORBIT_VIEW]>=VIEWS || p[MASK]>20 || (int)p[MASK]%10 || p[LAYER]>SURFACE ||
+        p[HISTORY_WINDOW]>2 || p[TRACE_MODE]>=SCOPE_MODES || p[TRACE_WINDOW]>2 ||
+        p[FLAT]>1 || (p[REPLAY_SPEED]!=1 && p[REPLAY_SPEED]!=2 && p[REPLAY_SPEED]!=4) ||
+        p[OBJECT]>=sky_count || fabs(p[RA])>360 || fabs(p[DEC])>90 || p[PANNED]>1 ||
+        p[ZOOM]>=SKY_ZOOMS || p[FILTER]>=SKY_FILTERS || p[PLANES]>=(1<<SKY_PLANES) ||
+        p[COMPARE]>1 || p[CATALOG]>1) return false;
+    Tracking selected={.satellite=(int)p[SATELLITE]};
+    if (!tracking_reference_valid(&selected,(int)p[REFERENCE])) return false;
+    initialize(o,1);
+    s->theme=(unsigned)p[THEME];
+    o->page=(int)p[PAGE];
+    o->tab.value=tab_position(o->page);
+    o->tracking.satellite=selected.satellite;
+    o->tracking.view=(int)p[ORBIT_VIEW];
+    o->tracking.mask=(int)p[MASK];
+    o->tracking.frequency=(int)p[REFERENCE];
+    o->map.layer=(int)p[LAYER];
+    o->detail.window=(int)p[HISTORY_WINDOW];
+    o->scope.mode=(int)p[TRACE_MODE];
+    o->scope.window=(int)p[TRACE_WINDOW];
+    o->signal.flat=p[FLAT]!=0;
+    o->signal.speed=(float)p[REPLAY_SPEED];
+    s->speed=o->page==1 ? o->signal.speed : 1;
+    if (p[HAS_SITE]!=0) {
+        o->site=o->earth=(Site){p[LATITUDE],p[LONGITUDE],true};
+        aim_at(&o->map,o->site);
+        o->manual=true;
+    }
+    SkyView *v=&o->chart;
+    v->selected=(int)p[OBJECT];
+    v->ra=(float)p[RA];
+    v->dec=(float)p[DEC];
+    v->panned=p[PANNED]!=0;
+    v->zoom=(int)p[ZOOM];
+    v->filter=(int)p[FILTER];
+    v->compare=p[COMPARE]!=0;
+    v->catalog=p[CATALOG]!=0;
+    for (int i=0; i<SKY_PLANES; ++i) v->hidden[i]=((int)p[PLANES]>>i)&1;
+    return true;
+}
+#endif
+
 static void observatory(FcmStage *s, void *state, Weather *weather)
 {
     Observatory *o = state;
-    if (!o->ready) {
-        *o = (Observatory){.ready=true,.earth=initial_earth,.tab={472,0},.orbit_speed=s->speed,
-                           .signal={.target=1,.gain={1,0},.speed=1},.launch={.speed=1},.detail={.window=2},
-                           .scope={.window=2},.map={.lon=-85*DEG,.lat=64*DEG}};
-        sky_reset(&o->chart);
-    }
+    if (!o->ready) initialize(o,s->speed);
     playback_input(s,o);
     bool signal_still=o->page==1 && !o->signal.moving && o->signal.paused==s->paused &&
                       o->signal.speed==s->speed;
@@ -990,7 +1081,7 @@ static void observatory(FcmStage *s, void *state, Weather *weather)
         tracking_sky(s,&o->tracking,t);
     } else {
         fcm_profile(s,"Background");
-        fcm_box(&s->canvas,0,0,VIEW_W,VIEW_H,0,t->background,t->background,1);
+        fcm_box(&s->canvas,-BLEED,0,VIEW_W+2*BLEED,VIEW_H,0,t->background,t->background,1);
     }
     fcm_profile(s,"Header");
     header(s,o,t,weather);

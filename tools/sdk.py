@@ -21,9 +21,9 @@ STUDIO = ("fcm", "include/fcmcpux_canvas.h", "include/fcmcpux_stage.h", "include
           "tools/studio/callisto.py", "tools/studio/missions.py",
           "tools/studio/index.html", "tools/studio/project.py", "tools/studio/places.py", "tools/sky.py", "tools/gazetteer.py",
           "tools/string_pool.py", "tools/studio/wrs.py", "tests/canvas.c", "tests/studio.py", "tests/WeatherTest.java",
-          "tests/require_assert.h")
+          "tests/require_assert.h", "tests/release.c", "tests/release.py")
 OBSERVATORY = ("README.md", "app.c", "app.h", "fcm.json", "land.inc", "tiles.h", "weather.h",
-               "motion.c", "motion.h", "sky.h", "sky.c", "catalog.c", "catalog.inc", "SKY.md", "observer.c", "observer.h",
+               "motion.c", "motion.h", "preferences.h", "sky.h", "sky.c", "catalog.c", "catalog.inc", "SKY.md", "observer.c", "observer.h",
                "locator.c", "gazetteer.h", "gazetteer.c", "gazetteer.inc", "PLACES.md",
                "elements.h", "SGP4.c", "SGP4.h", "orbit.c", "orbit.h", "tracking.c", "tracking.h",
                "scope.c", "scope.h", "solar_radio.c", "solar_radio.h", "RADIO.md", "wrs.inc", "ORBIT.md",
@@ -31,7 +31,10 @@ OBSERVATORY = ("README.md", "app.c", "app.h", "fcm.json", "land.inc", "tiles.h",
                "android/AndroidManifest.xml", "android/native.c", "android/MissionFeeds.java",
                "android/globe.h", "android/globe.c", "android/globe.comp",
                "android/ObservatoryActivity.java", "android/WeatherFeeds.java", "android/Callisto.java", "android/Contacts.java",
-               "android/FrameClock.java", "android/Places.java", "android/res/drawable/orbit.xml")
+               "android/FrameClock.java", "android/Places.java", "android/res/drawable/orbit.xml",
+               "android/Viewport.java", "android/release.json", "android/res/xml/extraction_rules.xml",
+               "android/res/mipmap-anydpi-v26/observatory.xml", "android/res/mipmap-anydpi-v33/observatory.xml",
+               "android/res/drawable/armillary.xml", "android/res/drawable/night.xml", "android/res/drawable/silhouette.xml")
 DISPLAY = ("demo.c", "pattern.h", "nucleo/.gitignore", "nucleo/Makefile",
            "nucleo/main.c", "nucleo/memory.ld", "p4/.gitignore", "p4/CMakeLists.txt",
            "p4/sdkconfig.defaults", "p4/dependencies.lock", "p4/main/CMakeLists.txt",

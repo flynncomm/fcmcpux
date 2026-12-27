@@ -666,6 +666,7 @@ def check_android(jar, feeds, invalid, packets, utc, samples, raw):
                         ROOT / "examples/observatory/android/Places.java",
                         ROOT / "examples/observatory/android/Contacts.java",
                         ROOT / "examples/observatory/android/FrameClock.java",
+                        ROOT / "examples/observatory/android/Viewport.java",
                         ROOT / "tests/WeatherTest.java"], check=True)
         subprocess.run([java / "java", "-cp", os.pathsep.join((jar, folder)),
                          "com.flynncomm.fcmcpux.observatory.WeatherTest", work, str(utc)], check=True)

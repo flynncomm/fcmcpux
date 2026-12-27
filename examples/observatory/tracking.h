@@ -35,6 +35,7 @@ void tracking_choices(FcmCanvas *c, const Tracking *v, const FcmTheme *t);
 void tracking_prepare(Tracking *v, Weather *w, Site site, bool paused);
 void tracking_cycle_mask(Tracking *v);
 void tracking_cycle_frequency(Tracking *v);
+bool tracking_reference_valid(const Tracking *v, int frequency);
 double tracking_mhz(const Tracking *v);
 const char *tracking_reference(const Tracking *v);
 double tracking_doppler(const Tracking *v, double rate);

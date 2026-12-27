@@ -4,10 +4,18 @@
 
 /* The optional 2x build keeps layout, gestures and text metrics in logical
  * units. Scale only the raster primitives. Clips and storage are physical. */
-#ifdef FCM_CANVAS_2X
+#ifdef FCM_CANVAS_LOGICAL_HEIGHT
+#define PIXEL fcm_pixel_scale(c)
+#define ORIGIN fcm_pixel_origin(c)
+#define EDGE(n) fcm_pixel_edge(c, (n))
+#elif defined(FCM_CANVAS_2X)
 enum { PIXEL = 2 };
 #else
 enum { PIXEL = 1 };
+#endif
+#ifndef FCM_CANVAS_LOGICAL_HEIGHT
+#define ORIGIN 0
+#define EDGE(n) ((int64_t)(n) * PIXEL)
 #endif
 
 const FcmTheme *fcm_theme(unsigned index)
@@ -39,10 +47,10 @@ static int clamp(int64_t v, int lo, int hi)
 
 void fcm_clip(FcmCanvas *c, int x, int y, int w, int h)
 {
-    c->left = clamp((int64_t)x * PIXEL, 0, c->frame.width);
-    c->top = clamp((int64_t)y * PIXEL, 0, c->frame.height);
-    c->right = clamp(((int64_t)x + w) * PIXEL, c->left, c->frame.width);
-    c->bottom = clamp(((int64_t)y + h) * PIXEL, c->top, c->frame.height);
+    c->left = clamp(ORIGIN + EDGE(x), 0, c->frame.width);
+    c->top = clamp(EDGE(y), 0, c->frame.height);
+    c->right = clamp(ORIGIN + EDGE((int64_t)x + w), c->left, c->frame.width);
+    c->bottom = clamp(EDGE((int64_t)y + h), c->top, c->frame.height);
 }
 
 uint16_t fcm_rgb565(uint32_t rgb)
@@ -97,7 +105,7 @@ static inline void plot(FcmCanvas *c, int x, int y, uint16_t ink, unsigned a)
 
 void fcm_dot(FcmCanvas *c, int x, int y, uint32_t ink, float opacity)
 {
-    if (PIXEL == 2) {
+    if (PIXEL != 1 || ORIGIN != 0) {
         fcm_box(c,x,y,1,1,0,ink,ink,opacity);
         return;
     }
@@ -123,12 +131,13 @@ void fcm_box(FcmCanvas *c, int x, int y, int w, int h, int r,
 {
     if (w < 1 || h < 1 || !(opacity > 0)) return;
     ++c->calls;
-    if (PIXEL == 2) {
-        /* Reject invisible or unrepresentable rectangles before doubling. */
-        if (x <= -w || y <= -h || x >= c->right || y >= c->bottom ||
-            w > INT_MAX/2 || h > INT_MAX/2) return;
-        x *= 2; y *= 2; w *= 2; h *= 2;
-        r = clamp((int64_t)r*2, 0, INT_MAX);
+    if (PIXEL != 1 || ORIGIN != 0) {
+        int64_t l = ORIGIN + EDGE(x), u = EDGE(y);
+        int64_t right = ORIGIN + EDGE((int64_t)x+w), bottom_edge = EDGE((int64_t)y+h);
+        if (l >= c->right || u >= c->bottom || right <= c->left || bottom_edge <= c->top ||
+            right-l > INT_MAX || bottom_edge-u > INT_MAX || right<=l || bottom_edge<=u) return;
+        x = (int)l; y = (int)u; w = (int)(right-l); h = (int)(bottom_edge-u);
+        r = clamp(EDGE(r), 0, INT_MAX);
     }
     int x0 = clamp(x, c->left, c->right), x1 = clamp((int64_t)x + w, x0, c->right);
     int y0 = clamp(y, c->top, c->bottom), y1 = clamp((int64_t)y + h, y0, c->bottom);
@@ -136,11 +145,11 @@ void fcm_box(FcmCanvas *c, int x, int y, int w, int h, int r,
     unsigned a = alpha(opacity);
     /* The waterfall paints thousands of narrow, constant-color spans.
      * Compute the tint once and let the compiler blend a whole span. */
-    if (!r && top==bottom && a<256 && !c->frame.clockwise && x1-x0==4*PIXEL) {
+    if (!r && top==bottom && a<256 && !c->frame.clockwise && x1-x0==EDGE(4)) {
         Tint t=tint(fcm_rgb565(top),a);
         for (int j=y0; j<y1; ++j) {
             uint16_t *p=c->frame.pixels+(size_t)j*c->frame.stride+x0;
-            for (int i=0; i<4*PIXEL; ++i) p[i]=over(p[i],t);
+            for (int i=0; i<x1-x0; ++i) p[i]=over(p[i],t);
         }
         return;
     }
@@ -248,7 +257,7 @@ static inline void stroke(FcmCanvas *c, float x, float y, float x1, float y1,
 void fcm_line(FcmCanvas *c, float x, float y, float x1, float y1,
               float width, uint32_t rgb, float opacity)
 {
-    x *= PIXEL; y *= PIXEL; x1 *= PIXEL; y1 *= PIXEL; width *= PIXEL;
+    x = ORIGIN + x*PIXEL; y *= PIXEL; x1 = ORIGIN + x1*PIXEL; y1 *= PIXEL; width *= PIXEL;
     if (!(width > 0 && opacity > 0) || !coord(width) || !coord(x) || !coord(y) ||
         !coord(x1) || !coord(y1)) return;
     ++c->calls;
@@ -266,7 +275,7 @@ static inline void pair(uint16_t *p, ptrdiff_t off, Tint t)
 
 void fcm_circle(FcmCanvas *c, float x, float y, float r, float w, uint32_t rgb, float opacity)
 {
-    x *= PIXEL; y *= PIXEL; r *= PIXEL; w *= PIXEL;
+    x = ORIGIN + x*PIXEL; y *= PIXEL; r *= PIXEL; w *= PIXEL;
     if (!(r > 0 && w > 0 && opacity > 0) || !coord(x) || !coord(y) || !coord(r)) return;
     ++c->calls;
     uint16_t ink = fcm_rgb565(rgb);

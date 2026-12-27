@@ -275,7 +275,11 @@ bool site_editor(FcmStage *s, SiteEditor *edit, Site *site, Site aim, Weather *w
         *edit=(SiteEditor){.ticket=edit->ticket};
     }
     w->place_prompt=edit->pending ? edit->ticket : 0;
+#ifdef OBSERVATORY_RELEASE
+    const char *hint="APPLY SAVES ON THIS DEVICE";
+#else
     const char *hint="OFFLINE MAP / SESSION ONLY";
+#endif
     if (s->input.studio) hint=edit->pending ? "ADDRESS ENTRY IN STUDIO BROWSER" :
                                       "OFFLINE MAP / RECORDINGS INCLUDE LOCATION";
     text(c,475,500,10,t->muted,hint);

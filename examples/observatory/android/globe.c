@@ -1,4 +1,4 @@
-/* Only the native 2x Observatory build links this adapter. An independent
+/* The 2x and adaptive Observatory builds link this adapter. An independent
  * disk lets the CPU draw the halo during compute and retry entirely in C
  * without exposing the canvas to an incomplete or failed submission. */
 #include "globe.h"
@@ -10,7 +10,12 @@
 #include "globe_spv.h"
 
 enum { DISK, ATLAS, BUFFERS };
-enum { MAX_RADIUS = 2*192, SIDE = 2*MAX_RADIUS+1 };
+#ifdef FCM_CANVAS_LOGICAL_HEIGHT
+enum { MAX_RADIUS = 512 }; /* 192 logical pixels at 1440 / 540 */
+#else
+enum { MAX_RADIUS = 2*192 };
+#endif
+enum { SIDE = 2*MAX_RADIUS+1 };
 
 typedef struct {
     uint32_t land[4096], oval[181*360], radio[90*90];

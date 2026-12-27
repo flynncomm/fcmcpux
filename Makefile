@@ -224,6 +224,7 @@ test-canvas: $(BUILD)/test-canvas
 	$<
 test-studio:
 	python3 -B tests/studio.py
+	python3 -B tests/release.py
 $(BUILD)/test-display.o: tests/display.c | $(BUILD)
 	$(C11) -Iexamples/display -c $<
 $(BUILD)/display-demo.o: examples/display/demo.c | $(BUILD)

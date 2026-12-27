@@ -96,7 +96,49 @@ public final class WeatherTest {
         System.out.println("PASS: Android refresh pacing, overruns, touch bypass and idle wake-up");
     }
 
+    private static void checkViewport() {
+        int[][] screens = {{2340,1080}, {2400,1080}, {2520,1080}, {2640,1080}, {2856,1280}};
+        for (int[] size : screens) {
+            int w = size[0], h = size[1];
+            Viewport view = new Viewport(w,h,0,0,0,Viewport.AUTO,false);
+            if (view.bufferWidth != w || view.bufferHeight != h || view.width != w || view.height != h)
+                throw new AssertionError("Full-size window " + w);
+            Viewport low = new Viewport(w,h,0,0,0,Viewport.AUTO,true);
+            if (low.bufferHeight != 720 || low.height != h || low.width != w)
+                throw new AssertionError("Power saver changed controls");
+            for (int x : new int[]{65,195,357,472,645,845,1060}) {
+                float pixel = w/2f+(x-600)*h/540f;
+                if (Math.abs(view.x(pixel)-x)>1 || Math.abs(low.x(pixel)-x)>1)
+                    throw new AssertionError("Touch alignment " + w);
+            }
+        }
+        Viewport wide = new Viewport(2640,1080,0,0,0,Viewport.ECONOMY,false);
+        if (wide.bufferHeight!=720 || wide.x(0)!=-60 || wide.x(2639)!=1259)
+            throw new AssertionError("Lost the extra sky on a wide screen");
+        Contacts edges = new Contacts();
+        edges.set(wide.x(0),270,true);
+        edges.set(wide.x(0),270,false);
+        if (edges.sample()!=0xffc4010e || edges.sample()!=0x7fc4010e || edges.pending())
+            throw new AssertionError("Negative chart position changed the press bit");
+        for (int side : new int[]{-1,1}) {
+            Viewport moto = new Viewport(2400,1080,side>0?117:0,side<0?117:0,0,Viewport.FULL,true);
+            if (moto.bufferWidth!=2400 || moto.bufferHeight!=1080 || moto.shift!=37*side ||
+                    moto.x(944+moto.shift)!=472 || moto.y(1010)!=505)
+                throw new AssertionError("Landscape camera alignment");
+        }
+        for (int w=340; w<=4150; w+=13) for (int h=220; h<=1820; h+=27) {
+            Viewport v = new Viewport(w,h,74,0,0,Viewport.AUTO,false);
+            int bw = v.bufferWidth, bh = v.bufferHeight;
+            if (v.width>w || v.height>h || bh<540 || bh>1440 ||
+                    bw*540<1170*bh-270 || bw*540>1440*bh+270 ||
+                    Math.abs(v.shift)>Math.round(20*bh/540f) || Math.abs(v.y(v.height/2f)-270)>1)
+                throw new AssertionError("Invalid resized surface " + w + " × " + h);
+        }
+        System.out.println("PASS: Android cutouts, resize, touch, native and reduced display sizes");
+    }
+
     public static void main(String[] args) throws Exception {
+        checkViewport();
         checkPacing();
         FrameClock clock = new FrameClock();
         long now = 1000000000L;

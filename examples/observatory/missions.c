@@ -227,7 +227,7 @@ static void globe(FcmStage *s, const MissionGlobe *g, Site site, const FcmTheme 
 
 static float distance(const FcmStage *s, SkyPoint q)
 {
-    FcmTouch tap=s->input.touch;
+    FcmStageTouch tap=s->input.touch;
     if (!tap.x && !tap.y) tap=s->previous;
     return hypotf(tap.x-q.x,tap.y-q.y);
 }

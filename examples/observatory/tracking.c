@@ -39,7 +39,12 @@ void tracking_cycle_mask(Tracking *v)
 void tracking_cycle_frequency(Tracking *v)
 {
     ++v->frequency;
-    if (v->frequency>=REFERENCES && !channel(v,v->frequency)) v->frequency=0;
+    if (!tracking_reference_valid(v,v->frequency)) v->frequency=0;
+}
+
+bool tracking_reference_valid(const Tracking *v, int frequency)
+{
+    return frequency>=0 && (frequency<REFERENCES || channel(v,frequency));
 }
 
 double tracking_mhz(const Tracking *v)
@@ -479,8 +484,10 @@ static void basemap(FcmCanvas *c, const Tracking *v, const FcmTheme *t, const un
      * spans keep the 2x map independent of the number of canvas strokes. */
     float lon,lat;
     subsolar(v->at/60,&lon,&lat);
-    float light[WIDTH*RASTER_SCALE];
-    int col[WIDTH*RASTER_SCALE];
+    float light[WIDTH*MAX_SCALE];
+    int col[WIDTH*MAX_SCALE];
+    int left=raster_x(c,LEFT), top=raster_y(c,TOP);
+    int width=raster_x(c,LEFT+WIDTH)-left, height=raster_y(c,TOP+HEIGHT)-top;
     enum { LEVELS=32 };
     uint16_t colors[2][LEVELS+1];
     for (int i=0; i<2; ++i) {
@@ -492,18 +499,18 @@ static void basemap(FcmCanvas *c, const Tracking *v, const FcmTheme *t, const un
         }
         colors[i][LEVELS]=fcm_rgb565(fcm_mix(t->background,t->text,i?.48f:.34f));
     }
-    for (int x=0; x<WIDTH*RASTER_SCALE; ++x) {
-        double a=v->center.lon+((x+.5)/(WIDTH*RASTER_SCALE)-.5)*360/v->zoom;
+    for (int x=0; x<width; ++x) {
+        double a=v->center.lon+((x+.5)/width-.5)*360/v->zoom;
         col[x]=(int)floor(256+a*512/360)&511;
         light[x]=(float)(cos((double)lat)*cos(a*deg2rad-(double)lon));
     }
-    for (int y=0; y<HEIGHT*RASTER_SCALE; ++y) {
-        double b=v->center.lat+(.5-(y+.5)/(HEIGHT*RASTER_SCALE))*180/v->zoom;
+    for (int y=0; y<height; ++y) {
+        double b=v->center.lat+(.5-(y+.5)/height)*180/v->zoom;
         int row=(int)floor(128-b*256/180);
         const unsigned char *bits=land+row*64;
         float a=(float)cos(b*deg2rad), d=(float)(sin((double)lat)*sin(b*deg2rad));
-        uint16_t *out=c->frame.pixels+(TOP*RASTER_SCALE+y)*c->frame.stride+LEFT*RASTER_SCALE;
-        for (int x=0; x<WIDTH*RASTER_SCALE; ++x) {
+        uint16_t *out=c->frame.pixels+(top+y)*c->frame.stride+left;
+        for (int x=0; x<width; ++x) {
             float sun=light[x]*a+d;
             int i=col[x];
             int level=(int)((sun+1)*(sun>0?15:9));
@@ -662,7 +669,7 @@ static void world(FcmStage *s, const Tracking *v, const FcmTheme *t, const unsig
         fcm_line(c,p.x,p.y-10,p.x,p.y+10,1.5f,t->text,1);
     }
     path(&map,t);
-    fcm_clip(c,0,0,VIEW_W,VIEW_H);
+    fcm_clip(c,-BLEED,0,VIEW_W+2*BLEED,VIEW_H);
 }
 
 static void timeline(FcmCanvas *c, const Tracking *v, const FcmTheme *t)
@@ -867,7 +874,7 @@ void tracking_sky(FcmStage *s, const Tracking *v, const FcmTheme *t)
         fcm_circle(c,770+q.x,268+q.y,10,2,t->accent,1);
         fcm_circle(c,770+q.x,268+q.y,4,8,t->text,1);
     }
-    fcm_clip(c,0,0,VIEW_W,VIEW_H);
+    fcm_clip(c,-BLEED,0,VIEW_W+2*BLEED,VIEW_H);
     fcm_box(c,43,66,328,401,10,t->background,t->background,.97f);
     fcm_box(c,LEFT,67,WIDTH,32,6,t->background,t->background,.9f);
     text(c,LEFT+10,77,11,t->text,"SKY / PREDICTED");
