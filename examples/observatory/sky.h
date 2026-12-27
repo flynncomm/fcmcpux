@@ -52,6 +52,7 @@ enum { ALL_SKY, STARS, NEBULAE, CLUSTERS, GALAXIES, DISKS, SKY_FILTERS };
 enum { SKY_RESULTS=6 };
 
 SkyBasis sky_basis(float ra, float dec);
+SkyVector sky_j2000(SkyVector mean_of_date, double centuries);
 SkyVector sky_pole(int plane);
 SkyVector sky_disk(const SkyObject *object, bool flip);
 float sky_angle(SkyVector a, SkyVector b);
@@ -79,5 +80,8 @@ void sky_reset(SkyView *view);
 /* Shared by Sky and the application's footer controls. */
 void sky_panel(FcmCanvas *c, const FcmTheme *t, int x, int y, int w, int h, int radius, uint32_t fill);
 void sky_view(FcmStage *stage, SkyView *view, const FcmTheme *theme, const Horizon *local);
+/* Draw the catalog under a pass preview without changing the user's chart. */
+void sky_pass_field(FcmStage *stage, const FcmTheme *theme, const Horizon *local,
+                    float ra, float dec, float scale);
 
 #endif

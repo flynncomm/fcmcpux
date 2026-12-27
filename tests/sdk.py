@@ -77,6 +77,7 @@ def display_kit(work, version):
                  "examples/observatory/locator.c", "examples/observatory/gazetteer.c",
                  "examples/observatory/gazetteer.h", "examples/observatory/gazetteer.inc",
                  "tools/gazetteer.py", "tools/string_pool.py", meta["gazetteer"]["notice"],
+                 "tools/studio/wrs.py", "examples/observatory/wrs.inc", meta["orbit"]["notice"],
                  "examples/observatory/fcm.json", "tests/WeatherTest.java", "include/fcmcpux_app.h",
                  "examples/observatory/catalog.inc", "tools/sky.py", meta["catalog"]["notice"]):
         assert (kit / item).is_file()

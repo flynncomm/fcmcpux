@@ -160,7 +160,8 @@ class Worker:
         if self.sync and utc:
             updates = self.products  # the new renderer has no local cache yet
             self.sync = False
-        header = [*values[:13], utc, failed, len(updates), *place]
+        minute, second = divmod(round(utc*60), 60)
+        header = [*values[:13], minute, failed, len(updates), *place, second]
         self.held = values[3] == 1
         if self.wait_for_lift:
             self.wait_for_lift = self.held
@@ -259,7 +260,7 @@ def replay(file):
             values = item[0]
             if values and valid_place(values[-1]):
                 values = values[:-1]
-            products = (15 <= len(values) <= 15+len(URLS) and type(values[13]) is int and
+            products = (15 <= len(values) <= 15+len(URLS) and type(values[13]) in (int, float) and
                         0 < values[13] < 2**31 and type(values[14]) is int and
                         0 <= values[14] < 1 << len(URLS) and
                         all(isinstance(p, str) and len(p) <= 4*((MAX_PACKET+2)//3)

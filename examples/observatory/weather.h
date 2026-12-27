@@ -6,8 +6,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
+#include "elements.h"
 
-enum { AURORA, RADIO, SURFACE, KP, SCALES, XRAY, PRODUCTS };
+enum { AURORA, RADIO, SURFACE, KP, SCALES, XRAY, GP, PRODUCTS = GP + SPACECRAFT };
 enum { OTHER, RAIN, SNOW, THUNDER, FOG, CONDITIONS };
 enum { STATIONS = 8192, REPORT_BYTES = 16, MAX_UPDATE = 5 + STATIONS * REPORT_BYTES };
 
@@ -20,6 +21,8 @@ typedef struct {
 
 typedef struct Weather {
     unsigned now, request, failed, at[PRODUCTS], forecast, generation;
+    unsigned second;
+    Elements elements[SPACECRAFT];
     /* Observer editor ↔ adapter. Only a chosen coordinate pair crosses this
      * boundary. Echo the prompt for one frame, negated on dismissal. */
     int place_prompt, place_reply;
@@ -55,7 +58,7 @@ static inline unsigned weather_u32(const uint8_t *p)
     return weather_u16(p)*65536 + weather_u16(p+2);
 }
 
-/* Studio and Android normalize NOAA products off the draw thread. Each update
+/* Studio and Android normalize products off the draw thread. Each update
  * starts with a product byte and a big-endian UTC Unix minute. Validate an
  * entire product before replacing the previous snapshot, including on replay. */
 static inline bool weather_update(Weather *w, const uint8_t *p, size_t size)
@@ -120,6 +123,21 @@ static inline bool weather_update(Weather *w, const uint8_t *p, size_t size)
         for (size_t i=0; i<size; i+=4) if (weather_u32(p+i)>1000000000) return false;
         for (size_t i=0; i<size; i+=4) w->flux[i/4] = weather_u32(p+i);
         break;
+    default: {
+        unsigned i=kind-GP;
+        if (size!=68 || weather_u32(p)!=norad[i]) return false;
+        double v[8];
+        for (int j=0; j<8; ++j) {
+            const uint8_t *q=p+4+8*j;
+            uint64_t bits=(uint64_t)weather_u32(q)<<32 | weather_u32(q+4);
+            memcpy(&v[j],&bits,sizeof bits);
+        }
+        Elements e={v[0],v[1],v[2],v[3],v[4],v[5],v[6],v[7]};
+        if (!elements_valid(e) || (unsigned)(e.epoch/60)!=at ||
+            e.epoch<w->elements[i].epoch) return false;
+        w->elements[i]=e;
+        break;
+    }
     }
     w->at[kind] = at;
     ++w->generation; /* A correction can carry the same observation time. */
@@ -163,7 +181,7 @@ static inline float weather_sample(const Weather *w, int kind, float lon, float 
 /* Low-precision solar ephemeris: mean anomaly and ecliptic longitude
  * relative to J2000, then right ascension minus Greenwich sidereal time.
  * Both returned angles are radians, longitude positive east. */
-static inline void subsolar(unsigned minute, float *lon, float *lat)
+static inline void subsolar(double minute, float *lon, float *lat)
 {
     const double rad = .017453292519943295;
     double d = minute/1440.0 - 10957.5;

@@ -115,16 +115,17 @@ static int render(FILE *in, FILE *out, void *state)
     while (fgets(line, sizeof line, in)) {
         FcmInput input = {0};
         int down, remote, studio, paused, inspect;
-        unsigned utc, failed, count;
+        unsigned utc, failed, count, second;
         int ticket;
         double lat, lon;
-        if (sscanf(line, "%f %hu %hu %d %d %d %f %f %u %f %f %d %d %u %u %u %d %lf %lf", &input.seconds,
+        if (sscanf(line, "%f %hu %hu %d %d %d %f %f %u %f %f %d %d %u %u %u %d %lf %lf %u", &input.seconds,
                    &input.touch.x, &input.touch.y, &down, &remote, &studio, &input.cpu,
                    &input.ram, &s.theme, &s.speed, &s.scale, &paused, &inspect,
-                   &utc, &failed, &count, &ticket, &lat, &lon) != 19 ||
-            count > PRODUCTS || (count && !weather)) return 1;
+                   &utc, &failed, &count, &ticket, &lat, &lon, &second) != 20 ||
+            second>=60 || count > PRODUCTS || (count && !weather)) return 1;
         if (weather) {
             weather->now = utc;
+            weather->second = second;
             weather->failed = failed;
             weather->request = 0;
             weather->place_reply = ticket;

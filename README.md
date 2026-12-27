@@ -14,17 +14,28 @@ See [Footprint](#footprint) for measured code sizes, memory use and downloads.
 ./fcm dev
 ```
 
-With a C11 compiler and Python 3.9+, this opens a local preview of a
-rotating Earth, a frequency waterfall and an oscilloscope. In **Orbit**,
-flick the globe to spin it and touch to stop. Drag a place to the crosshair
-and choose **Use center**, or tap a point to open its location preview.
+With a C11 compiler and Python 3.9+, this opens a local preview of
+Observatory. **Orbit** starts on the ISS ground track. Tap the spacecraft
+name to choose a satellite, select **Location** for predicted passes,
+or choose Landsat 8 or 9 to explore WRS-2 scenes. [Tracking guide](examples/observatory/README.md#satellite-tracking)
+· [Data and accuracy](examples/observatory/ORBIT.md)
+
+In **Orbit → Globe**, flick Earth to spin it and touch to stop. Drag a
+place to the crosshair and choose **Use center**, or tap a point to open
+its location preview.
 
 Choose **Inspect** and click a control to find the source line that drew
 it. Edit [app.c](examples/observatory/app.c) and save. Studio
 builds the change in the background and retains compatible application state.
 No desktop dependency checkout or Android SDK is needed for this preview.
 
-![Observatory in the Tron theme, showing the Orbit crosshair, nearest city, coordinates and Use center button](assets/observatory.png)
+![ISS ground track, footprint and predicted pointing angles at Griffith Observatory](assets/observatory.png)
+
+Tap a row in **Passes** to follow the predicted arc across the Sky
+catalog. The preview shows rise, peak, set and which parts of the orbit
+are in Earth's shadow. Drag the time bar to see where to look.
+
+![Predicted ISS pass across the local sky at Griffith Observatory](assets/orbit-pass.png)
 
 Open **Sky** to explore 22,846 catalog entries offline. Toggle the
 Milky Way, ecliptic and solar equator, then use **Find** to center a
@@ -381,7 +392,7 @@ entire executables. The [CI workflow](.github/workflows/check.yml) runs
 SDK, headless, ThreadSanitizer, clipboard and Cocoa text checks on a hosted
 Mac. The virtual Mac lacks an accelerated OpenGL pixel format. The 1× and
 2× graphics checks and live PTY suite run on a manually selected desktop Mac.
-An Ubuntu job compares the two weather adapters on the same offline samples,
+An Ubuntu job compares the NOAA and CelesTrak adapters on the same offline samples,
 tests the Android host protocol and physics, and builds and verifies the
 Display, Showcase and Observatory test APKs. The local signing key and APKs
 stay on that runner.
@@ -731,9 +742,9 @@ size -m build/footprint/display.o build/footprint/canvas.o build/footprint/stage
 
 ### Observatory on Android
 
-Offline data occupied **8,161,871 bytes (97.00%)** of the signed ARM64
+Offline tables occupied **8,171,375 bytes (96.41%)** of the signed 1× ARM64
 [Observatory test APK](examples/observatory/README.md). The remaining
-252,032 bytes covered code, other data, resources and packaging.
+304,029 bytes covered code, other data, resources and packaging.
 We matched each compiled table byte for byte against a distinct range
 of the packaged native library built with Android NDK r28c and `-O3 -flto`.
 The [place index](examples/observatory/PLACES.md) and [Sky catalog](examples/observatory/SKY.md)
@@ -744,10 +755,11 @@ each store repeated labels once and refer to them with 32-bit offsets.
 | 182,755 places and their names | 5,227,830 |
 | ZIP areas, shorelines and land mask | 1,080,548 |
 | 22,846 Sky objects and their labels | 1,853,493 |
-| Remaining native code, data and library metadata | 172,561 |
-| Android bytecode (`classes.dex`) | 35,212 |
-| Resources, licenses, signing and packaging | 44,259 |
-| **Total** | **8,413,903** |
+| WRS-2 grid and nine sets of SGP4 input values | 9,504 |
+| Remaining native code, data and library metadata | 219,273 |
+| Android bytecode (`classes.dex`) | 39,956 |
+| Resources, licenses, signing and packaging | 44,800 |
+| **Total** | **8,475,404** |
 
 ## GRID rendering measurements
 
@@ -1151,7 +1163,9 @@ The FLYNNCOMM Globe builds on Robert Scanlon's [globe and hexasphere work][globe
 Original FCMCPUx code and documentation are licensed under [MIT](LICENSE).
 The display kit and Observatory APK include the [adapted Sky catalog](examples/observatory/SKY.md)
 under CC BY-SA 4.0 and an [offline place index](examples/observatory/PLACES.md)
-with GeoNames data under CC BY 4.0. The desktop SDK excludes both.
+with GeoNames data under CC BY 4.0. [Orbit credits](examples/observatory/ORBIT.md)
+cover CelesTrak elements, the USGS WRS-2 grid and SGP4. The desktop SDK
+excludes these materials.
 eDEX-UI is licensed under [GPLv3][gpl]. Third-party code, fonts and
 artwork retain their applicable licenses and credits. The starter SDK
 excludes the example logo and fallback font, whose redistribution terms

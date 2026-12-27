@@ -589,7 +589,7 @@ def main():
             p.add_argument("--fps", type=positive, default=30, help="frame cap (1–120)")
             p.add_argument("--port", type=int, default=0, help="Studio HTTP port (default: automatic)")
             p.add_argument("--no-open", action="store_true", help="print URL without opening a browser")
-            p.add_argument("--offline", action="store_true", help="disable weather and address requests")
+            p.add_argument("--offline", action="store_true", help="disable weather, orbit and address requests")
             p.add_argument("--record", type=Path, help="save inputs and frame checksums to a new JSONL file")
         if name == "test":
             mode = p.add_mutually_exclusive_group()

@@ -14,14 +14,18 @@ typedef struct {
     Weather *weather;
     uint16_t pixels[RASTER_PIXELS];
     void *state;
-    bool posted;
+    bool posted, pending;
 } View;
 
 JNIEXPORT jint METHOD(options)(JNIEnv *env, jclass cls)
 {
     (void)env;
     (void)cls;
-    return FCM_APP_WEATHER | (FCM_APP_USB_BUTTON << 1) | ((RASTER_SCALE == 2) << 2);
+    int options = FCM_APP_WEATHER | (FCM_APP_USB_BUTTON << 1) | ((RASTER_SCALE == 2) << 2);
+#ifdef FCM_GLOBE_VULKAN
+    options |= 1 << 3; /* Pace local animation in the 2x Vulkan build. */
+#endif
+    return options;
 }
 
 JNIEXPORT jlong METHOD(create)(JNIEnv *env, jclass cls)
@@ -67,7 +71,7 @@ JNIEXPORT void METHOD(invalidate)(JNIEnv *env, jclass cls, jlong handle)
     View *v = (View *)(uintptr_t)handle;
     if (v) {
         fcm_cancel(&v->stage);
-        v->posted = false;
+        v->posted = v->pending = false;
     }
 }
 
@@ -127,11 +131,18 @@ JNIEXPORT void METHOD(place)(JNIEnv *env, jclass cls, jlong handle, jint ticket,
 }
 
 JNIEXPORT jlong METHOD(draw)(JNIEnv *env, jclass cls, jlong handle, jobject surface,
-                             jfloat seconds, jint touch, jint utc, jint failed)
+                             jfloat seconds, jint touch, jint utc, jint second, jint failed, jboolean paced)
 {
     (void)cls;
     View *v = (View *)(uintptr_t)handle;
     if (!v) return false;
+    /* Post the finished image on the refresh beat, before drawing over it.
+     * Input supersedes it; a discarded or failed post requires a redraw. */
+    if (v->pending) {
+        v->posted = paced && present(env, surface, v->pixels);
+        v->pending = false;
+        if (!v->posted) v->stage.retained = false;
+    }
     if (touch == INT32_MAX) {
         fcm_cancel(&v->stage);
         touch = 0;
@@ -141,13 +152,17 @@ JNIEXPORT jlong METHOD(draw)(JNIEnv *env, jclass cls, jlong handle, jobject surf
     if (!fcm_begin(&v->stage, view_frame(v->pixels), input)) return false;
     if (v->weather) {
         v->weather->now = (unsigned)utc;
+        v->weather->second = (unsigned)second;
         v->weather->failed = (unsigned)failed;
         v->weather->request = 0;
     }
     int prompt = v->weather ? v->weather->place_prompt : 0;
     fcm_app.frame(&v->stage, v->state, v->weather);
     fcm_end(&v->stage);
-    if (!v->stage.reused) v->posted = present(env, surface, v->pixels);
+    if (!v->stage.reused) {
+        v->pending = paced && v->posted;
+        if (!v->pending) v->posted = present(env, surface, v->pixels);
+    }
     v->stage.retained = v->posted && !v->stage.inspecting;
     /* Low word: product mask and redraw flag. High word: ticket for a new
      * dialog. Retained frames can repeat the prompt while the user types. */

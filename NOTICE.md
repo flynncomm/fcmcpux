@@ -23,6 +23,11 @@ Observatory's optional Weather view uses runtime data from NOAA's
 screenshot shows NOAA data rendered by Observatory. No live data cache
 is packaged.
 
+Observatory's [Orbit data and notices](examples/observatory/ORBIT.md)
+cover the CelesTrak GP snapshot and updates, USGS WRS-2 scene geometry
+and the public-domain C port of SGP4 by aholinch. These are included
+in the display kit and Observatory APK, outside the desktop SDK.
+
 The [offline place index and credits](examples/observatory/PLACES.md)
 cover `gazetteer.inc` in the display kit and Observatory APK. The table
 adapts [GeoNames](https://www.geonames.org/) under

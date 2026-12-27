@@ -8,22 +8,54 @@ requires a C11 compiler (`cc`, or set `CC` to the executable), Python
 ./fcm dev
 ```
 
-In **Orbit**, drag Earth to bring a place under the crosshair. A flick
-keeps it spinning; touch once to stop. The coordinates, city lights and
-nearest major city follow the globe. To land precisely, drag a point into
-the center ring and lift when **On target** appears. Choose **Use center**
-to review the location, or tap any point on the stationary globe to
-preview it directly. **Auto spin** resumes the slow simulated rotation.
+## Satellite tracking
 
-Tap **Aurora** to change satellites or
-the little **Downlink** plot to jump to **Scope**. In **Signal**, move
+**Orbit → Track** opens on the ISS. Tap the name to choose among nine
+spacecraft or tap a marker on Earth. Drag the map, tap to recenter and
+use **−**, **+** or **World** to change scale. The dashed line shows the
+preceding orbit and the solid line predicts the next one. Both are
+calculated from CelesTrak elements. The circle shows geometric coverage
+at the selected elevation mask. Shading separates day from night.
+Drag the timeline by up to one period either way. **Hold** freezes UTC;
+**Now** returns to the device clock. All four views share the time.
+
+- Choose **Location** for azimuth, elevation, slant range and range rate.
+  **Passes** lists up to four passes in 24 hours. Tap **Mask** for 0°,
+  10° or 20°. Tap a row or **Show pass in Sky** to see the path against
+  the star catalog. Drag the lower bar from rise to set. **Back to Orbit**
+  keeps that time for inspection. The ordinary Sky chart keeps its selection.
+- For Landsat 8 or 9, tap a place to zoom to the nearest WRS-2 descending
+  scene. Tap the path/row above the map for a predicted overflight in UTC.
+- **Details** shows the element epoch and orbital parameters. A local
+  observer can tap the Doppler reference to change it. GEO spacecraft
+  include a magnified ground track and a 24-hour longitude change.
+- With **Globe**, use **Find satellite** to center the selected subpoint.
+  Drag Earth to bring a place under the crosshair. A flick keeps it
+  spinning; touch once to stop. The coordinates, city lights and nearest
+  major city follow the globe. To land precisely, drag a point into the
+  center ring and lift when **On target** appears. Choose **Use center**
+  to review the location, or tap any point on the stationary globe to
+  preview it directly. **Auto spin** resumes the slow camera rotation.
+
+The selected satellite's public elements refresh in the background up to
+once per six hours. Orbit starts from a bundled snapshot and keeps the last
+good download. **Bundled** identifies the built-in elements; **CelesTrak**
+indicates a downloaded solution, which may be cached. **Offline** flags
+a failed refresh. **Archive UTC** means the preview is using the element
+epoch because the device clock is missing or more than 14 days away.
+See [Orbit data, assumptions and limits](ORBIT.md). Positions, lighting
+and events are predictions. No telemetry or reception is measured.
+
+## Signal and Scope
+
+In **Signal**, move
 across the waterfall to tune the center frequency, or up and down for
 gain. In **Scope**, drag the trace to set the cursor and gain. Drag around
 the gain dial to adjust either instrument. **Hold** freezes the simulation.
 On Android, once the controls and globe stop moving, Observatory reuses the
 paused frame. Touch a control or tap **Play** to resume drawing. Studio
 continues updating the Mac statistics. Select a theme or change the simulation speed
-along the bottom. Orbit and signal data are simulated. The Mac CPU and
+along the bottom. Signal and Scope are simulated. The Mac CPU and
 RAM readings in Studio are real: non-idle CPU ticks over the last sample
 and active, wired and compressed memory as a fraction of physical RAM.
 
@@ -182,7 +214,7 @@ safety or operational decisions.
 
 ### Refresh and offline use
 
-The renderer requests data only while Weather is open. In a Studio
+The renderer requests NOAA data only while Weather is open. In a Studio
 session the host fetches public HTTPS products; standalone Android fetches
 them on the phone. No location, account or API key is required. Only the
 selected layer, its chart and the scales are requested. Allow time for
@@ -197,9 +229,9 @@ the initial downloads. Source timestamps are UTC and publication can lag.
   reading retained after a failed refresh. **Stale** hides readings after
   15 minutes (30 for the newest METAR) or when an aurora forecast expires.
   The base globe and calculated sunlight remain usable.
-- `./fcm dev --offline` disables weather and address requests. Tests and
-  replay never contact NOAA or Photon. Standalone Android keeps the last successful
-  products in memory for the life of the activity.
+- `./fcm dev --offline` disables weather, orbital and address requests. Tests and
+  replay never contact NOAA, CelesTrak or Photon. Standalone Android keeps
+  the last successful NOAA products in memory for the life of the activity.
 - After the tab animation settles, Observatory reuses the rendered globe
   until the touch moves or lifts, a display setting or product changes,
   or the UTC minute advances. Holding a finger still on the Weather map
@@ -210,8 +242,8 @@ the initial downloads. Source timestamps are UTC and publication can lag.
 
 ## The edit loop
 
-1. Open `examples/observatory/app.c`. Change `AURORA` to `MERIDIAN` or
-   change the orbit angles in `tracks`. Save. Studio recompiles while
+1. Open `examples/observatory/tracking.c`. Change the map legend or
+   the color of the footprint in `path`. Save. Studio recompiles while
    the old program continues running. A compile error appears above
    the preview. Fix it and save again.
 2. Choose **Inspect** or start with `./fcm inspect`. Tap the globe in
@@ -271,6 +303,16 @@ HF radio grid when available. The CPU draws the glow while the GPU works,
 then copies the disk into the RGB565 frame and adds the rim and markers.
 Station reports, Sky and controls stay on the CPU. A retained frame skips
 both renderers. Studio, custom apps and the 1× build use the CPU throughout.
+
+The 2× Vulkan build uses frame pacing by default and targets 30 fps for
+local animation. It requests 60 Hz for its window and follows the display
+rate Android selects. It posts the finished frame at the start of the next
+scheduled draw: every two refreshes at 60 Hz, three at 90 Hz or four at
+120 Hz. This can smooth motion at the cost of some display latency. Slow
+draws still miss refreshes. Touches discard any waiting frame and use
+immediate posting through 250 ms after release. The first frame and idle
+wake-ups also post immediately. USB preview, 1× and `--cpu-only` use
+immediate posting without a refresh rate preference.
 
 The build compiles and validates `android/globe.comp` with the NDK's `glslc`
 and `spirv-val`. The CPU draws the first frames while a background thread
@@ -334,7 +376,7 @@ sibling `dial.c` and add it to the project:
 `sources` lists additional C filenames in that directory. The host and
 Android build use the same list. Add `"host_stats"` to `services` for Mac
 CPU and RAM samples, or `"weather"` to enable the Observatory adapter.
-That adapter provides the UTC minute for Sky, handles explicit address
+That adapter provides UTC for Sky and Orbit, handles explicit address
 lookups and fetches the NOAA products the scene requests.
 An empty list skips both services and the weather cache. Projects without
 `fcm.json` keep the original defaults: both services and the USB button
@@ -409,7 +451,7 @@ python3 -B tests/studio.py
 
 Recordings store per-frame input, settings, sampled Mac statistics and
 CRC-32 of the encoded tile update. With the weather service enabled they
-also record UTC minutes, feed status and normalized product updates.
+also record fractional UTC minutes, feed status and normalized product updates.
 The location dialog records a ticket on dismissal or a ticket and selected
 coordinate pair on confirmation. Search text and result labels stay out
 of the recording. A recording starts with a fresh app
@@ -421,8 +463,8 @@ different frame and exits nonzero. No USB device or browser is needed.
 For an optional cross-platform check, set `JAVA_HOME` and `ANDROID_HOME`
 as above and run `python3 -B tests/studio.py --weather-java /path/to/android-json.jar`.
 CI uses `com.vaadin.external.google:android-json:0.0.20131108.vaadin1` from
-Maven Central for the host JVM only. This check compares all six normalized
-products byte for byte and exercises retries, a long absence from Weather,
+Maven Central for the host JVM only. This check compares six NOAA products
+and nine GP packets byte for byte and exercises retries, a long absence from Weather,
 Android touch cancellation, coordinate parsing and place results.
 
 The globe uses Natural Earth 5.1.2 public-domain 1:110m land data. The

@@ -1,6 +1,7 @@
 {
   "schema": 1,
-  "sources": ["sky.c", "catalog.c", "observer.c", "locator.c", "gazetteer.c"],
+  "sources": ["sky.c", "catalog.c", "observer.c", "locator.c", "gazetteer.c",
+              "SGP4.c", "orbit.c", "tracking.c"],
   "services": ["weather", "host_stats"],
   "usb_button": true
 }

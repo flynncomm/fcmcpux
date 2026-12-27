@@ -2,6 +2,7 @@
 #include "weather.h"
 #include "observer.h"
 #include "gazetteer.h"
+#include "tracking.h"
 #ifdef FCM_GLOBE_VULKAN
 #include "android/globe.h"
 #endif
@@ -962,11 +963,12 @@ static void native_globe(void)
 
 static void scene(void)
 {
+    weather.now=29972000;
     assert(fcm_app.abi==APP_ABI && fcm_app.stage_size==sizeof(FcmStage));
     void *state = calloc(1,fcm_app.state_size);
     assert(state);
     FcmStage s = {0};
-    const char *const regions[] = {"Star chart","Earth","Waterfall","Oscilloscope","Weather map"};
+    const char *const regions[] = {"Star chart","Ground track","Waterfall","Oscilloscope","Weather map"};
     for (unsigned t=0; t<FCM_THEME_COUNT; ++t) {
         s.theme = t;
         for (int page=-1; page<4; ++page) {
@@ -984,7 +986,8 @@ static void scene(void)
                 for (int i=0; i<s.count; ++i)
                     if (!strcmp(s.regions[i].id,regions[page+1])) found = true;
                 assert(found);
-                assert((weather.request!=0)==(page==3));
+                if (page==0) assert(weather.request==(1u<<GP));
+                else assert((weather.request!=0)==(page==3));
                 if (RASTER_SCALE==1) {
                     size_t n = encode_tiles(data,a,b);
                     assert(apply_tiles(b,data,n,false) && !memcmp(a,b,sizeof a));
@@ -993,6 +996,183 @@ static void scene(void)
         }
     }
     free(state);
+    weather.now=0;
+}
+
+static void orbital_mechanics(void)
+{
+    /* Vallado SGP4-VER.TLE / tcppver.out, minute 120. Both near-Earth
+     * (6251) and synchronous resonance (24208) exercise the GP adapter. */
+    const Elements test[]={
+        {1136073600+175.82412014*86400,15.56387291,.0030035,58.0579,54.0425,139.1568,221.1854,.00012808},
+        {1136073600+176.04061740*86400,1.00778054,.002664,3.8536,80.0121,311.0977,48.3000,.0001}
+    };
+    const double reference[][6]={
+        {-3935.69800083,409.10980837,5471.33577327,-3.374784183,-6.635211043,-1.942056221},
+        {-14289.19940414,39469.05530051,1428.62838591,-2.893205245,-1.045447840,.179634249}
+    };
+    Orbit m;
+    for (int i=0; i<2; ++i) {
+        double r[3],v[3];
+        assert(orbit_init(&m,test[i]));
+        assert(orbit_teme(&m,test[i].epoch+7200,r,v));
+        for (int j=0; j<3; ++j) {
+            assert(fabs(r[j]-reference[i][j])<1e-5);
+            assert(fabs(v[j]-reference[i][j+3])<1e-8);
+        }
+    }
+    Site site={34.1182,-118.3003,true};
+    double utc=1798336800;
+    for (int i=0; i<SPACECRAFT; ++i) {
+        Position p,l,r;
+        assert(orbit_init(&m,spacecraft[i].seed));
+        assert(orbit_position(&m,utc,site,&p));
+        assert(orbit_position(&m,utc-1,site,&l) && orbit_position(&m,utc+1,site,&r));
+        assert(fabs((r.range-l.range)/2-p.rate)<.001);
+        assert(p.height>300 && p.height<37000 && p.az>=0 && p.az<360);
+        Horizon h=sky_horizon(site,(unsigned)(utc/60));
+        SkyLook look=sky_look(&h,p.ray);
+        assert(fabs((double)look.alt-p.el)<.001 && fabs((double)look.az-p.az)<.001);
+        assert(!orbit_position(&m,utc+40*86400,site,&p));
+    }
+    Schedule predicted;
+    assert(orbit_init(&m,spacecraft[ISS].seed));
+    assert(orbit_predict(&m,utc,site,10,&predicted) && predicted.count>0);
+    /* Skyfield 1.53, sgp4 2.25, same OMM, sea level and 10 degree mask.
+     * find_events() from 06:00 to 09:00 UTC on 2026-12-27. */
+    Pass first=predicted.passes[0];
+    assert(fabs(first.rise-1798357242.842)<1 && fabs(first.peak-1798357442.289)<1 &&
+           fabs(first.set-1798357642.690)<1);
+    for (int i=0; i<predicted.count; ++i) {
+        Pass p=predicted.passes[i];
+        Position start,end;
+        assert(p.rise<p.peak && p.peak<p.set && p.high.el>=10 && p.set>utc);
+        assert(orbit_position(&m,p.rise,site,&start) && orbit_position(&m,p.set,site,&end));
+        assert(fabs(start.el-10)<.05 && fabs(end.el-10)<.05);
+        Schedule during;
+        assert(orbit_predict(&m,p.peak,site,10,&during) && during.count);
+        assert(fabs(p.rise-during.passes[0].rise)<.15 && fabs(p.set-during.passes[0].set)<.15);
+    }
+    assert(isfinite(orbit_event(&m,utc,false)));
+    assert(orbit_init(&m,spacecraft[GOES18].seed));
+    assert(orbit_predict(&m,utc,site,0,&predicted) && predicted.continuous && !predicted.count);
+    assert(orbit_predict(&m,utc,(Site){10,50,true},0,&predicted) && !predicted.continuous && !predicted.count);
+    assert(orbit_init(&m,spacecraft[LANDSAT8].seed));
+    Scene scene=wrs_nearest((Ground){-118.25,34.05});
+    assert(scene.path==41 && scene.row==36);
+    assert(isfinite(wrs_crossing(&m,utc,scene.center)));
+    assert(wrs_nearest((Ground){180,0}).path==wrs_nearest((Ground){-180,0}).path);
+    for (int path=1; path<=233; ++path) {
+        Scene source=wrs_scene(path,60), match=wrs_nearest(source.center);
+        assert(match.row==60 && match.path==path);
+    }
+    puts("PASS: Vallado near/deep vectors, topocentric rays, range rate, passes, GEO and WRS-2");
+}
+
+static void orbit_touch(FcmStage *s, Tracking *v, Site site, int x, int y, bool down)
+{
+    FcmInput input={.touch={(uint16_t)x,(uint16_t)y,down}};
+    weather.request=0;
+    assert(fcm_begin(s,view_frame(a),input));
+    tracking_input(s,v,&weather,site);
+    fcm_end(s);
+    assert(!s->overflow && v->valid);
+}
+
+static void orbit_tap(FcmStage *s, Tracking *v, Site site, int x, int y)
+{
+    orbit_touch(s,v,site,x,y,true);
+    orbit_touch(s,v,site,x,y,false);
+}
+
+static void orbit_controls(void)
+{
+    FcmStage s={0};
+    Tracking v={0};
+    Site site={34,-118,true};
+    const Elements seed=spacecraft[ISS].seed;
+    memset(&weather,0,sizeof weather);
+    orbit_touch(&s,&v,site,0,0,false);
+    assert(v.archive && v.at==floor(seed.epoch) && !weather.request);
+    weather.now=(unsigned)(seed.epoch/60)+15*1440;
+    orbit_touch(&s,&v,site,0,0,false);
+    assert(v.archive && v.at==floor(seed.epoch) && weather.request==1u<<GP);
+    weather.now=29972280;
+    weather.second=58;
+    orbit_touch(&s,&v,site,0,0,false);
+    assert(!v.archive && v.at==weather.now*60.0+58 && v.schedule.count);
+    double live=v.at;
+    orbit_tap(&s,&v,site,1095,30);
+    ++weather.now;
+    weather.second=1;
+    orbit_touch(&s,&v,site,0,0,false);
+    assert(s.paused && v.at==live);
+    orbit_touch(&s,&v,site,772,450,true);
+    orbit_touch(&s,&v,site,917,450,false);
+    assert(v.at==round(live+v.period/2));
+    orbit_tap(&s,&v,site,772,450);
+    assert(v.at==live);
+    orbit_tap(&s,&v,site,1095,30);
+    assert(!s.paused && v.at==live+3);
+    orbit_tap(&s,&v,site,1120,80);
+    Ground center=v.center;
+    orbit_touch(&s,&v,site,700,190,true);
+    orbit_touch(&s,&v,site,630,210,false);
+    assert(v.zoom==2 && fabs(v.center.lon-center.lon)>1);
+    orbit_tap(&s,&v,site,760,505);
+    orbit_tap(&s,&v,site,1050,90);
+    assert(v.view==PASSES && v.mask==10 && v.schedule.count);
+    Pass pass=v.schedule.passes[0];
+    orbit_tap(&s,&v,site,620,190);
+    assert(v.sky && s.paused && v.at==pass.peak && !weather.request);
+    orbit_tap(&s,&v,site,409,448);
+    assert(v.at==pass.rise && fabs(v.current.el-v.mask)<.05);
+    orbit_tap(&s,&v,site,550,505);
+    assert(!v.sky && v.view==PASSES && v.paused);
+    orbit_tap(&s,&v,site,1095,30);
+    orbit_tap(&s,&v,site,885,505);
+    orbit_tap(&s,&v,site,560,404);
+    assert(v.view==DETAILS && v.frequency==1);
+    orbit_tap(&s,&v,site,180,100);
+    orbit_tap(&s,&v,site,430,380);
+    assert(v.satellite==GOES18 && v.zoom==1 && weather.request==1u<<(GP+GOES18));
+    orbit_tap(&s,&v,site,180,100);
+    orbit_tap(&s,&v,site,730,180);
+    assert(v.satellite==LANDSAT8 && v.scene.path==41 && v.scene.row==36);
+    orbit_tap(&s,&v,site,520,500);
+    orbit_tap(&s,&v,site,565,82);
+    assert(v.crossing>v.at);
+    orbit_touch(&s,&v,(Site){0},0,0,false);
+    assert(!v.site.active && !v.predicted && !v.schedule.count);
+
+    /* Reject malformed GP packets and a regression within the same minute. */
+    double record[]={seed.epoch+60,seed.motion,seed.eccentricity,seed.inclination,
+                     seed.node,seed.perigee,seed.anomaly,seed.bstar};
+    data[0]=GP;
+    put32(data+1,(unsigned)(record[0]/60));
+    put32(data+5,norad[ISS]);
+    for (int i=0; i<8; ++i) {
+        uint64_t bits;
+        memcpy(&bits,&record[i],sizeof bits);
+        put32(data+9+8*i,(unsigned)(bits>>32));
+        put32(data+13+8*i,(unsigned)bits);
+    }
+    assert(!weather_update(&weather,data,72) && weather_update(&weather,data,73));
+    put32(data+13,0);
+    assert(!weather_update(&weather,data,73));
+    uint64_t epoch;
+    memcpy(&epoch,&record[0],sizeof epoch);
+    put32(data+13,(unsigned)epoch);
+    data[0]=GP+LANDSAT8;
+    assert(!weather_update(&weather,data,73));
+    data[0]=GP;
+    put32(data+17,0x7ff80000);
+    assert(!weather_update(&weather,data,73) && weather.generation==1);
+    orbit_tap(&s,&v,site,180,100);
+    orbit_tap(&s,&v,site,460,180);
+    assert(v.model.elements.epoch==record[0]);
+    memset(&weather,0,sizeof weather);
+    puts("PASS: GP validation, archive time, UTC scrub, map, mask, pass preview, Doppler and WRS selection");
 }
 
 static bool render(FcmStage *s, void *state, FcmTouch touch)
@@ -1066,7 +1246,10 @@ static void gpu_globe(void)
     FcmStage s={0};
     weather.now=29969454;
     const FcmTouch up={0};
-    assert(!render(&s,state,up) && gpu.layer==-1);
+    int prior=gpu.submissions;
+    assert(!render(&s,state,up) && gpu.submissions==prior); /* flat map */
+    assert(!render(&s,state,(FcmTouch){645,505,true}) && gpu.layer==SURFACE);
+    assert(!render(&s,state,up) && gpu.submissions==prior+2);
     assert(!render(&s,state,(FcmTouch){850,30,true}) && gpu.layer==SURFACE); /* unloaded */
     weather.at[AURORA]=weather.at[RADIO]=weather.now;
     ++weather.generation;
@@ -1092,6 +1275,10 @@ static void hold_frames(void)
         FcmStage s={0};
         assert(!render(&s,state,(FcmTouch){(uint16_t)(472+126*page),30,true}));
         assert(!render(&s,state,up));
+        if (!page) {
+            assert(!render(&s,state,(FcmTouch){645,505,true}));
+            assert(!render(&s,state,up));
+        }
         assert(!render(&s,state,run) && s.paused);
         assert(!render(&s,state,up));
         for (int i=0; i<30 && !s.reused; ++i) render(&s,state,up);
@@ -1113,7 +1300,10 @@ static void hold_frames(void)
         s.theme=FCM_APOLLO;
         assert(!render(&s,state,up) && render(&s,state,up));
         assert(!render(&s,state,run) && !s.paused);
-        assert(!render(&s,state,up) && !render(&s,state,up));
+        assert(!render(&s,state,up));
+        /* The manual globe only advances when UTC does. */
+        if (!page) ++weather.second;
+        assert(!render(&s,state,up));
         free(state);
     }
     puts("PASS: paused frames, globe inertia, gain motion and playback");
@@ -1182,6 +1372,8 @@ int main(void)
     site_controls();
     sky_layers();
     sky_controls();
+    orbital_mechanics();
+    orbit_controls();
     scene();
 #ifdef FCM_GLOBE_VULKAN
     gpu_globe();

@@ -160,7 +160,8 @@ def build(version=None, checksum=None, *, application=None, double_size=False, c
             if version:
                 package.writestr(zipfile.ZipInfo("assets/Box2D.LICENSE"), (root / "LICENSE").read_bytes())
             if application:
-                for source, credits in (("catalog.c", "SKY.md"), ("gazetteer.c", "PLACES.md")):
+                for source, credits in (("catalog.c", "SKY.md"), ("gazetteer.c", "PLACES.md"),
+                                        ("orbit.c", "ORBIT.md")):
                     if application.with_name(source) in config.sources:
                         # Use the project's credits, including in copied examples.
                         notice = application.with_name(credits)

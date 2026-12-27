@@ -337,6 +337,41 @@ def weather_packets(java_jar=None):
     oval["coordinates"][0] = oval["coordinates"][1]
     invalid = (json.dumps(oval), radio.replace("-178", "-180"), metar.splitlines()[0],
                "[]", feeds[4].replace('"3"', 'null'), "[]")
+    for number in weather.NORAD:
+        record = dict(NORAD_CAT_ID=number, EPOCH="2026-12-25T02:35:30.137088",
+                      MEAN_MOTION=15.50006571, ECCENTRICITY=.00066129, INCLINATION=51.6323,
+                      RA_OF_ASC_NODE=67.7086, ARG_OF_PERICENTER=170.2665, MEAN_ANOMALY=189.8454,
+                      BSTAR=.00010363506)
+        data = json.dumps([record])
+        at, packet = weather.decode(len(feeds), data.encode())
+        assert at == utc and len(packet) == 73
+        assert struct.unpack_from(">Id", packet, 5) == (number, utc*60+30.137088)
+        packets.append(packet)
+        feeds += (data,)
+        invalid += (json.dumps([dict(record, NORAD_CAT_ID=0)]),)
+    with tempfile.TemporaryDirectory() as folder, patch.object(weather, "fetch", return_value=feeds[6].encode()) as fetch:
+        path = Path(folder)
+        assert weather.orbital_data(6, path, True) == (None, True)
+        attempt, snapshot = path / "25544.attempt", path / "25544.json"
+        now = utc*60+60
+        with patch.object(weather.time, "time", return_value=now) as clock:
+            assert weather.orbital_data(6, path, False) == ((utc, packets[6]), False)
+            # Align filesystem timestamps with the test clock on every host.
+            os.utime(attempt, (now, now))
+            os.utime(snapshot, (now+1, now+1))
+            clock.return_value = now+weather.REFRESH-1
+            assert weather.orbital_data(6, path, False) == ((utc, packets[6]), False)
+            assert weather.orbital_data(6, path, True) == ((utc, packets[6]), False)
+        fetch.assert_called_once_with(6)
+        # A failed refresh returns the validated snapshot even after a restart.
+        fetch.return_value = b"[]"
+        now += weather.REFRESH
+        with patch.object(weather.time, "time", return_value=now), patch("builtins.print"):
+            assert weather.orbital_data(6, path, False) == ((utc, packets[6]), True)
+            os.utime(attempt, (now, now))
+            assert weather.orbital_data(6, path, False) == ((utc, packets[6]), True)
+            assert weather.orbital_data(6, path, True) == ((utc, packets[6]), False)
+        assert fetch.call_count == 2
     for kind, bad in enumerate(invalid):
         try:
             weather.decode(kind, bad.encode())
@@ -345,7 +380,7 @@ def weather_packets(java_jar=None):
         raise AssertionError(f"Accepted invalid weather product {kind}")
     if java_jar:
         check_android(java_jar, feeds, invalid, packets)
-    return utc, packets
+    return utc, packets[:6]
 
 
 def check_android(jar, feeds, invalid, packets):
@@ -454,7 +489,18 @@ def weather_session(root):
 
         # Orbit: throw across the globe, catch it and open the stationary
         # crosshair. The tap that arrests rotation must not pick another site.
-        assert "Use center" in regions(frame(0,0,0,[utc,0])[0])
+        initial = frame(0,0,0,[utc,0])[0]
+        assert initial["weather"] == 1<<6 and "Downlink" not in regions(initial)
+        assert {"Ground track", "Globe", "Passes", "Details", "Location"} <= regions(initial)
+        assert frame(0,0,0,[utc,0])[0]["reused"]
+        assert not frame(0,0,0,[utc+1/60,0])[0]["reused"]
+        assert "LANDSAT 8" in regions(orbit_tap(200,115))
+        assert orbit_tap(730,150)["weather"] == 1<<7
+        assert "WRS crossing" in regions(orbit_tap(700,210))
+        assert "Ground track" in regions(orbit_tap(990,83))
+        assert "Reference MHz" not in regions(orbit_tap(880,500))
+        assert "Elevation mask" in regions(orbit_tap(760,500))
+        assert "Use center" in regions(orbit_tap(645,505))
         frame(795,265,1,[utc,0])
         frame(880,300,1,[utc,0])
         frame(880,300,0,[utc,0])
@@ -484,7 +530,7 @@ def weather_session(root):
 
         assert frame(850,30,1,[])[0]["weather"] == 25
         meta = frame(850,30,0,update)[0]
-        assert meta["updated"] == [utc]*6
+        assert meta["updated"] == [utc]*6+[0]*len(weather.NORAD)
         calls = {r["id"]: r["calls"] for r in meta["regions"]}
         assert not calls["Surface"] and calls["Layer details"] > 300 and calls["Weather readout"]
         for _ in range(40):
@@ -648,7 +694,32 @@ def weather_session(root):
         stack.callback(new.close)
         assert new.restored
         meta, _ = new.frame(rt.frame_input(.05, (0,0,0), False, False, controls)+[utc+16,0])
-        assert meta["updated"] == [utc]*6 and meta["weather"] == 25 and "My site" in regions(meta)
+        assert meta["updated"] == [utc]*6+[0]*len(weather.NORAD) and meta["weather"] == 25 and "My site" in regions(meta)
+        # A GP correction with fractional seconds must survive reload and a
+        # cold replay. Previewing a pass leaves the regular chart unchanged.
+        gp = struct.pack(">BII8d", 6, 29972280, 25544, 1798336800.25, 15.50006571,
+                         .00066129, 51.6323, 67.7086, 170.2665, 189.8454, .00010363506)
+        update = [29972280+12/60, 0, base64.b64encode(gp).decode("ascii")]
+        meta, _ = frame(470,30,1,update)
+        assert meta["updated"][6] == 29972280
+        frame(470,30,0,update[:2])
+        def orbit_frame(x,y):
+            frame(x,y,1,update[:2])
+            return frame(x,y,0,update[:2])[0]
+        orbit_frame(180,110)
+        assert orbit_frame(500,170)["weather"] == 1<<6
+        assert "Pass 1" in regions(orbit_frame(765,505))
+        preview = orbit_frame(610,187)
+        assert {"Pass time", "Back to Orbit"} <= regions(preview) and preview["paused"]
+        resumed = rt.Worker(program, worker)
+        stack.callback(resumed.close)
+        assert resumed.restored
+        snap, _ = resumed.frame(rt.frame_input(.05, studio.IDLE, False, False, controls)+update[:2])
+        assert "Pass time" in regions(snap) and snap["updated"][6]==29972280
+        orbit_frame(588,449)
+        assert "Elevation mask" in regions(orbit_frame(545,506))
+        assert "Plane model" in regions(orbit_frame(355,30))
+        orbit_frame(850,30)
         assert "Clear site" in regions(tap(410,500))
         assert "My site" not in regions(tap(125,432))
         assert "Catalog" not in regions(tap(358,30))
@@ -667,7 +738,7 @@ def weather_session(root):
         raise AssertionError("Accepted invalid coordinates in recording")
     except ValueError as error:
         assert "frame 1" in str(error)
-    print("PASS: offline weather, six feeds, local sky clock, map gestures, city and ZIP lookup, reload and replay")
+    print("PASS: six NOAA feeds, nine GP products, pass preview, local sky, maps, city and ZIP lookup, reload and replay")
 
 
 def session(app, trace):

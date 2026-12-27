@@ -13,7 +13,7 @@ static double dot(SkyVector a, SkyVector b)
 
 /* Inverse IAU 1976 precession: bring mean-of-date directions back into
  * the same J2000 frame as the chart, including the local tangent axes. */
-static SkyVector j2000(SkyVector p, double t)
+SkyVector sky_j2000(SkyVector p, double t)
 {
     double a=(2306.2181+(.30188+.017998*t)*t)*t*RAD/3600;
     double b=(2004.3109-(.42665+.041833*t)*t)*t*RAD/3600;
@@ -34,9 +34,9 @@ Horizon sky_horizon(Site site, unsigned utc)
     subsolar(utc,&lon,&lat);
     SkyVector sun=sky_basis((float)(gst+(double)lon/RAD),(float)((double)lat/RAD)).sight;
     return (Horizon){
-        .axes={j2000(b.east,t),j2000(b.north,t),j2000(b.sight,t)},
-        .meridian=j2000(sky_basis(lst,0).sight,t), .pole=j2000((SkyVector){0,0,1},t),
-        .sun=j2000(sun,t), .site=site, .utc=utc
+        .axes={sky_j2000(b.east,t),sky_j2000(b.north,t),sky_j2000(b.sight,t)},
+        .meridian=sky_j2000(sky_basis(lst,0).sight,t), .pole=sky_j2000((SkyVector){0,0,1},t),
+        .sun=sky_j2000(sun,t), .site=site, .utc=utc
     };
 }
 

@@ -565,17 +565,17 @@ static void extent(FcmCanvas *c, const SkyObject *o, SkyBasis view, float k)
     }
 }
 
-static void starfield(FcmStage *s, SkyView *v, const FcmTheme *t, const Horizon *h)
+static void starfield(FcmStage *s, SkyView *v, const FcmTheme *t, const Horizon *h, float pass_scale)
 {
     FcmCanvas *c=&s->canvas;
     fcm_profile(s,"Background");
     fcm_box(c,0,0,VIEW_W,VIEW_H,0,0x020813,0x0a1729,1);
-    float k=scale(v);
+    float k=pass_scale>0 ? pass_scale : scale(v);
     SkyBasis view=sky_basis(v->ra,v->dec);
     bool chart=!v->compare && !v->search && !v->guide;
     SkyPoint target={0};
     const SkyObject *o=&sky_objects[v->selected];
-    bool visible=chart && project(view,sky_basis(o->ra,o->dec).sight,k,&target) && in_chart(target);
+    bool visible=pass_scale==0 && chart && project(view,sky_basis(o->ra,o->dec).sight,k,&target) && in_chart(target);
     /* Declination separation is a lower bound on angular separation.
      * Include the whole screen and the outer glow of the Galactic equator. */
     float reach=hypotf(fmaxf(CX,VIEW_W-CX),fmaxf(CY,VIEW_H-CY))+20;
@@ -585,7 +585,7 @@ static void starfield(FcmStage *s, SkyView *v, const FcmTheme *t, const Horizon 
         fcm_profile(s,"Reference circles");
         grid(c,v,view,k,radius);
         guides(c,v,view,k,arc,h);
-        extent(c,o,view,k);
+        if (pass_scale==0) extent(c,o,view,k);
     }
     fcm_profile(s,"Catalog objects");
     v->caption_count=0;
@@ -629,6 +629,7 @@ static void starfield(FcmStage *s, SkyView *v, const FcmTheme *t, const Horizon 
         fcm_box(c,x-2,y-3,w+6,17,2,t->background,t->background,.75f);
         label(c,x,y,10,t->text,name);
     }
+    if (pass_scale>0) return;
     if (visible) {
         float x=target.x, y=target.y;
         if (isfinite(o->pa)) disk(c,o,x,y,sky_axis(view,o),30);
@@ -658,6 +659,13 @@ static void starfield(FcmStage *s, SkyView *v, const FcmTheme *t, const Horizon 
         fcm_box(c,LEFT+WIDTH-218,TOP+HEIGHT-28,212,23,5,t->background,t->background,.87f);
         label(c,LEFT+WIDTH-208,TOP+HEIGHT-21,10,VIOLET,"HORIZON / DIM BELOW");
     }
+}
+
+void sky_pass_field(FcmStage *s, const FcmTheme *t, const Horizon *local,
+                    float ra, float dec, float k)
+{
+    SkyView v={.ra=ra,.dec=dec};
+    starfield(s,&v,t,local,k);
 }
 
 static SkyPoint ortho(SkyBasis view, SkyVector p)
@@ -1046,7 +1054,7 @@ void sky_view(FcmStage *s, SkyView *v, const FcmTheme *t, const Horizon *local)
     Buttons buttons={.stage=s};
     controls(&buttons,v,local!=NULL);
     const Horizon *h=local && local->utc && !v->catalog ? local : NULL;
-    starfield(s,v,t,h);
+    starfield(s,v,t,h,0);
     fcm_profile(s,"Sky controls");
     FcmCanvas *c=&s->canvas;
     sky_panel(c,t,CARD_X,5,VIEW_W-2*CARD_X,HEADER_END-5,10,t->background);

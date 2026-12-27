@@ -1,4 +1,4 @@
-"""On-demand NOAA products for Observatory. No network work on the render loop."""
+"""On-demand NOAA and CelesTrak products. No network work on the render loop."""
 import base64
 import csv
 from datetime import datetime, timezone
@@ -6,9 +6,11 @@ import gzip
 import io
 import json
 import math
+from pathlib import Path
 import queue
 import re
 import struct
+import tempfile
 import threading
 import time
 from urllib.request import Request
@@ -22,7 +24,11 @@ URLS = (SWPC + "json/ovation_aurora_latest.json",
         SWPC + "json/planetary_k_index_1m.json",
         SWPC + "products/noaa-scales.json",
         SWPC + "json/goes/primary/xrays-6-hour.json")
-PERIOD = (300, 120, 300, 120, 120, 120)
+GP = len(URLS)
+NORAD = (25544, 39084, 49260, 20580, 43013, 44506, 51850, 60133, 36516)
+URLS += tuple(f"https://celestrak.org/NORAD/elements/gp.php?CATNR={n}&FORMAT=JSON" for n in NORAD)
+REFRESH = 6*3600
+PERIOD = (300, 120, 300, 120, 120, 120) + (REFRESH,)*len(NORAD)
 LIMIT = 2_000_000
 MAX_PACKET = 5 + 8192*16  # largest normalized product in weather.h
 
@@ -141,8 +147,30 @@ def scales(data):
     return minute(now["DateStamp"] + "T" + now["TimeStamp"]), bytes(map(int, levels))
 
 
+def elements(kind, data):
+    record, = json.loads(data)
+    catalog = NORAD[kind-GP]
+    if (record["NORAD_CAT_ID"] != catalog or record.get("MEAN_ELEMENT_THEORY", "SGP4") != "SGP4"
+            or record.get("TIME_SYSTEM", "UTC") != "UTC" or record.get("REF_FRAME", "TEME") != "TEME"
+            or record.get("CENTER_NAME", "EARTH") != "EARTH"):
+        raise ValueError("Wrong orbital solution")
+    date = datetime.fromisoformat(record["EPOCH"].rstrip("Z"))
+    if date.tzinfo or not 2000 <= date.year < 2100:
+        raise ValueError("Bad orbit epoch")
+    epoch = date.replace(tzinfo=timezone.utc).timestamp()
+    values = [record[key] for key in ("MEAN_MOTION", "ECCENTRICITY", "INCLINATION",
+                                      "RA_OF_ASC_NODE", "ARG_OF_PERICENTER", "MEAN_ANOMALY", "BSTAR")]
+    if not (all(type(v) in (int, float) for v in values)
+            and .95 <= values[0] <= 16.5 and 0 <= values[1] < .02 and 0 <= values[2] <= 120
+            and all(0 <= v < 360 for v in values[3:6]) and abs(values[6]) < .1):
+        raise ValueError("Invalid GP elements")
+    return int(epoch//60), struct.pack(">I8d", catalog, epoch, *values)
+
+
 def decode(kind, data):
-    if kind in (3, 5):
+    if kind >= GP:
+        at, body = elements(kind, data)
+    elif kind in (3, 5):
         at, body = series(data, xray=kind == 5)
     else:
         at, body = {0: aurora, 1: radio, 2: surface, 4: scales}[kind](data)
@@ -153,13 +181,46 @@ def decode(kind, data):
 
 def fetch(kind):
     request = Request(URLS[kind], headers={"User-Agent": "FCMCPUx-Observatory/0.3 (flynncomm.com)"})
-    data = download.read(request, LIMIT, timeout=10)
+    limit = 16384 if kind >= GP else LIMIT
+    data = download.read(request, limit, timeout=10)
     if data.startswith(b"\x1f\x8b"):
         with gzip.GzipFile(fileobj=io.BytesIO(data)) as stream:
-            data = stream.read(LIMIT+1)
-    if len(data) > LIMIT:
-        raise ValueError("Large NOAA product")
-    return decode(kind, data)
+            data = stream.read(limit+1)
+    if len(data) > limit:
+        raise ValueError("Large product")
+    return data if kind >= GP else decode(kind, data)
+
+
+def orbital_data(kind, folder, offline):
+    # Remember attempts as well as successes across Studio restarts. Never
+    # evict the last good solution on an HTTP, validation or clock error.
+    path = folder / f"{NORAD[kind-GP]}.json"
+    attempt = path.with_suffix(".attempt")
+    now = time.time()
+    saved = None
+    try:
+        if path.stat().st_size <= 16384:
+            saved = decode(kind, path.read_bytes())
+            if saved[0] > now//60+5:
+                saved = None
+    except (OSError, KeyError, TypeError, ValueError):
+        pass
+    if offline or (attempt.exists() and now-attempt.stat().st_mtime < REFRESH):
+        return saved, not saved or (not offline and path.stat().st_mtime < attempt.stat().st_mtime)
+    folder.mkdir(parents=True, exist_ok=True)
+    attempt.touch()
+    try:
+        data = fetch(kind)
+        product = decode(kind, data)
+        if product[0] > now//60+5 or (saved and product[1][9:17] < saved[1][9:17]):
+            raise ValueError("Regressed or future orbit epoch")
+        with tempfile.NamedTemporaryFile(dir=folder, delete=False) as f:
+            f.write(data)
+        Path(f.name).replace(path)
+        return product, False
+    except Exception as error:
+        print(f"Orbit: {URLS[kind]}: {error}", flush=True)
+        return saved, True
 
 
 class Client:
@@ -172,6 +233,10 @@ class Client:
 
     def download(self, kind):
         try:
+            if kind >= GP:
+                result, failed = orbital_data(kind, Path.home()/".cache/fcmcpux/orbits", self.offline)
+                self.finished.put((kind, *(result or (0, None)), time.monotonic(), failed))
+                return
             stamp, packet = fetch(kind)
         except Exception as error:
             print(f"Weather: {URLS[kind]}: {error}", flush=True)
@@ -180,25 +245,27 @@ class Client:
 
     def inputs(self, request):
         """Local sky always needs UTC. Only new weather packets enter the replay log."""
-        now, utc = time.monotonic(), int(time.time() // 60)
+        now, utc = time.monotonic(), int(time.time()) / 60
         if not request and not any(self.due) and not self.failed:
             return [utc, 0]
         updates = []
         # Leaving Weather stops new requests. Completed downloads still belong
         # in the cache and replay stream, including after sleep or a long pause.
         while not self.finished.empty():
-            kind, at, packet, finished = self.finished.get()
+            kind, at, packet, finished, *status = self.finished.get()
             if packet and self.last[kind] <= at <= utc+5:
                 self.last[kind] = at
                 self.failed &= ~(1 << kind)
+                if status and status[0]:
+                    self.failed |= 1 << kind
                 self.due[kind] = finished + PERIOD[kind]
                 updates.append(base64.b64encode(packet).decode("ascii"))
             else:
                 self.failed |= 1 << kind
-                self.due[kind] = finished + 60
+                self.due[kind] = finished + (REFRESH if kind >= GP else 60)
         for kind, due in enumerate(self.due):
             if request & (1 << kind) and now >= due:
-                if self.offline:
+                if self.offline and kind < GP:
                     self.failed |= 1 << kind
                 else:
                     self.due[kind] = math.inf

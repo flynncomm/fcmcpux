@@ -27,16 +27,19 @@ themes and an optional USB link. Build the default APK with
 below. For 2400 × 1080 with [Vulkan globe acceleration](../observatory/README.md#on-an-android-phone),
 run `./fcm build --render-scale 2`. Observatory has its own app ID and can
 coexist with Showcase.
+Its **Orbit** tab tracks selected spacecraft using CelesTrak elements
+and includes USGS WRS-2 scenes for Landsat. See the
+[Orbit calculations and credits](../observatory/ORBIT.md).
 Its **Sky** tab includes an offline chart and a rotatable comparison of
 galactic and solar planes. See `examples/observatory/SKY.md` for catalog
 credits and the separate CC BY-SA 4.0 data license.
 Its **Weather** tab fetches NOAA aurora, radio absorption, space weather
-and surface station data on demand. Both tabs share an optional
+and surface station data on demand. These tabs share an optional
 [observer location](../observatory/README.md#observer-location). Tap the
 globe for nearby cities, zoom to transport landmarks or U.S. ZIP areas,
 or tap a coordinate to type it. The [offline place index](../observatory/PLACES.md)
 includes GeoNames data under CC BY 4.0. Address search uses Photon on request.
-`./fcm dev --offline` disables weather and address requests in Studio.
+`./fcm dev --offline` disables weather, orbit and address requests in Studio.
 The portable display and graphics libraries do no networking.
 
 The optional graphics sources are `src/canvas.c` and `src/stage.c`.

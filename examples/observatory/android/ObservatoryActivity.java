@@ -10,6 +10,7 @@ import android.os.SystemClock;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.view.Choreographer;
+import android.view.Display;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.Surface;
@@ -40,7 +41,8 @@ public final class ObservatoryActivity extends Activity implements
     private static native long create();
     private static native void destroy(long handle);
     private static native void invalidate(long handle);
-    private static native long draw(long handle, Surface surface, float seconds, int touch, int utc, int failed);
+    private static native long draw(long handle, Surface surface, float seconds, int touch,
+                                    int utc, int second, int failed, boolean paced);
     private static native boolean update(long handle, int utc, byte[] packet);
     private static native void place(long handle, int ticket, double lat, double lon);
     private static native boolean receive(long handle, Surface surface, byte[] data, int size, boolean first);
@@ -48,6 +50,7 @@ public final class ObservatoryActivity extends Activity implements
     private static final int W = 1200, H = 540, REUSED = 1 << 16;
     // Keep gestures and Studio packets in logical units even on a 2x surface.
     private static final int OPTIONS = options(), SCALE = (OPTIONS & 4) != 0 ? 2 : 1;
+    private static final boolean PACE_FRAMES = (OPTIONS & 8) != 0;
     private SurfaceView panel;
     private long handle;
     private final FrameClock frames = new FrameClock();
@@ -64,6 +67,7 @@ public final class ObservatoryActivity extends Activity implements
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        if (weather != null) weather.cache = getFilesDir().toPath();
         handle = create();
         if (handle == 0) { finish(); return; }
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -88,6 +92,7 @@ public final class ObservatoryActivity extends Activity implements
         panel.setOnTouchListener(this::onTouch);
         setContentView(root);
         connect = state == null && getIntent().getBooleanExtra("studio", false);
+        updateRefreshPreference();
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -106,6 +111,15 @@ public final class ObservatoryActivity extends Activity implements
                 View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
     }
 
+    private void updateRefreshPreference() {
+        if (!PACE_FRAMES) return;
+        // Request two refreshes per frame locally. Android can choose
+        // another rate; Studio controls its own presentation cadence.
+        WindowManager.LayoutParams params = getWindow().getAttributes();
+        params.preferredRefreshRate = link == null ? 60 : 0;
+        getWindow().setAttributes(params);
+    }
+
     private void schedule() {
         schedule(0);
     }
@@ -117,14 +131,18 @@ public final class ObservatoryActivity extends Activity implements
         if (connect) {
             connect = false;
             link = new Link();
+            updateRefreshPreference();
             link.start();
         } else clock.postFrameCallbackDelayed(this, delayMillis);
     }
 
     private void stopLink() {
         if (picker != null) picker.dismiss();
-        if (link != null) link.cancel();
-        link = null;
+        if (link != null) {
+            link.cancel();
+            link = null;
+            updateRefreshPreference();
+        }
         frames.reset();
         finger = -1;
         contacts.clear();
@@ -161,24 +179,41 @@ public final class ObservatoryActivity extends Activity implements
         stopLink();
         schedule();
     }
+
+    private float refreshRate() {
+        Display display = panel.getDisplay();
+        return display == null ? 60 : display.getRefreshRate();
+    }
+
     @Override public void doFrame(long now) {
         if (!running || !ready || link != null) return;
-        if (!frames.due(now)) { schedule(); return; }
-        float dt = frames.advance(now, finger >= 0 || contacts.pending());
+        boolean touching = finger >= 0 || contacts.pending();
+        boolean paced = PACE_FRAMES && frames.paced(now, touching);
+        if (!frames.due(now) || (paced && !frames.onBeat(now, refreshRate()))) {
+            schedule();
+            return;
+        }
+        float dt = frames.advance(now, touching);
+        long wall = System.currentTimeMillis()/1000L;
         int utc = 0, failed = 0;
         if (weather != null) {
-            utc = (int)(System.currentTimeMillis()/60000L);
+            utc = (int)(wall/60);
             WeatherFeeds.Result result;
             while ((result = weather.ready.poll()) != null)
                 weather.complete(result, update(handle, utc, result.packet));
             failed = weather.failed;
         }
-        long status = draw(handle, panel.getHolder().getSurface(), dt, contacts.sample(), utc, failed);
+        long status = draw(handle, panel.getHolder().getSurface(), dt, contacts.sample(),
+                           utc, (int)(wall%60), failed, paced);
         int request = (int)status & ~REUSED;
         if (weather != null && request != 0) weather.request(request);
         int ticket = (int)(status >>> 32);
         if (ticket != 0) address(ticket);
-        schedule(frames.delayMillis((status & REUSED) != 0));
+        boolean reused = (status & REUSED) != 0;
+        long delay = frames.delayMillis(reused);
+        if (reused && !touching && (request >>> WeatherFeeds.GP) != 0)
+            delay = FrameClock.untilSecond(wall, System.currentTimeMillis());
+        schedule(delay);
     }
 
     private void showPicker(AlertDialog dialog, int ticket) {

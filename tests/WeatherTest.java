@@ -16,7 +16,49 @@ public final class WeatherTest {
         return new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
     }
 
+    private static void checkPacing() {
+        FrameClock clock = new FrameClock();
+        long now = 1_000_000_000L;
+        if (clock.paced(now, false)) throw new AssertionError("Deferred first frame");
+        clock.advance(now, false);
+        // Switch rates without restarting the clock. Include early refreshes
+        // and a missed beat: the next interval starts at the actual draw.
+        for (int hz : new int[]{60, 90, 120, 60}) {
+            int slots = hz / 30;
+            for (long period : new long[]{1_000_000_000L / hz, 981_450_000L / hz}) {
+                for (int i = 1; i <= slots; ++i) {
+                    now += period;
+                    if (!clock.paced(now, false) || clock.onBeat(now, hz) != (i == slots))
+                        throw new AssertionError("Wrong refresh at " + hz + " Hz: " + i);
+                }
+                clock.advance(now, false);
+                now += (slots + 1) * period;
+                if (!clock.onBeat(now, hz)) throw new AssertionError("Missed beat");
+                float elapsed = clock.advance(now, false);
+                if (Math.abs(elapsed - (slots + 1) * period * 1e-9) > .000001)
+                    throw new AssertionError("Lost elapsed time");
+                clock.delayMillis(false);
+            }
+        }
+        if (clock.onBeat(now + 16_666_667L, Float.NaN) || !clock.onBeat(now + 33_333_333L, 0))
+            throw new AssertionError("Invalid refresh rate fallback");
+        now += 16_666_667L;
+        if (!clock.due(now) || clock.paced(now, true)) throw new AssertionError("Deferred touch");
+        clock.advance(now, true);
+        if (clock.paced(now + 250_000_000L, false) || !clock.paced(now + 250_000_001L, false))
+            throw new AssertionError("Touch grace period");
+        clock.reset();
+        clock.advance(now, false);
+        if (!clock.paced(now + 33_333_333L, false) || clock.paced(now + 800_000_000L, false))
+            throw new AssertionError("Pacing after reset or idle");
+        if (FrameClock.untilSecond(89, 89250)!=750 || FrameClock.untilSecond(89, 90001)!=0 ||
+                FrameClock.untilSecond(89, 1000)!=1000)
+            throw new AssertionError("Retained UTC tick and wall clock jumps");
+        System.out.println("PASS: Android refresh pacing, overruns, touch bypass and idle wake-up");
+    }
+
     public static void main(String[] args) throws Exception {
+        checkPacing();
         FrameClock clock = new FrameClock();
         long now = 1000000000L;
         if (!clock.due(now) || clock.advance(now, false) != 0 || clock.delayMillis(false) != 0)
@@ -83,7 +125,7 @@ public final class WeatherTest {
             // Non-array provider response.
         }
         System.out.println("PASS: Android offline coordinate parsing and address matches");
-        for (int i = 0; i < 6; ++i) {
+        for (int i = 0; i < 6+WeatherFeeds.NORAD.length; ++i) {
             byte[] packet = WeatherFeeds.decode(i, read(root.resolve(i + ".txt")));
             if (!Arrays.equals(packet, Files.readAllBytes(root.resolve(i + ".bin"))))
                 throw new AssertionError("Different weather bytes for product " + i);
@@ -104,9 +146,16 @@ public final class WeatherTest {
                 throw new AssertionError("Independent retry");
             if (w.begin(0, 3600000) != 0 || w.begin(3, 3600000) != 1)
                 throw new AssertionError("Expired while inactive");
+            int kind = WeatherFeeds.GP+WeatherFeeds.NORAD.length-1;
+            int mask = 1<<kind;
+            if (w.begin(mask, 20)!=mask || w.begin(mask, 21)!=0)
+                throw new AssertionError("Duplicate GP request");
+            w.complete(new WeatherFeeds.Result(kind, new byte[73], 1000, true), true);
+            if ((w.failed&mask)==0 || w.begin(mask, 21600999)!=0 || w.begin(mask, 21601000)!=mask)
+                throw new AssertionError("Failed GP refresh must preserve the retry interval");
         } finally {
             w.close();
         }
-        System.out.println("PASS: six byte-identical Java/Python products, invalid data and refresh timing");
+        System.out.println("PASS: byte-identical Java/Python NOAA and orbit products, invalid data and refresh timing");
     }
 }
