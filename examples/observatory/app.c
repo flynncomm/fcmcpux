@@ -5,6 +5,9 @@
 #include "gazetteer.h"
 #include "observer.h"
 #include "weather.h"
+#ifdef FCM_GLOBE_VULKAN
+#include "android/globe.h"
+#endif
 #include <math.h>
 #include <stdio.h>
 
@@ -92,7 +95,6 @@ static bool is_land(int u, int v)
 }
 
 typedef struct {
-    const Weather *data;
     int layer;
     bool visible;
     float east, north, forward;
@@ -109,7 +111,8 @@ static uint32_t heat(int layer, float u)
     return fcm_mix(colors[layer][i],colors[layer][i+1],u-i);
 }
 
-static uint32_t weather_pixel(const Overlay *map, uint32_t base, float u, float v, float light)
+static uint32_t weather_pixel(const Weather *w, const Overlay *map, uint32_t base,
+                              float u, float v, float light)
 {
     /* Separate the gold day/night boundary from the model color scale. */
     float edge = fabsf(light);
@@ -118,7 +121,7 @@ static uint32_t weather_pixel(const Overlay *map, uint32_t base, float u, float 
         base = fcm_mix(base,0xffb661,glow*glow*.72f);
     }
     if (!map->visible || map->layer==SURFACE) return base;
-    float value = weather_sample(map->data,map->layer,(u-256)*(360.f/512), (128-v)*(360.f/512));
+    float value = weather_sample(w,map->layer,(u-256)*(360.f/512), (128-v)*(360.f/512));
     if (!(value>0)) return base;
     float level = map->layer==AURORA ? sqrtf(value*.01f) : value/30;
     return fcm_mix(base,heat(map->layer,level),fminf(.95f,value*.19f+.08f));
@@ -127,25 +130,48 @@ static uint32_t weather_pixel(const Overlay *map, uint32_t base, float u, float 
 /* Orthographic globe. Use screen-space derivatives of longitude to fade
  * the grid toward the poles, and the limb normal for the atmosphere. */
 static void earth(FcmCanvas *c, const FcmTheme *t, int cx, int cy, int r, float lon, float tilt,
-                  const Overlay *map)
+                  const Weather *weather, const Overlay *map)
 {
     float sn = sinf(tilt), cs = cosf(tilt);
+    uint32_t water = fcm_mix(t->background,t->secondary,.105f);
+    uint32_t coast = fcm_mix(t->accent,WHITE,.32f);
+    int radius = r * RASTER_SCALE;
+#ifdef FCM_GLOBE_VULKAN
+    GlobeParams params = {
+        .radius=radius, .layer=!map ? -1 : map->visible ? map->layer : SURFACE,
+        .longitude=lon, .sine=sn, .cosine=cs,
+        .east=map ? map->east : 0, .north=map ? map->north : 0, .forward=map ? map->forward : 0,
+        .water=water, .coast=coast, .secondary=t->secondary, .accent=t->accent, .background=t->background
+    };
+    bool pending = globe_submit(weather->gpu,&params,weather,land);
+#endif
     /* The outer 14 rings round to alpha <= 2/256, which cannot move
      * even a six-bit channel by half a step. */
     for (int i = 38; i > 0; --i) {
         float a = .25f * expf(-i*.085f);
         fcm_circle(c,cx,cy,r+i,2,t->secondary,a);
     }
-    uint32_t water = fcm_mix(t->background,t->secondary,.105f);
-    uint32_t coast = fcm_mix(t->accent,WHITE,.32f);
-    for (int j = -r; j <= r; ++j) {
-        float y = -(float)j/r, q = fmaxf(0,1-y*y);
-        int w = (int)(r * sqrtf(q));
-        uint16_t *row = c->frame.pixels + (cy+j)*VIEW_W + cx;
+#ifdef FCM_GLOBE_VULKAN
+    const uint16_t *disk = pending ? globe_finish(weather->gpu) : NULL;
+#endif
+    /* Unlike canvas strokes, the globe writes directly to the frame. Sample
+     * the projection, illumination and weather at every physical pixel. */
+    for (int j = -radius; j <= radius; ++j) {
+        float y = -(float)j/radius, q = fmaxf(0,1-y*y);
+        int w = (int)(radius * sqrtf(q));
+        uint16_t *row = c->frame.pixels + (cy*RASTER_SCALE+j)*c->frame.stride + cx*RASTER_SCALE;
+#ifdef FCM_GLOBE_VULKAN
+        if (disk) {
+            /* Both paths use the same silhouette, including the two poles. */
+            const uint16_t *src = disk + (j+radius)*(2*radius+1) + radius;
+            memcpy(row-w,src-w,(2*w+1)*sizeof *row);
+            continue;
+        }
+#endif
         /* Points mirrored across the vertical axis share depth and latitude.
          * Keep a separate light, surface and weather sample at each point. */
         for (int off = 0; off <= w; ++off) {
-            float dx = (float)off/r, z = sqrtf(fmaxf(0,q-dx*dx));
+            float dx = (float)off/radius, z = sqrtf(fmaxf(0,q-dx*dx));
             float north = y*cs+z*sn, forward = z*cs-y*sn;
             float delta = atan2f(dx,forward);
             float v = 128 - asinf(limit(north,-1,1)) * (512/TAU);
@@ -180,7 +206,7 @@ static void earth(FcmCanvas *c, const FcmTheme *t, int cx, int cy, int r, float 
                 rgb = fcm_mix(rgb,t->accent,(.48f+sun*.47f)*limb*limb*limb);
                 if (map) {
                     rgb = fcm_mix(t->background,rgb,.43f+.44f*sun+limb*.16f);
-                    rgb = weather_pixel(map,rgb,u,v,light);
+                    rgb = weather_pixel(weather,map,rgb,u,v,light);
                 }
                 row[left ? -off : off] = fcm_rgb565(rgb);
             }
@@ -277,7 +303,7 @@ static void orbit_label(FcmCanvas *c, const FcmTheme *t, float x, int y, int siz
     type(c,x,y,size,ink,label);
 }
 
-static void globe(FcmStage *s, Observatory *o, const FcmTheme *t)
+static void globe(FcmStage *s, Observatory *o, const FcmTheme *t, const Weather *weather)
 {
     FcmCanvas *c = &s->canvas;
     int r=orbit_radius(s);
@@ -290,7 +316,7 @@ static void globe(FcmStage *s, Observatory *o, const FcmTheme *t)
                  1,t->muted,i%15 ? .38f : .85f);
     }
     tracks(c,t,o,r,false);
-    earth(c,t,EARTH_X,EARTH_Y,r,longitude,tilt,NULL);
+    earth(c,t,EARTH_X,EARTH_Y,r,longitude,tilt,weather,NULL);
     Nearby cities[PLACE_ROWS];
     int count=o->manual ? place_cities(c,o->earth,EARTH_X,EARTH_Y,r,cities) : 0;
     tracks(c,t,o,r,true);
@@ -756,14 +782,14 @@ static void weather_view(FcmStage *s, MapView *m, const FcmTheme *t, Weather *w,
     move_map(s,m,r,fcm_region(s,weather_map_region,407,65,450,406));
     float lon = 0, lat = 0;
     if (w->now) subsolar(w->now,&lon,&lat);
-    Overlay map = {w,layer,available(w,layer),cosf(lat)*sinf(lon-m->lon),
+    Overlay map = {layer,available(w,layer),cosf(lat)*sinf(lon-m->lon),
                    sinf(lat),cosf(lat)*cosf(lon-m->lon)};
     for (int i=0; i<120; ++i) {
         float dx = cosf(i*TAU/120), dy = sinf(i*TAU/120);
         int end = i%10 ? 197 : 203;
         fcm_line(c,WX_X+194*dx,WX_Y+194*dy,WX_X+end*dx,WX_Y+end*dy,1,t->muted,i%10?.45f:1);
     }
-    earth(c,t,WX_X,WX_Y,r,m->lon,m->lat,w->now ? &map : NULL);
+    earth(c,t,WX_X,WX_Y,r,m->lon,m->lat,w,w->now ? &map : NULL);
     if (w->now) {
         fcm_line(c,413,94,427,94,2,0xffb661,1);
         type(c,435,90,9,t->muted,"DAY/NIGHT");
@@ -920,9 +946,9 @@ void site_globe(FcmCanvas *c, const FcmTheme *t, const Weather *w, Site center,
     float lon=(float)center.lon*DEG, lat=(float)center.lat*DEG;
     float sun_lon, sun_lat;
     subsolar(w->now,&sun_lon,&sun_lat);
-    Overlay light={w,0,false,cosf(sun_lat)*sinf(sun_lon-lon),
+    Overlay light={0,false,cosf(sun_lat)*sinf(sun_lon-lon),
                    sinf(sun_lat),cosf(sun_lat)*cosf(sun_lon-lon)};
-    earth(c,t,x,y,radius,lon,lat,w->now ? &light : NULL);
+    earth(c,t,x,y,radius,lon,lat,w,w->now ? &light : NULL);
 }
 
 static void location(FcmStage *s, Observatory *o, Weather *w)
@@ -1006,7 +1032,7 @@ static void observatory(FcmStage *s, void *state, Weather *weather)
     }
     if (o->page==0 && !o->editor.open) {
         telemetry(s,o,t);
-        globe(s,o,t);
+        globe(s,o,t,weather);
     } else if (o->page==3) {
         if (!o->editor.open) weather_view(s,&o->map,t,weather,o->site);
     } else if (o->page>0) instrument(s,o,t);

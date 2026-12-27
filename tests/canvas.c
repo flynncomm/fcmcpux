@@ -2,6 +2,9 @@
 #include "weather.h"
 #include "observer.h"
 #include "gazetteer.h"
+#ifdef FCM_GLOBE_VULKAN
+#include "android/globe.h"
+#endif
 #include "require_assert.h"
 #include <limits.h>
 #include <math.h>
@@ -20,12 +23,13 @@ static void paint(FcmCanvas *c)
     fcm_label(c,4,8,10,1.5f,1,0xf7e2c3,"A1 / 10%");
     const float trace[] = {0,.1f,NAN,-3,5,.8f};
     fcm_scope(c,-2,0,80,56,trace,6,0x70ff70,.65f);
-    assert(c->left == 0 && c->right == 79 && c->top == 4 && c->bottom == 47);
+    assert(c->left == 0 && c->right == 79*RASTER_SCALE &&
+           c->top == 4*RASTER_SCALE && c->bottom == 47*RASTER_SCALE);
 }
 
 static void geometry(void)
 {
-    enum { W=81, H=53, S=90 };
+    enum { W=81*RASTER_SCALE, H=53*RASTER_SCALE, S=W+9 };
     uint16_t a[H*S], b[W*S];
     for (size_t i=0; i<H*S; ++i) a[i] = 0xf81f;
     for (size_t i=0; i<W*S; ++i) b[i] = 0xf81f;
@@ -46,7 +50,7 @@ static void geometry(void)
         for (int x=0; x<W; ++x) {
             assert(a[y*S+x] == b[x*S+H-1-y]);
             if (a[y*S+x] != 0xf81f) {
-                assert(y>=4 && y<47 && x<79);
+                assert(y>=4*RASTER_SCALE && y<47*RASTER_SCALE && x<79*RASTER_SCALE);
                 ++changed;
             }
         }
@@ -54,7 +58,7 @@ static void geometry(void)
     }
     for (int x=0; x<W; ++x)
         for (int i=H; i<S; ++i) assert(b[x*S+i] == 0xf81f);
-    assert(changed>3000);
+    assert(changed>3000*RASTER_SCALE*RASTER_SCALE);
     assert(fcm_canvas(&c,fa));
     fcm_clip(&c,INT_MIN,INT_MIN,INT_MAX,INT_MAX);
     assert(c.right==0 && c.bottom==0);
@@ -75,7 +79,9 @@ static void geometry(void)
     assert(fcm_mix(1,2,-1)==1 && fcm_mix(1,2,3)==2);
     assert(fcm_rgb565(0xc0ffff)==0xc7ff);
     fcm_box(&c,0,0,2,3,0,0,0xffffff,1);
-    assert(!a[0] && a[S]==0x8410 && a[2*S]==0xffff);
+    assert(!a[0] && a[(3*RASTER_SCALE-1)*S]==0xffff);
+    if (RASTER_SCALE==1) assert(a[S]==0x8410);
+    else for (int y=1; y<6; ++y) assert(a[(y-1)*S]<a[y*S]);
     assert(fcm_text_width("AB",10,1)==15 && fcm_text_width("",10,1)==0);
     for (int i=1; i<256; ++i) {
         char glyph[2] = {(char)i,0};
@@ -105,7 +111,7 @@ static uint32_t random_word(void)
  * contiguous span, wide stroke and reflected ring paths on textured pixels. */
 static void raster_paths(void)
 {
-    enum { N=127, S=133 };
+    enum { N=127*RASTER_SCALE, S=N+6 };
     uint16_t plain[N*S], rotated[N*S];
     FcmCanvas c[2];
     assert(fcm_canvas(c,(FcmFrame){plain,N*S,S,N,N,false}));
@@ -298,7 +304,7 @@ static void simulation_time(void)
     fcm_end(&s);
 }
 
-static uint16_t a[VIEW_PIXELS], b[VIEW_PIXELS];
+static uint16_t a[RASTER_PIXELS], b[RASTER_PIXELS];
 static uint8_t data[MAX_FRAME];
 static Weather weather;
 
@@ -486,9 +492,11 @@ static void places(void)
     assert(fcm_canvas(&c,view_frame(a)));
     place_shores(&c,boston,200,600,270,150,0xffffff);
     assert(c.calls>100);
-    for (int y=0; y<VIEW_H; ++y)
-        for (int x=0; x<VIEW_W; ++x)
-            if (a[y*VIEW_W+x]) assert((x-600)*(x-600)+(y-270)*(y-270)<152*152);
+    for (int y=0; y<RASTER_H; ++y)
+        for (int x=0; x<RASTER_W; ++x) {
+            int dx=x-600*RASTER_SCALE, dy=y-270*RASTER_SCALE;
+            if (a[y*RASTER_W+x]) assert(dx*dx+dy*dy<152*152*RASTER_SCALE*RASTER_SCALE);
+        }
 }
 
 /* Press a named key in a fresh stage. Only the persistent editor state
@@ -685,7 +693,7 @@ static void sky_touch(FcmStage *s, SkyView *v, int x, int y, bool down)
     assert(fcm_begin(s,view_frame(a),in));
     sky_view(s,v,fcm_theme(0),NULL);
     fcm_end(s);
-    assert(!s->overflow && s->canvas.right==VIEW_W && s->canvas.bottom==VIEW_H);
+    assert(!s->overflow && s->canvas.right==RASTER_W && s->canvas.bottom==RASTER_H);
 }
 
 static void sky_tap(FcmStage *s, SkyView *v, int x, int y)
@@ -696,9 +704,9 @@ static void sky_tap(FcmStage *s, SkyView *v, int x, int y)
 
 static bool changed(int x, int y, int w, int h)
 {
-    for (int row=y; row<y+h; ++row) {
-        int offset=row*VIEW_W+x;
-        if (memcmp(a+offset,b+offset,(size_t)w*sizeof *a)) return true;
+    for (int row=y*RASTER_SCALE; row<(y+h)*RASTER_SCALE; ++row) {
+        int offset=row*RASTER_W+x*RASTER_SCALE;
+        if (memcmp(a+offset,b+offset,(size_t)w*RASTER_SCALE*sizeof *a)) return true;
     }
     return false;
 }
@@ -897,24 +905,59 @@ static void products(void)
     memset(w,0,sizeof *w);
 }
 
+static void check_tiles(void)
+{
+    for (int y=0; y<RASTER_H; ++y)
+        for (int x=0; x<RASTER_W; ++x)
+            assert(b[y*RASTER_W+x]==a[(y/RASTER_SCALE)*VIEW_W+x/RASTER_SCALE]);
+}
+
 static void tiles(void)
 {
+    static uint16_t previous[VIEW_PIXELS];
+    assert(MAP_BYTES==203 && MAX_FRAME==1296203);
     for (int i=0; i<VIEW_PIXELS; ++i) a[i]=(uint16_t)(i*13);
     size_t n = encode_tiles(data,a,NULL);
-    assert(n==MAX_FRAME && apply_tiles(b,data,n,true) && !memcmp(a,b,sizeof a));
-    assert(encode_tiles(data,a,b)==MAP_BYTES && apply_tiles(b,data,MAP_BYTES,false));
+    assert(n==MAX_FRAME && apply_tiles(b,data,n,true));
+    check_tiles();
+    memcpy(previous,a,sizeof previous);
+    assert(encode_tiles(data,a,previous)==MAP_BYTES && apply_tiles(b,data,MAP_BYTES,false));
     assert(!apply_tiles(b,data,MAP_BYTES,true));
     a[0] ^= 1;
     a[VIEW_W*TILE+TILE] ^= 1;
     a[VIEW_PIXELS-1] ^= 1;
-    n = encode_tiles(data,a,b);
+    n = encode_tiles(data,a,previous);
     assert(n==MAP_BYTES+3*TILE_BYTES);
     assert(!apply_tiles(b,data,n-1,false) && !apply_tiles(b,data,n+1,false));
     assert(!apply_tiles(b,data,n,true) && b[0]==0);
     data[MAP_BYTES-1] |= 128;
     assert(!apply_tiles(b,data,n,false) && b[0]==0);
     data[MAP_BYTES-1] &= 127;
-    assert(apply_tiles(b,data,n,false) && !memcmp(a,b,sizeof a));
+    assert(apply_tiles(b,data,n,false));
+    check_tiles();
+}
+
+static void native_globe(void)
+{
+    /* A 2x surface alone is insufficient. Require detail within 2x2 blocks
+     * inside the globe and leave every word of the row padding untouched. */
+    enum { S=RASTER_W+16, CX=RASTER_W/2, CY=RASTER_H/2, HALF=100*RASTER_SCALE };
+    uint16_t *pixels=calloc(S*RASTER_H,sizeof *pixels);
+    FcmCanvas c;
+    assert(pixels && fcm_canvas(&c,(FcmFrame){pixels,S*RASTER_H,S,RASTER_W,RASTER_H,false}));
+    site_globe(&c,fcm_theme(0),&weather,(Site){35,-100,true},600,270,150);
+    int detail=0;
+    for (int y=0; y<RASTER_H; ++y) {
+        uint16_t *row=pixels+y*S;
+        for (int x=RASTER_W; x<S; ++x) assert(!row[x]);
+        if (y<CY-HALF || y>=CY+HALF || y%2) continue;
+        for (int x=CX-HALF; x<CX+HALF; x+=2) {
+            assert(row[x] && row[x+1] && row[x+S] && row[x+S+1]);
+            if (row[x]!=row[x+1] || row[x]!=row[x+S]) ++detail;
+        }
+    }
+    assert(detail>0);
+    free(pixels);
 }
 
 static void scene(void)
@@ -942,8 +985,10 @@ static void scene(void)
                     if (!strcmp(s.regions[i].id,regions[page+1])) found = true;
                 assert(found);
                 assert((weather.request!=0)==(page==3));
-                size_t n = encode_tiles(data,a,b);
-                assert(apply_tiles(b,data,n,false) && !memcmp(a,b,sizeof a));
+                if (RASTER_SCALE==1) {
+                    size_t n = encode_tiles(data,a,b);
+                    assert(apply_tiles(b,data,n,false) && !memcmp(a,b,sizeof a));
+                }
             }
         }
     }
@@ -960,6 +1005,83 @@ static bool render(FcmStage *s, void *state, FcmTouch touch)
     s->retained=!s->inspecting;
     return s->reused;
 }
+
+#ifdef FCM_GLOBE_VULKAN
+/* Exercise the native dispatch boundary on a host without a Vulkan driver.
+ * Return a recognizable disk, or fail after the CPU has drawn the halo. */
+struct GlobeGpu {
+    bool pending, fail;
+    int layer, submissions;
+    uint16_t disk[769*769];
+};
+
+bool globe_submit(GlobeGpu *gpu, const GlobeParams *p, const Weather *w,
+                  const unsigned char land[static 16384])
+{
+    if (!gpu) return false;
+    assert(!gpu->pending && gpu==w->gpu && land);
+    assert(p->radius>0 && p->radius<=384 && fabsf(hypotf(p->sine,p->cosine)-1)<.00001f);
+    gpu->layer=p->layer;
+    gpu->pending=true;
+    ++gpu->submissions;
+    return true;
+}
+
+const uint16_t *globe_finish(GlobeGpu *gpu)
+{
+    assert(gpu->pending);
+    gpu->pending=false;
+    return gpu->fail ? NULL : gpu->disk;
+}
+
+static void gpu_globe(void)
+{
+    static GlobeGpu gpu;
+    const Site center={35,-100,true};
+    FcmCanvas c;
+    memset(&weather,0,sizeof weather);
+    memset(a,0,sizeof a);
+    memset(b,0,sizeof b);
+    assert(fcm_canvas(&c,view_frame(a)));
+    site_globe(&c,fcm_theme(0),&weather,center,600,270,150);
+    weather.gpu=&gpu;
+    gpu.fail=true;
+    assert(fcm_canvas(&c,view_frame(b)));
+    site_globe(&c,fcm_theme(0),&weather,center,600,270,150);
+    assert(!gpu.pending && gpu.submissions==1 && gpu.layer==-1 && !memcmp(a,b,sizeof a));
+    gpu.fail=false;
+    for (int i=0; i<769*769; ++i) gpu.disk[i]=(uint16_t)i;
+    memset(b,0,sizeof b);
+    site_globe(&c,fcm_theme(0),&weather,center,600,270,150);
+    int r=150*RASTER_SCALE;
+    for (int y=-r; y<=r; ++y) {
+        for (int x=-r; x<=r; ++x) {
+            size_t k=(270*RASTER_SCALE+y)*RASTER_W+600*RASTER_SCALE+x;
+            if (x*x+y*y<(r-4)*(r-4)) assert(b[k]==gpu.disk[(r+y)*(2*r+1)+r+x]);
+            if (x*x+y*y>r*r) assert(b[k]==a[k]);
+        }
+    }
+    void *state=calloc(1,fcm_app.state_size);
+    assert(state);
+    FcmStage s={0};
+    weather.now=29969454;
+    const FcmTouch up={0};
+    assert(!render(&s,state,up) && gpu.layer==-1);
+    assert(!render(&s,state,(FcmTouch){850,30,true}) && gpu.layer==SURFACE); /* unloaded */
+    weather.at[AURORA]=weather.at[RADIO]=weather.now;
+    ++weather.generation;
+    assert(!render(&s,state,up) && gpu.layer==AURORA);
+    assert(!render(&s,state,(FcmTouch){215,135,true}) && gpu.layer==RADIO);
+    weather.now+=16;
+    assert(!render(&s,state,up) && gpu.layer==SURFACE); /* stale */
+    for (int i=0; i<30 && !s.reused; ++i) render(&s,state,up);
+    int before=gpu.submissions;
+    assert(s.reused && render(&s,state,up) && !gpu.pending && gpu.submissions==before);
+    free(state);
+    memset(&weather,0,sizeof weather);
+    puts("PASS: globe dispatch, halo, CPU retry, weather availability and retained frames");
+}
+#endif
 
 static void hold_frames(void)
 {
@@ -1051,6 +1173,7 @@ int main(void)
     simulation_time();
     products();
     tiles();
+    if (RASTER_SCALE==2) native_globe();
     astronomy();
     observer_geometry();
     places();
@@ -1060,6 +1183,9 @@ int main(void)
     sky_layers();
     sky_controls();
     scene();
+#ifdef FCM_GLOBE_VULKAN
+    gpu_globe();
+#endif
     hold_frames();
     stationary_frames();
     puts("PASS: canvas, clipping, input, inspection, tile deltas, weather grids and Observatory");

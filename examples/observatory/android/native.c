@@ -1,5 +1,8 @@
 #include "../tiles.h"
 #include "../weather.h"
+#ifdef FCM_GLOBE_VULKAN
+#include "globe.h"
+#endif
 #include <android/native_window_jni.h>
 #include <stdlib.h>
 
@@ -9,7 +12,7 @@
 typedef struct {
     FcmStage stage;
     Weather *weather;
-    uint16_t pixels[VIEW_PIXELS];
+    uint16_t pixels[RASTER_PIXELS];
     void *state;
     bool posted;
 } View;
@@ -18,7 +21,7 @@ JNIEXPORT jint METHOD(options)(JNIEnv *env, jclass cls)
 {
     (void)env;
     (void)cls;
-    return FCM_APP_WEATHER | (FCM_APP_USB_BUTTON << 1);
+    return FCM_APP_WEATHER | (FCM_APP_USB_BUTTON << 1) | ((RASTER_SCALE == 2) << 2);
 }
 
 JNIEXPORT jlong METHOD(create)(JNIEnv *env, jclass cls)
@@ -36,6 +39,9 @@ JNIEXPORT jlong METHOD(create)(JNIEnv *env, jclass cls)
         free(v);
         return 0;
     }
+#ifdef FCM_GLOBE_VULKAN
+    v->weather->gpu = globe_create();
+#endif
     return (jlong)(uintptr_t)v;
 }
 
@@ -45,6 +51,9 @@ JNIEXPORT void METHOD(destroy)(JNIEnv *env, jclass cls, jlong handle)
     (void)cls;
     View *v = (View *)(uintptr_t)handle;
     if (v) {
+#ifdef FCM_GLOBE_VULKAN
+        globe_destroy(v->weather->gpu);
+#endif
         free(v->state);
         free(v->weather);
     }
@@ -69,14 +78,14 @@ static bool present(JNIEnv *env, jobject surface, const uint16_t *pixels)
     ANativeWindow_Buffer b;
     bool ok = ANativeWindow_lock(window, &b, NULL) == 0;
     if (ok) {
-        ok = b.width == VIEW_W && b.height == VIEW_H && b.stride >= VIEW_W;
+        ok = b.width == RASTER_W && b.height == RASTER_H && b.stride >= RASTER_W;
         if (ok && b.format == WINDOW_FORMAT_RGB_565) {
-            for (int y = 0; y < VIEW_H; ++y)
-                memcpy((uint16_t *)b.bits + y*b.stride, pixels + y*VIEW_W, VIEW_W*2);
+            for (int y = 0; y < RASTER_H; ++y)
+                memcpy((uint16_t *)b.bits + y*b.stride, pixels + y*RASTER_W, RASTER_W*2);
         } else if (ok && (b.format == WINDOW_FORMAT_RGBA_8888 || b.format == WINDOW_FORMAT_RGBX_8888)) {
-            for (int y = 0; y < VIEW_H; ++y) {
+            for (int y = 0; y < RASTER_H; ++y) {
                 uint32_t *line = (uint32_t *)b.bits + y*b.stride;
-                for (int x = 0; x < VIEW_W; ++x) {
+                for (int x = 0; x < RASTER_W; ++x) {
                     unsigned p = *pixels++;
                     line[x] = 0xff000000u | ((p & 31)*255/31 << 16)
                         | (((p >> 5) & 63)*255/63 << 8) | ((p >> 11)*255/31);

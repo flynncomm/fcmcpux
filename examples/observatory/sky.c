@@ -425,19 +425,28 @@ static void ground(FcmCanvas *c, SkyBasis view, float k, const Horizon *h)
 {
     SkyVector up=h->axes.sight;
     float a=dot3(up,view.sight), b=-2*dot3(up,view.east), d=-2*dot3(up,view.north);
-    for (int y=0; y<VIEW_H; ++y) {
-        float v=(y-CY)/k, base=a*(1-v*v)+d*v;
+    /* Work in physical scanlines. Clip a logical fill to the exact span
+     * under the horizon, including half-unit boundaries at 2x. */
+    FcmCanvas span_canvas=*c;
+    k*=RASTER_SCALE;
+    for (int y=c->top; y<c->bottom; ++y) {
+        float v=(y-CY*RASTER_SCALE)/k, base=a*(1-v*v)+d*v;
         int start=-1;
-        for (int x=0; x<=VIEW_W; ++x) {
-            float u=(x-CX)/k;
-            if (x<VIEW_W && base+u*(b-a*u)<0) {
+        for (int x=c->left; x<=c->right; ++x) {
+            float u=(x-CX*RASTER_SCALE)/k;
+            if (x<c->right && base+u*(b-a*u)<0) {
                 if (start<0) start=x;
             } else if (start>=0) {
-                fcm_box(c,start,y,x-start,1,0,0x221636,0x221636,.65f);
+                span_canvas.left=start;
+                span_canvas.right=x;
+                span_canvas.top=y;
+                span_canvas.bottom=y+1;
+                fcm_box(&span_canvas,0,0,VIEW_W,VIEW_H,0,0x221636,0x221636,.65f);
                 start=-1;
             }
         }
     }
+    c->calls=span_canvas.calls;
     if (fabs(h->site.lat)<90) for (int i=0; i<8; ++i) {
         SkyPoint p;
         SkyVector ray=span(h->axes.north,h->axes.east,45*RAD*i);
@@ -467,6 +476,13 @@ static uint32_t star_color(const SkyObject *o)
                        fcm_mix(0xfff5dd,0xff8c52,(o->bv-.5f)*.72f);
 }
 
+static void pinpoint(FcmCanvas *c, SkyPoint p, uint32_t ink, float opacity)
+{
+    /* Keep the fractional projection for faint objects on the denser chart. */
+    if (RASTER_SCALE == 2) dot(c,p.x,p.y,.55f,ink,opacity);
+    else fcm_dot(c,(int)p.x,(int)p.y,ink,opacity);
+}
+
 static void marker(FcmCanvas *c, const SkyObject *o, SkyBasis view, SkyPoint p, const SkyView *v)
 {
     bool prominent=o->messier || *sky_name(o);
@@ -476,7 +492,7 @@ static void marker(FcmCanvas *c, const SkyObject *o, SkyBasis view, SkyPoint p, 
         uint32_t ink=star_color(o);
         if (r>1.6f) star(c,p.x,p.y,r,ink);
         else if (r>1 || detail || prominent) dot(c,p.x,p.y,r,ink,.95f);
-        else fcm_dot(c,(int)p.x,(int)p.y,ink,.6f);
+        else pinpoint(c,p,ink,.6f);
     } else if (sky_matches(o,GALAXIES)) {
         bool tilted=sky_matches(o,DISKS);
         uint32_t ink=tilted ? MINT : CYAN;
@@ -489,7 +505,7 @@ static void marker(FcmCanvas *c, const SkyObject *o, SkyBasis view, SkyPoint p, 
                 ring(c,p.x,p.y,u,(SkyPoint){-u.y*ratio,u.x*ratio},r,1,ink,.63f,12);
             }
             fcm_line(c,p.x-r*u.x,p.y-r*u.y,p.x+r*u.x,p.y+r*u.y,1,ink,prominent ? 1 : .64f);
-        } else fcm_dot(c,(int)p.x,(int)p.y,ink,v->filter==ALL_SKY ? .36f : .85f);
+        } else pinpoint(c,p,ink,v->filter==ALL_SKY ? .36f : .85f);
     } else {
         bool cluster=sky_matches(o,CLUSTERS);
         float r=prominent ? 4 : detail || v->filter!=ALL_SKY ? 2.8f : 1;

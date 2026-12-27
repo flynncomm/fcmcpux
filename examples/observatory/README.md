@@ -259,6 +259,29 @@ phone=REPLACE_WITH_SERIAL
 ./fcm dev -s "$phone"
 ```
 
+For the Moto G Power's full landscape resolution, run `./fcm build --render-scale 2`
+before deploying. This draws the bundled Observatory scene at 2400 × 1080,
+including the globe and text. The default `./fcm build` uses 1200 × 540.
+Both builds use the same app ID and touch coordinates. USB preview still
+receives 1200 × 540 frames from Studio.
+
+The 2× build uses Vulkan compute for the Orbit, Weather and location globes.
+The GPU projects the land mask, shades the disk and blends the aurora or
+HF radio grid when available. The CPU draws the glow while the GPU works,
+then copies the disk into the RGB565 frame and adds the rim and markers.
+Station reports, Sky and controls stay on the CPU. A retained frame skips
+both renderers. Studio, custom apps and the 1× build use the CPU throughout.
+
+The build compiles and validates `android/globe.comp` with the NDK's `glslc`
+and `spirv-val`. The CPU draws the first frames while a background thread
+prepares Vulkan. The device needs Vulkan 1.1, compute, 16-bit storage buffers
+and cached host-visible memory for acceleration. If setup or a dispatch
+fails, the app renders the globe in C for the rest of that activity.
+Check the `Observatory` log tag for the selected path. GPU floating-point
+rounding can change individual pixels, especially along coastlines. For
+CPU reference pixels or a build without Vulkan, use
+`./fcm build --render-scale 2 --cpu-only`.
+
 `-t TRANSPORT_ID` also works. The transport ID can change on reconnect.
 `deploy` installs the last built `examples/display/android/build/Observatory.apk`
 using `adb install -r`. All scenes built this way share the test app ID
@@ -338,7 +361,7 @@ to lift before accepting the next press. The app should draw a complete
 frame. By default Android reserves the lower right (`950 ≤ x < 1160`,
 `y ≥ 473`) for USB connection control.
 
-The Mac and Android adapters use a 1200 × 540 `FcmFrame`. Other targets can
+Studio and custom Android scenes use a 1200 × 540 `FcmFrame`. Other targets can
 use the graphics library independently with their own sizes, strides and
 clockwise rotation. Include `fcmcpux_stage.h` and compile `src/canvas.c`
 and `src/stage.c` with C11 and `-lm`, or link the macOS SDK. The caller

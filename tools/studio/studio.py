@@ -576,6 +576,11 @@ def main():
         p = commands.add_parser(name, help=help_text)
         if name != "deploy":
             p.add_argument("--app", type=Path, default=rt.DEFAULT_APP, help="C source or project directory (default: Observatory)")
+        if name == "build":
+            p.add_argument("--render-scale", type=int, default=1, choices=(1, 2),
+                           help="standalone Observatory: 1 = 1200x540 (default), 2 = 2400x1080")
+            p.add_argument("--cpu-only", action="store_true",
+                           help="omit Vulkan globe acceleration from a 2x Observatory build")
         if name in ("dev", "inspect", "deploy"):
             target = p.add_mutually_exclusive_group(required=name == "deploy")
             target.add_argument("-s", "--serial", help="ADB serial")
@@ -606,7 +611,10 @@ def main():
         elif args.command == "devices":
             subprocess.run([*adb(args), "devices", "-l"], check=True)
         elif args.command == "build":
-            subprocess.run([sys.executable, "-B", "apk.py", "observatory", args.app],
+            mode = "observatory-2x" if args.render_scale == 2 else "observatory"
+            if args.cpu_only and args.render_scale == 2:
+                mode = "observatory-2x-cpu"
+            subprocess.run([sys.executable, "-B", "apk.py", mode, args.app],
                            check=True, cwd=rt.ANDROID)
         elif args.command == "deploy":
             cmd = adb(args)

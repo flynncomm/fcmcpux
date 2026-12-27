@@ -69,6 +69,8 @@ def display_kit(work, version):
     assert "PASS: Android" in run("make", "check", cwd=android)
     assert "apk.py observatory" in run("make", "-n", "observatory", cwd=android)
     for item in ("examples/observatory/android/WeatherFeeds.java", "examples/observatory/android/Contacts.java",
+                 "examples/observatory/android/globe.h", "examples/observatory/android/globe.c",
+                 "examples/observatory/android/globe.comp",
                  "examples/observatory/android/FrameClock.java", "tools/studio/download.py",
                  "examples/observatory/android/Places.java", "tools/studio/places.py",
                  "examples/observatory/observer.c", "examples/observatory/observer.h",

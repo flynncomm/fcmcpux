@@ -25,6 +25,7 @@ OBSERVATORY = ("README.md", "app.c", "app.h", "fcm.json", "land.inc", "tiles.h",
                "sky.h", "sky.c", "catalog.c", "catalog.inc", "SKY.md", "observer.c", "observer.h",
                "locator.c", "gazetteer.h", "gazetteer.c", "gazetteer.inc", "PLACES.md",
                "android/AndroidManifest.xml", "android/native.c",
+               "android/globe.h", "android/globe.c", "android/globe.comp",
                "android/ObservatoryActivity.java", "android/WeatherFeeds.java", "android/Contacts.java",
                "android/FrameClock.java", "android/Places.java", "android/res/drawable/orbit.xml")
 DISPLAY = ("demo.c", "pattern.h", "nucleo/.gitignore", "nucleo/Makefile",

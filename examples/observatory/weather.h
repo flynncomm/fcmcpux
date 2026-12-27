@@ -30,6 +30,10 @@ typedef struct Weather {
     uint32_t flux[360]; /* GOES 0.1-0.8 nm, nW/m²; zero for missing minutes */
     Station stations[STATIONS];
     int count;
+#ifdef FCM_GLOBE_VULKAN
+    /* Per-view Android adapter resource, outside the replayable scene state. */
+    struct GlobeGpu *gpu;
+#endif
 } Weather;
 
 /* Great-circle distance in km. All coordinates are degrees, east positive. */

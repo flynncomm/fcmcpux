@@ -1,5 +1,14 @@
 #include "fcmcpux_canvas.h"
+#include <limits.h>
 #include <math.h>
+
+/* The optional 2x build keeps layout, gestures and text metrics in logical
+ * units. Scale only the raster primitives. Clips and storage are physical. */
+#ifdef FCM_CANVAS_2X
+enum { PIXEL = 2 };
+#else
+enum { PIXEL = 1 };
+#endif
 
 const FcmTheme *fcm_theme(unsigned index)
 {
@@ -30,10 +39,10 @@ static int clamp(int64_t v, int lo, int hi)
 
 void fcm_clip(FcmCanvas *c, int x, int y, int w, int h)
 {
-    c->left = clamp(x, 0, c->frame.width);
-    c->top = clamp(y, 0, c->frame.height);
-    c->right = clamp((int64_t)x + w, c->left, c->frame.width);
-    c->bottom = clamp((int64_t)y + h, c->top, c->frame.height);
+    c->left = clamp((int64_t)x * PIXEL, 0, c->frame.width);
+    c->top = clamp((int64_t)y * PIXEL, 0, c->frame.height);
+    c->right = clamp(((int64_t)x + w) * PIXEL, c->left, c->frame.width);
+    c->bottom = clamp(((int64_t)y + h) * PIXEL, c->top, c->frame.height);
 }
 
 uint16_t fcm_rgb565(uint32_t rgb)
@@ -88,13 +97,17 @@ static inline void plot(FcmCanvas *c, int x, int y, uint16_t ink, unsigned a)
 
 void fcm_dot(FcmCanvas *c, int x, int y, uint32_t ink, float opacity)
 {
+    if (PIXEL == 2) {
+        fcm_box(c,x,y,1,1,0,ink,ink,opacity);
+        return;
+    }
     ++c->calls;
     if (x >= c->left && x < c->right && y >= c->top && y < c->bottom)
         plot(c, x, y, fcm_rgb565(ink), alpha(opacity));
 }
 
 /* Ordered dithering keeps long, low-contrast gradients from visibly banding
- * in 5:6:5. Compute only four swatches per logical scanline. */
+ * in 5:6:5. Compute only four swatches per scanline. */
 static uint16_t shade(uint32_t rgb, int x, int y)
 {
     static const uint8_t bayer[] = {0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5};
@@ -110,17 +123,24 @@ void fcm_box(FcmCanvas *c, int x, int y, int w, int h, int r,
 {
     if (w < 1 || h < 1 || !(opacity > 0)) return;
     ++c->calls;
+    if (PIXEL == 2) {
+        /* Reject invisible or unrepresentable rectangles before doubling. */
+        if (x <= -w || y <= -h || x >= c->right || y >= c->bottom ||
+            w > INT_MAX/2 || h > INT_MAX/2) return;
+        x *= 2; y *= 2; w *= 2; h *= 2;
+        r = clamp((int64_t)r*2, 0, INT_MAX);
+    }
     int x0 = clamp(x, c->left, c->right), x1 = clamp((int64_t)x + w, x0, c->right);
     int y0 = clamp(y, c->top, c->bottom), y1 = clamp((int64_t)y + h, y0, c->bottom);
     r = clamp(r, 0, (w < h ? w : h) / 2);
     unsigned a = alpha(opacity);
     /* The waterfall paints thousands of narrow, constant-color spans.
-     * Compute the tint once and let the compiler blend four lanes together. */
-    if (!r && top==bottom && a<256 && !c->frame.clockwise && x1-x0==4) {
+     * Compute the tint once and let the compiler blend a whole span. */
+    if (!r && top==bottom && a<256 && !c->frame.clockwise && x1-x0==4*PIXEL) {
         Tint t=tint(fcm_rgb565(top),a);
         for (int j=y0; j<y1; ++j) {
             uint16_t *p=c->frame.pixels+(size_t)j*c->frame.stride+x0;
-            for (int i=0; i<4; ++i) p[i]=over(p[i],t);
+            for (int i=0; i<4*PIXEL; ++i) p[i]=over(p[i],t);
         }
         return;
     }
@@ -228,6 +248,7 @@ static inline void stroke(FcmCanvas *c, float x, float y, float x1, float y1,
 void fcm_line(FcmCanvas *c, float x, float y, float x1, float y1,
               float width, uint32_t rgb, float opacity)
 {
+    x *= PIXEL; y *= PIXEL; x1 *= PIXEL; y1 *= PIXEL; width *= PIXEL;
     if (!(width > 0 && opacity > 0) || !coord(width) || !coord(x) || !coord(y) ||
         !coord(x1) || !coord(y1)) return;
     ++c->calls;
@@ -245,16 +266,17 @@ static inline void pair(uint16_t *p, ptrdiff_t off, Tint t)
 
 void fcm_circle(FcmCanvas *c, float x, float y, float r, float w, uint32_t rgb, float opacity)
 {
+    x *= PIXEL; y *= PIXEL; r *= PIXEL; w *= PIXEL;
     if (!(r > 0 && w > 0 && opacity > 0) || !coord(x) || !coord(y) || !coord(r)) return;
     ++c->calls;
     uint16_t ink = fcm_rgb565(rgb);
     bool solid = w >= 2 * r;
     float outer = r + .5f + (solid ? 0 : w * .5f), inner = solid ? -1 : r - .5f - w * .5f;
     if (alpha(opacity)<=2) return; /* 2 * 63 < the rounding step of 128 */
-    if (w==2 && r>=32 && r<=512 && r==(int)r && x==(int)x && y==(int)y &&
+    if (w==2*PIXEL && r>=32 && r<=512 && r==(int)r && x==(int)x && y==(int)y &&
         x-outer>=c->left && x+outer<c->right && y-outer>=c->top && y+outer<c->bottom &&
         !c->frame.clockwise) {
-        /* Reflect just one octant for fully visible two-pixel rings. */
+        /* Reflect just one octant for fully visible two-unit rings. */
         ptrdiff_t s=(ptrdiff_t)c->frame.stride;
         uint16_t *p=c->frame.pixels + (size_t)y*c->frame.stride + (int)x;
         for (int j=0; j<=outer; ++j) {
@@ -298,7 +320,7 @@ void fcm_arc(FcmCanvas *c, float x, float y, float r, float start, float sweep,
              float width, uint32_t rgb, float opacity)
 {
     if (!coord(r) || !coord(start) || !coord(sweep) || sweep == 0 || r <= 0) return;
-    int n = (int)fminf(2048, fabsf(sweep) * sqrtf(r) * 1.5f) + 1;
+    int n = (int)fminf(2048, fabsf(sweep) * sqrtf(r * PIXEL) * 1.5f) + 1;
     float px = x + r * cosf(start), py = y + r * sinf(start);
     for (int i = 1; i <= n; ++i) {
         float a = start + sweep * (float)i / (float)n;

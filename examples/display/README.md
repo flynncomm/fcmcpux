@@ -20,11 +20,13 @@ For a phone, try the [Android touchscreen](#android-touchscreen).
 ## Studio and Observatory
 
 Run `./fcm dev` in the repository or the extracted kit to edit a C scene
-with live preview. [Observatory](../observatory/README.md) uses a
+with live preview. [Observatory](../observatory/README.md) defaults to a
 1200 × 540 RGB565 canvas, antialiased geometry, stroke lettering, five
-themes and an optional USB link. Build it with
+themes and an optional USB link. Build the default APK with
 `make -C examples/display/android observatory` using the Android tools
-below. Observatory has its own app ID and can coexist with Showcase.
+below. For 2400 × 1080 with [Vulkan globe acceleration](../observatory/README.md#on-an-android-phone),
+run `./fcm build --render-scale 2`. Observatory has its own app ID and can
+coexist with Showcase.
 Its **Sky** tab includes an offline chart and a rotatable comparison of
 galactic and solar planes. See `examples/observatory/SKY.md` for catalog
 credits and the separate CC BY-SA 4.0 data license.

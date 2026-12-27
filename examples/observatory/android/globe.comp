@@ -1,0 +1,117 @@
+#version 450
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+
+// Built twice: Orbit skips the solar lighting and weather tables entirely.
+layout(local_size_x=16, local_size_y=8) in;
+layout(push_constant) uniform GlobeParams {
+    int radius, layer;
+    float longitude, sine, cosine, east, north, forward;
+    uint water, coast, secondary, accent, background;
+} globe;
+layout(std430, binding=0) writeonly buffer Disk { uint16_t pixels[]; };
+layout(std430, binding=1) readonly buffer Atlas {
+    uint land[4096], oval[65160], radio[8100];
+};
+
+// Match fcm_mix's 256-step rounding before the final RGB565 conversion.
+uint blend(uint a, uint b, float f)
+{
+    uint n = uint(clamp(f,0.,1.)*256.+.5), m = 256u-n;
+    uint rb = (a&0xff00ffu)*m + (b&0xff00ffu)*n + 0x800080u;
+    uint g = (a&0xff00u)*m + (b&0xff00u)*n + 0x8000u;
+    return ((rb>>8)&0xff00ffu) | ((g>>8)&0xff00u);
+}
+
+bool dry(int x, int y)
+{
+    if (y<0 || y>=256) return false;
+    x &= 511;
+    return (land[y*16+x/32] & (1u<<(x&31))) != 0u;
+}
+
+#if WEATHER
+// Mirrors weather_sample and weather_pixel. Wrap longitude, clamp both
+// latitude rows, and sample D-RAP in tenths of MHz at its cell centers.
+uint weather(uint base, float u, float v, float light)
+{
+    if (abs(light)<.08) {
+        float t = 1.-abs(light)/.08;
+        base = blend(base,0xffb661u,t*t*.72);
+    }
+    if (globe.layer>1) return base;
+    bool aurora = globe.layer==0;
+    precise float lon = (u-256.)*(360./512.), lat = (128.-v)*(360./512.);
+    int width = aurora ? 360 : 90;
+    precise float x = aurora ? lon : (lon+178.)*.25;
+    precise float y = clamp(aurora ? 90.-lat : (89.-lat)*.5,0.,aurora ? 180. : 89.);
+    int i = int(floor(x)), j = int(y);
+    float dx = x-float(i), dy = y-float(j);
+    int a = (i+2*width)%width, b = a+1==width ? 0 : a+1;
+    float row0, row1;
+    if (aurora) {
+        int t = j*360, h = min(j+1,180)*360;
+        row0 = fma(float(oval[t+a]),1.-dx,float(oval[t+b])*dx);
+        row1 = fma(float(oval[h+a]),1.-dx,float(oval[h+b])*dx);
+    } else {
+        int t = j*90, h = min(j+1,89)*90;
+        row0 = fma(float(radio[t+a]),1.-dx,float(radio[t+b])*dx)*.1;
+        row1 = fma(float(radio[h+a]),1.-dx,float(radio[h+b])*dx)*.1;
+    }
+    precise float value = fma(row1,dy,row0*(1.-dy));
+    if (value<=0.) return base;
+    float level = clamp(aurora ? sqrt(value*.01) : value/30.,0.,1.)*4.;
+    const uint palette[10] = uint[10](0x036577u,0x03eb92u,0xbaff3au,0xffb03eu,0xff437eu,
+                                      0x6d47bfu,0xfd6486u,0xff8135u,0xffd241u,0xffffeeu);
+    int off = min(int(level),3), index = globe.layer*5+off;
+    uint heat = blend(palette[index],palette[index+1],level-float(off));
+    return blend(base,heat,min(.95,value*.19+.08));
+}
+#endif
+
+// Orthographic disk only. Keep the projection and shading in sync with
+// earth() in app.c. The CPU owns the surrounding glow, rim and markers.
+void main()
+{
+    int r = globe.radius;
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy)-r;
+    if (p.x*p.x+p.y*p.y>r*r) return;
+    precise float y = -float(p.y)/float(r), q = max(0.,fma(-y,y,1.));
+    precise float x = float(p.x)/float(r), z = sqrt(max(0.,fma(-x,x,q)));
+    precise float north = fma(y,globe.cosine,z*globe.sine);
+    precise float forward = fma(z,globe.cosine,-y*globe.sine);
+    float delta = p.x==0 ? (forward<0. ? 3.14159265 : 0.) : atan(abs(x),forward);
+    const float k = 512./6.283185307179586;
+    precise float u = fma((p.x<0 ? -delta : delta)+globe.longitude,k,256.);
+    precise float v = fma(-asin(clamp(north,-1.,1.)),k,128.);
+    float limb = 1.-z;
+#if WEATHER
+    float light = globe.east*x + globe.north*north + globe.forward*forward;
+    float sun = .12+.7*clamp(light+.15,0.,1.);
+#else
+    float sun = clamp(.42-.53*x+.48*y+.1*z,0.,1.);
+#endif
+    int col = int(floor(u)), lat = int(v);
+    bool landHere = dry(col,lat);
+    uint color = blend(globe.water,globe.secondary,.23*sun*sun+.27*limb*limb);
+    if (landHere) {
+        bool edge = !dry(col+1,lat) || !dry(col-1,lat) || !dry(col,lat+1) || !dry(col,lat-1);
+        float du = u-floor(u)-.5, dv = v-float(lat)-.5;
+        float dots = clamp(1.25-4.*(du*du+dv*dv),0.,1.);
+        dots = .55+(dots-.55)*clamp(z*(1.-north*north)*1.65,0.,1.);
+        uint base = blend(globe.secondary,globe.accent,sun);
+        color = blend(color,base,.23+sun*.23+dots*.38);
+        if (edge) color = blend(color,globe.coast,.18+.37*sun);
+    }
+    float gx = abs(u*(24./512.)-round(u*(24./512.)));
+    float gy = abs(v*(24./512.)-round(v*(24./512.)));
+    float grid = clamp(1.-34.*min(gx,gy),0.,1.);
+    color = blend(color,globe.accent,grid*(landHere ? .17 : .33)*z);
+    color = blend(color,globe.accent,(.48+sun*.47)*limb*limb*limb);
+#if WEATHER
+    color = blend(globe.background,color,.43+.44*sun+limb*.16);
+    color = weather(color,u,v,light);
+#endif
+    int index = (p.y+r)*(2*r+1)+p.x+r;
+    pixels[index] = uint16_t(((color>>8)&0xf800u) | ((color>>5)&0x7e0u) | ((color>>3)&31u));
+}

@@ -100,6 +100,7 @@ static int render(FILE *in, FILE *out, void *state)
     fflush(out);
     if (fread(state, 1, fcm_app.state_size, in) != fcm_app.state_size) return 1;
 
+    _Static_assert(RASTER_SCALE == 1, "Studio v1 encodes a 1200 x 540 frame");
     static uint16_t pixels[VIEW_PIXELS], previous[VIEW_PIXELS];
     static uint8_t tiles[MAX_FRAME];
 #if FCM_APP_WEATHER

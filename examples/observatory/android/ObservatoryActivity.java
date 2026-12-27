@@ -46,6 +46,8 @@ public final class ObservatoryActivity extends Activity implements
     private static native boolean receive(long handle, Surface surface, byte[] data, int size, boolean first);
 
     private static final int W = 1200, H = 540, REUSED = 1 << 16;
+    // Keep gestures and Studio packets in logical units even on a 2x surface.
+    private static final int OPTIONS = options(), SCALE = (OPTIONS & 4) != 0 ? 2 : 1;
     private SurfaceView panel;
     private long handle;
     private final FrameClock frames = new FrameClock();
@@ -53,9 +55,9 @@ public final class ObservatoryActivity extends Activity implements
     private Link link;
     private int finger = -1;
     private final Contacts contacts = new Contacts();
-    private final WeatherFeeds weather = (options() & 1) != 0
+    private final WeatherFeeds weather = (OPTIONS & 1) != 0
             ? new WeatherFeeds(() -> runOnUiThread(this::schedule)) : null;
-    private final boolean usbButton = (options() & 2) != 0;
+    private final boolean usbButton = (OPTIONS & 2) != 0;
     private AlertDialog picker;
     private long nextSearch;
     private boolean searching;
@@ -81,7 +83,7 @@ public final class ObservatoryActivity extends Activity implements
                     Math.round(H*scale), Gravity.CENTER));
         });
         panel.getHolder().setFormat(PixelFormat.RGB_565);
-        panel.getHolder().setFixedSize(W, H);
+        panel.getHolder().setFixedSize(W*SCALE, H*SCALE);
         panel.getHolder().addCallback(this);
         panel.setOnTouchListener(this::onTouch);
         setContentView(root);
@@ -151,7 +153,7 @@ public final class ObservatoryActivity extends Activity implements
         cancelGesture();
         invalidate(handle);
         frames.reset();
-        ready = w == W && height == H;
+        ready = w == W*SCALE && height == H*SCALE;
         schedule();
     }
     @Override public void surfaceDestroyed(SurfaceHolder h) {

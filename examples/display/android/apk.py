@@ -4,6 +4,7 @@ from hashlib import sha256
 import io
 from pathlib import Path
 import platform
+import struct
 import subprocess
 import sys
 import tarfile
@@ -68,7 +69,21 @@ def check_physics(version, checksum):
         run("build/check-physics")
 
 
-def build(version=None, checksum=None, *, application=None):
+def globe_shaders(stage, tools, source):
+    """Validate and embed SPIR-V in the ARM64 library, with no runtime file I/O."""
+    with (stage / "globe_spv.h").open("w") as header:
+        for weather, name in enumerate(("orbit", "weather")):
+            binary = stage / (name + ".spv")
+            run(tools / "glslc", "--target-env=vulkan1.1", "-O", f"-DWEATHER={weather}",
+                source, "-o", binary)
+            run(tools / "spirv-val", "--target-env", "vulkan1.1", binary)
+            words = struct.iter_unpack("<I", binary.read_bytes())
+            header.write(f"static const uint32_t {name}_spv[] = {{\n")
+            header.write("".join(f"0x{word:08x},\n" for word, in words))
+            header.write("};\n")
+
+
+def build(version=None, checksum=None, *, application=None, double_size=False, cpu_only=False):
     sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
     if not sdk:
         sys.exit("Set ANDROID_HOME to the Android SDK directory; see the display guide.")
@@ -105,6 +120,11 @@ def build(version=None, checksum=None, *, application=None):
         sources = ["-O3", "-flto", f"-fmacro-prefix-map={application.parent}=app",
                    *config.flags(), "-I", scene, resources / "native.c", application, *config.sources,
                    "../../../src/canvas.c", "../../../src/stage.c", "../../../src/display.c"]
+        if double_size:
+            # Other scenes can write raw pixels assuming Studio's fixed stride.
+            if application != (scene / "app.c").resolve():
+                raise ValueError("2x rendering requires the bundled Observatory scene")
+            sources.insert(0, "-DFCM_CANVAS_2X")
         java = [resources / name for name in
                 ("ObservatoryActivity.java", "WeatherFeeds.java", "Contacts.java", "FrameClock.java", "Places.java")]
     with tempfile.TemporaryDirectory(dir=out) as tmp:
@@ -114,6 +134,9 @@ def build(version=None, checksum=None, *, application=None):
         if version:
             root, obj = physics(cc, stage, version, checksum)
             extra = ["-DFCM_SHOWCASE", "-I", root / "include", "physics.c", "monitor.c", *obj]
+        if application and double_size and not cpu_only:
+            globe_shaders(stage, ndk / "shader-tools" / host, resources / "globe.comp")
+            extra = ["-DFCM_GLOBE_VULKAN", "-I", stage, resources / "globe.c", "-lvulkan", "-llog"]
         run(cc, "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-fPIC", "-shared",
             "-fvisibility=hidden", "-Wl,-z,defs,-z,max-page-size=16384", "-Wl,-s",
             "-I../../../include", "-I..", *sources,
@@ -167,8 +190,9 @@ if __name__ == "__main__":
     try:
         if len(sys.argv) == 1:
             build()
-        elif len(sys.argv) in (2, 3) and sys.argv[1] == "observatory":
-            build(application=Path(sys.argv[2] if len(sys.argv) == 3 else "../../observatory/app.c"))
+        elif len(sys.argv) in (2, 3) and sys.argv[1] in ("observatory", "observatory-2x", "observatory-2x-cpu"):
+            build(application=Path(sys.argv[2] if len(sys.argv) == 3 else "../../observatory/app.c"),
+                  double_size=sys.argv[1] != "observatory", cpu_only=sys.argv[1] == "observatory-2x-cpu")
         elif len(sys.argv) == 4 and sys.argv[1] in ("showcase", "check-physics"):
             action = check_physics if sys.argv[1] == "check-physics" else build
             action(*sys.argv[2:])

@@ -46,6 +46,8 @@ static inline size_t encode_tiles(uint8_t out[MAX_FRAME], const uint16_t *curren
     return size;
 }
 
+/* The destination holds RASTER_PIXELS words. Only USB preview expands
+ * incoming Studio pixels; standalone frames are drawn at surface resolution. */
 static inline bool apply_tiles(uint16_t *pixels, const uint8_t *in, size_t size, bool first)
 {
     if (!pixels || !in || size < MAP_BYTES || size > MAX_FRAME || (first && size != MAX_FRAME))
@@ -58,9 +60,19 @@ static inline bool apply_tiles(uint16_t *pixels, const uint8_t *in, size_t size,
     const uint8_t *block = in + MAP_BYTES;
     for (int i = 0; i < TILES; ++i) {
         if (!(in[i/8] & (1u << (i%8)))) continue;
-        uint16_t *dest = pixels + tile_offset(i);
+        int x0 = i % TILES_X * TILE * RASTER_SCALE, y0 = i / TILES_X * TILE * RASTER_SCALE;
         for (int y = 0; y < TILE; ++y) {
-            memcpy(dest+y*VIEW_W, block, TILE*2);
+            uint16_t *dest = pixels + (y0 + y*RASTER_SCALE)*RASTER_W + x0;
+            if (RASTER_SCALE == 1) memcpy(dest, block, TILE*2);
+            else {
+                /* The 203-byte header leaves the first word unaligned. */
+                for (int x = 0; x < TILE; ++x) {
+                    uint16_t color;
+                    memcpy(&color, block+2*x, sizeof color);
+                    dest[2*x] = dest[2*x+1] = color;
+                }
+                memcpy(dest+RASTER_W, dest, 2*TILE*sizeof *dest);
+            }
             block += TILE*2;
         }
     }
