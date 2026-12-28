@@ -9,6 +9,9 @@ The SDK includes Clay, raylib with the modified GLFW client, and the
 modified libvterm described below. Its `licenses/` directory contains their
 notices. The starter uses raylib's built-in font. The example fonts, logo,
 map, shaders, screenshots and Bash integration are outside the SDK.
+Links to source files outside `licenses/` refer to the FCMCPUx repository
+and require repository access. The SDK includes its license texts for
+offline use.
 
 ## Portable display kit
 
@@ -23,7 +26,7 @@ Observatory's Weather, Scope and Signal views use runtime data from NOAA's
 screenshot shows NOAA data rendered by Observatory. No live data cache
 is packaged.
 
-Signal downloads [e-CALLISTO solar radio observations](examples/observatory/RADIO.md)
+Signal downloads [e-CALLISTO solar radio observations][radio]
 on demand. Credit the contributing stations, FHNW Campus Brugg/Windisch and
 IRSOL Locarno, Switzerland. The display kit and Observatory APK include
 the source and processing notes in `RADIO.md`.
@@ -31,14 +34,14 @@ the source and processing notes in `RADIO.md`.
 Launch and DSN use runtime data from The Space Devs' Launch Library 2,
 CelesTrak, NASA/JPL DSN Now and JPL Horizons, and public-domain SpaceX
 webcast readings archived by shahar603. See the [mission sources and
-credits](examples/observatory/MISSIONS.md) included in the kit and APK.
+credits][missions] included in the kit and APK.
 
-Observatory's [Orbit data and notices](examples/observatory/ORBIT.md)
+Observatory's [Orbit data and notices][orbit]
 cover the CelesTrak GP snapshot and updates, USGS WRS-2 scene geometry
 and the public-domain C port of SGP4 by aholinch. These are included
 in the display kit and Observatory APK, outside the desktop SDK.
 
-The [offline place index and credits](examples/observatory/PLACES.md)
+The [offline place index and credits][places]
 cover `gazetteer.inc` in the display kit and Observatory APK. The table
 adapts [GeoNames](https://www.geonames.org/) under
 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) alongside public
@@ -52,7 +55,7 @@ data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright)
 under the Open Database License. Results are fetched on request. The kit
 does not include Photon results or a street address database.
 
-Observatory's [Sky catalog and credits](examples/observatory/SKY.md)
+Observatory's [Sky catalog and credits][sky]
 cover the separately licensed `catalog.inc` in the display kit and
 Observatory APK. The adapted data is [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/):
 David Nash's HYG 4.1, Mattia Verga's OpenNGC, NASA/IPAC CS4G, NASA's
@@ -80,15 +83,23 @@ when distributing firmware.
 | FLYNNCOMM logo | `grid/flynn-logo.png` is the unmodified [256 × 256 PNG supplied for FLYNNCOMM](https://inlikeflynn.io/assets/img/flynn-logo.png?v=20261218-0313). SHA-256: `d49bcf52a925006f368bf49b7e70548a013a00ea4b72992ed1963b679b4b6e21`. No separate redistribution terms were supplied. |
 
 The macOS build uses a **modified GLFW Cocoa text client**. The
-[FCMCPUx patch](tools/glfw/cocoa_window.m.patch) changes marked text ranges,
+[FCMCPUx patch][cocoa] changes marked text ranges,
 selection, focus loss, candidate positioning, whole-commit validation and
 shortcut handling during composition. It exposes the active composition to the native
 renderer. The build copy preserves Camilla Löwy’s copyright and the GLFW license notice.
 Both examples ship the bundled `external/glfw/LICENSE.md` as `glfw.LICENSE`.
 
+[radio]: https://github.com/flynncomm-llc/fcmcpux/blob/447fe6b3f196d0cbaaa994a5fba210d7ef5c2408/examples/observatory/RADIO.md
+[missions]: https://github.com/flynncomm-llc/fcmcpux/blob/447fe6b3f196d0cbaaa994a5fba210d7ef5c2408/examples/observatory/MISSIONS.md
+[orbit]: https://github.com/flynncomm-llc/fcmcpux/blob/447fe6b3f196d0cbaaa994a5fba210d7ef5c2408/examples/observatory/ORBIT.md
+[places]: https://github.com/flynncomm-llc/fcmcpux/blob/447fe6b3f196d0cbaaa994a5fba210d7ef5c2408/examples/observatory/PLACES.md
+[sky]: https://github.com/flynncomm-llc/fcmcpux/blob/447fe6b3f196d0cbaaa994a5fba210d7ef5c2408/examples/observatory/SKY.md
+[cocoa]: https://github.com/flynncomm-llc/fcmcpux/blob/447fe6b3f196d0cbaaa994a5fba210d7ef5c2408/tools/glfw/cocoa_window.m.patch
+
 ## Live terminal
 
-The terminal also links Paul Evans’s MIT-licensed libvterm 0.3.3,
+The default terminal, macOS btop host and SDK use Paul Evans’s
+MIT-licensed libvterm 0.3.3,
 `0a15c6e983b0db7ef8276e0792414a805d01bdaf`, including generated tables.
 `libvterm.LICENSE` accompanies the program. This is a **modified build**:
 the downstream diffs in `tools/vterm/` change parser argument bounds, numeric
@@ -112,8 +123,8 @@ apply to the adaptations, with both notices:
 
 The separate `terminal-fcmcpvterm` development executable links that
 release with the `tools/fcmcpvterm/` changes for selective erase,
-scrollback widths and synchronized output reporting. Keep `fcmcpvterm.LICENSE` and
-`unicode.LICENSE` with it.
+scrollback widths and synchronized output reporting. Keep `fcmcpvterm.LICENSE`
+and `unicode.LICENSE` with it.
 The latter covers the generated Unicode 18 tables, © 1991–2026 Unicode,
 Inc., under Unicode License V3. The SDK excludes those tables.
 

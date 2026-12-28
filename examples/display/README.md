@@ -17,6 +17,25 @@ orientation and sustained frame rate still need bench verification.
 For a single board, start with the [ESP32-S3 RAM test](#esp32-s3-ram-test).
 For a phone, try the [Android touchscreen](#android-touchscreen).
 
+## Using the source kit
+
+If you downloaded `fcmcpux-display.tar.gz`, put it and its checksum in a
+directory without an existing `fcmcpux-display/`. On macOS:
+
+```sh
+shasum -a 256 -c fcmcpux-display.tar.gz.sha256
+tar -xzf fcmcpux-display.tar.gz
+cd fcmcpux-display
+shasum -a 256 -c SHA256SUMS
+```
+
+Run the [C11 simulation](#try-the-displays-without-a-board) from this
+directory. With Python 3.9+ you can also run `./fcm test --frames 30`.
+The kit includes the example Makefiles and `./fcm`.
+The top-level `make` targets, desktop terminal and macOS btop host require
+the full FCMCPUx checkout. `manifest.json` lists the display and graphics
+sources and the data notices to keep when redistributing them.
+
 ## Studio and Observatory
 
 For the standalone Android app, follow the
@@ -219,12 +238,16 @@ only with a trusted computer and phone: the local ports have no authentication.
 From the full macOS repository, build the host and supply an installed
 [btop++](https://github.com/aristocratos/btop) executable (tested with
 1.4.8, Apache-2.0). Use `BTOP=/path/to/btop` if it is outside `PATH`.
-The macOS terminal library and PTY code are required only on this host.
+The host uses the same patched libvterm as the desktop SDK. It needs
+neither the optional fcmcpvterm checkout nor an open console window.
 
 ```sh
 make -j4 btop-host
 python3 examples/display/android/usb.py -s "$phone" btop
 ```
+
+For a host built with `BUILD=build/monitor`, append `--build build/monitor`
+after `btop`. Only the second command connects to the selected phone.
 
 The host starts btop directly with a temporary CPU and memory configuration.
 It leaves personal settings alone. Hold the phone's display to freeze the
@@ -274,11 +297,12 @@ tested with the pattern; gameplay and IWAD compatibility need verification.
 The optional APK links [Box2D](https://github.com/erincatto/box2d/tree/v3.1.1)
 (MIT, © 2022 Erin Catto) and includes `assets/Box2D.LICENSE` alongside
 the FCMCPUx license. btop++ is a separate executable. The macOS monitor
-links the project's modified MIT libvterm; retain `libvterm.LICENSE` and
-the notices in the repository. The combined `freedoom-host` executable
-is subject to the upstream GPL; see `build/doomgeneric-*/LICENSE` inside
-the Android example. Keep the corresponding source and meet the GPL
-requirements if distributing that host. Game data has its own terms.
+links the project's modified MIT libvterm; retain `LICENSE`, `NOTICE.md`
+and `libvterm.LICENSE` staged beside `btop-host`. The combined
+`freedoom-host` executable is subject to the upstream GPL; see
+`build/doomgeneric-*/LICENSE` inside the Android example. Keep the
+corresponding source and meet the GPL requirements if distributing that
+host. Game data has its own terms.
 The portable kit contains only the integration sources and build recipes.
 
 ## ESP32-S3 RAM test

@@ -8,11 +8,20 @@ renderer together or independently. The [portable display module](#embedded-disp
 also works without a graphics library or an OS. The public headers work from C++.
 See [Footprint](#footprint) for measured code sizes, memory use and downloads.
 
+| Start here | What you'll need |
+| --- | --- |
+| [Install Observatory](#install-observatory-on-android) or [preview it in Studio](#run-observatory-in-studio) | An ARM64 Android phone for the release, or a C11 compiler, Python 3.9+ and a browser for Studio |
+| [Make a console](#create-your-first-console) or [embed the SDK](#embedding) | macOS and Xcode Command Line Tools; source builds also need Git and Python 3.9+ |
+| [Try the terminal API](tools/starter/README.md#try-the-terminal-without-a-window) | A generated or unpacked macOS starter; the example runs without a window or shell |
+| [Run the live terminal](#run-the-live-terminal-on-macos) | A macOS desktop; this starts a Bash login session |
+| [Simulate an embedded display](examples/display/README.md#try-the-displays-without-a-board) | A C11 compiler; the simulation works without a board |
+| [Run the checks](#checks) or [compare terminal engines](docs/terminal.md) | The source checkout; only the optional engine needs a local fcmcpvterm clone |
+
 ## Install Observatory on Android
 
 Sign in to GitHub with repository access and open
-[Releases](https://github.com/flynncomm-llc/fcmcpux/releases). Download the
-Observatory **arm64-v8a.apk** asset and open it on an Android 8.0 or newer
+[Releases](https://github.com/flynncomm-llc/fcmcpux/releases). Download
+`Observatory-<version>-arm64-v8a.apk` and open it on an Android 8.0 or newer
 ARM64 phone. The signed app runs independently of Studio and remembers
 your applied location and view settings. See the
 [installation and update guide](examples/observatory/README.md#install-the-signed-apk).
@@ -122,7 +131,9 @@ Type in the center panel, hover over the other panels and resize the window.
 [`main.c`](tools/starter/main.c) and rerun the second command.
 
 The first build downloads pinned sources. The generated project builds
-offline with the Mac's command line tools. No global installation is required.
+offline with the Mac's command line tools. Its [starter guide](tools/starter/README.md)
+includes a small C program that reads a terminal view and captures replies.
+No global installation is required.
 
 | From the framework checkout | Result |
 | --- | --- |
@@ -150,8 +161,8 @@ make display-kit
 ```
 
 The demo writes `build/remote.ppm`, `build/capture.ppm`, `build/overlay.ppm`
-and `build/s3.ppm`. `build/fcmcpux-display.tar.gz` and its `.sha256`
-file contain the portable source kit and checksum. The macOS SDK also
+and `build/s3.ppm`. To share the [portable source kit](examples/display/README.md#using-the-source-kit),
+send `build/fcmcpux-display.tar.gz` and its `.sha256` file. The macOS SDK also
 exports [fcmcpux_display.h](include/fcmcpux_display.h), the optional
 [software canvas](include/fcmcpux_canvas.h) and the [widget and input
 layer](include/fcmcpux_stage.h).
@@ -257,6 +268,10 @@ within the same second as the preceding compilation.
 
 ## Run the live terminal on macOS
 
+The default console uses patched libvterm. For a headless check run
+`make test-terminal`. The [fcmcpvterm development build](#fcmcpvterm-development-build)
+has its own executable and separate resize and text-width behavior.
+
 ```sh
 make -j4 build/terminal  # Build without starting a shell
 make terminal           # Start the console
@@ -264,8 +279,9 @@ make terminal           # Start the console
 
 **This runs real commands as your user.** The console draws a frame, waits
 for keyboard focus and checks that macOS reports at least part of the
-window visible. It then starts `/bin/bash --login -i` in one native PTY.
-Normal Bash startup files apply. The shell inherits the launch directory.
+window visible. It then starts `/bin/bash --login -i` in a native
+pseudoterminal (PTY). Normal Bash startup files apply. The shell inherits
+the launch directory.
 Covering the window later keeps the session alive. Type `exit` or close
 the window to end it. **Closing the window can terminate the foreground
 job.** The console signals the PTY's foreground group before closing the
@@ -277,8 +293,9 @@ jobs can outlive the window.
 - Use the physical keyboard or click the on-screen keys. Escape goes to
   the program. On-screen Shift, Ctrl and Alt apply to the next key.
 - Scroll over the terminal or press Shift+Page Up / Page Down to browse
-  up to 1,500 lines. Typing returns to the prompt. Resize updates the same
-  PTY. Long lines may be cropped when the grid narrows.
+  up to 1,500 saved rows. Typing returns to live output. Alternate-screen
+  programs have no scrollback. Resize updates the same PTY. The default
+  console can crop long lines when the grid narrows.
 - The read-only file panel and skyline follow `cd`. Click a folder or
   **Up** to explore independently, or right-click a tower to browse its
   folder. No file action writes to the PTY. [How to read the city](#reading-the-grid-city).
@@ -295,7 +312,8 @@ jobs can outlive the window.
   paste: interactive programs can act on a single character. **INPUT FULL**
   means an action or reply did not fit the 65,536-byte queue.
 - **Ctrl+Shift+P** hides on-screen key hints and the console's composition
-  overlay. Terminal echo, the system candidate window, clipboard contents
+  overlay. This is a manual toggle, including at password prompts.
+  Terminal echo, the system candidate window, clipboard contents
   and saved output are unaffected. **F11** toggles the window size.
   Unimplemented app shortcuts show **UNAVAILABLE**.
 - When an input method is composing text, the console shows the pending
@@ -382,6 +400,11 @@ folder temporarily disappears, **CANNOT OPEN** clears when the observer
 can read it again. A failed navigation still needs a successful scan.
 
 ## Checks
+
+For a first pass on macOS, run `make -j4 check strict desktop-tests check-sdk`.
+This builds the window tests and runs the headless and packaged SDK checks.
+The optional [development engine tests](docs/terminal.md#run-both-profiles)
+run separately. Reserve `make check-desktop` for a focused 2× desktop.
 
 | Command | Check |
 | --- | --- |
@@ -531,6 +554,7 @@ linking second copies. Keep `licenses/` with distributed applications.
 `dependencies.libvterm` identifies the upstream revision. Starting with
 0.3.2, `terminal.engine` names the linked engine and `terminal.patches_sha256`
 identifies each linked terminal patch by file name and SHA-256 digest.
+See [how to compare a package to a checkout](docs/terminal.md#verify-a-packaged-sdk).
 
 Consumers using only display, layout or terminal APIs can omit graphics link flags. Try it
 from this checkout after `make sdk`:
@@ -560,35 +584,40 @@ the same pinned Clay configuration links its implementation object before
 `libfcmcpux.a`; avoid force-loading both. [Consumer checks](tests/consumer.c)
 cover bundled and host-supplied Clay, with no graphics runtime.
 
-The optional [terminal API](include/fcmcpux_terminal.h) is in
-`build/libfcmcpux_terminal.a`. Link it with `build/libvterm.a`. Its write
-callback carries encoded input and terminal replies. The [console](examples/console.c)
-owns the [PTY](examples/session.c) and draws the current view.
-The model owns no process, descriptor or graphics context. Copy callback
-bytes immediately and do not re-enter the model from the callback. A view
-is borrowed until the next model call. On a failed operation, destroy the
-model if `fcm_terminal_failed()` is true. Failed models emit no more bytes.
-Replacing a view can fail recoverably. The example reserves the right to
-wait for its child; it is unsuitable for a host with another child reaper.
+### Embedding the terminal
 
-The model accepts 2–2,048 columns and 2–1,024 rows. The example also clamps
-each backing dimension to 16,384 pixels before allocating. A smaller driver
-limit or resource exhaustion can defer resizing. The previous surface stays
-visible if the old model is usable. `FcmTermView.continuation[y]` records
-whether row `y` continues the previous row. This metadata can change without
-a pixel change. Recompile consumers with the matching headers and library.
+Use [fcmcpux_terminal.h](include/fcmcpux_terminal.h) with the single SDK
+archive. For a source build, link `build/libfcmcpux_terminal.a` followed by
+`build/libvterm.a`. The [runnable starter example](tools/starter/README.md#try-the-terminal-without-a-window)
+shows both directions of the byte stream. The model owns no process,
+descriptor or graphics context.
 
-## The first console
+1. Feed the program's output to `fcm_terminal_feed` in byte order. UTF-8
+   and escape sequences can span reads. The write callback receives
+   replies as well as encoded user input. Copy those bytes into the
+   outgoing queue before returning. Keep all calls on one thread and
+   never call back into the model from the callback.
+2. Call `fcm_terminal_view` after processing input. Check for `NULL` before
+   reading the view. Its pointers are borrowed until the next call on this
+   terminal. Paint or copy the data before then. A view can show a partially
+   written frame.
+3. With raylib, pass `view->ids` and `columns * rows` to `fcm_surface_update`
+   on one matching surface before `BeginDrawing`. IDs track appearance at
+   each grid position. Invalidate the surface when changing fonts. For
+   text selection across rows `y` and `y + 1`, omit the newline when
+   `view->continuation[y + 1]` is true. Wrap flags can change independently
+   of cell IDs. See [`selected_text`](examples/input.c) for wide glyphs and padding.
+4. On resize, replace the surface when the grid changes. The model accepts
+   2–2,048 columns and 2–1,024 rows. The example limits each backing dimension
+   to 16,384 pixels; the graphics driver may impose a lower limit.
+   If the resize fails and `fcm_terminal_failed()` is false, keep the old
+   dimensions and request a fresh view. Destroy a failed model; it emits
+   no more bytes.
 
-- **One visible shell, one native pseudoterminal (PTY).** Start the shell
-  only when the window is visible and ready for input. Keep the running
-  program and scrollback intact across theme and layout changes.
-- **Live monitoring.** Show CPU usage, memory, processes, and network traffic
-  alongside the globe. Keep local monitoring available offline and make
-  external network checks opt-in.
-- **Files and input.** Browse directories without sending commands to the
-  shell. Support physical and on-screen keyboards. In password mode,
-  suppress key highlights and typing sounds.
+The [live console](examples/console.c) owns the [PTY and child process](examples/session.c).
+It needs exclusive responsibility for reaping its child. Its
+[resize handler](examples/window.c) stages the new surface and attempts
+to restore the previous PTY size if the model cannot resize.
 
 ## Library design
 
@@ -693,35 +722,33 @@ make -j4 test-fcmcpvterm FCMCPVTERM=../fcmcpvterm
 make -j4 fcmcpvterm
 ```
 
-`FCMCPVTERM` defaults to `../fcmcpvterm`. On first use, Git copies the
-SHA-256 commit pinned in `Makefile` from that local repository into a
-separate verified checkout under `.deps/`. The current branch and local
-edits do not affect the build. Later builds verify the cached files
-offline. The [development patches](tools/fcmcpvterm/) apply to the
-sources and headers under `$(BUILD)/fcmcpvterm/`. The model and
-engine share one development archive,
-`libfcmcpux_fcmcpvterm.a`. Keep it separate from the default terminal
-libraries and SDK. Running `build/terminal-fcmcpvterm` starts an interactive
-Bash session with the same privileges as `make terminal`.
+`FCMCPVTERM` defaults to `../fcmcpvterm`. The first build imports the
+pinned SHA-256 commit from that local Git repository. Later builds verify
+the cached copy offline. Both commands above stop before launching a shell.
+Running `build/terminal-fcmcpvterm` starts the same [Bash login session](#run-the-live-terminal-on-macos)
+as `make terminal`. See the [engine guide](docs/terminal.md) for setup,
+cache recovery, linking and compatibility checks.
 
-Both engines run the same [model test groups](tests/terminal.c). The
-development build enables grapheme clusters and reflow and uses the
-four-argument scrollback callbacks. These differences are intentional
-test expectations for the pinned build:
+Both engines share a [model test suite](tests/terminal.c). The development
+build enables grapheme clusters and reflow, uses the four-argument
+scrollback callbacks and runs extra history tests. The suite checks these
+differences for the pinned build:
 
 | Behavior | SDK and default console | fcmcpvterm development console |
 | --- | --- | --- |
 | Text width | Unicode 6 profile | Unicode 18, including two-cell emoji clusters |
-| Resize | Crop active rows; keep saved widths until restoration | Reflow wrapped primary lines including history |
+| Resize | Crop active rows; keep saved widths until restoration | Reflow wrapped primary lines including history; DEC double-width lines stay separate |
 | REP on a 40-column grid (`A`, `CSI 100 b`, `Z`) | 101 A's, then Z | 40 A's, then Z |
 | Existing wrap on an explicit line feed | Clear | Retain |
 | Wide glyph at an occupied last cell with wrapping off | Keep the old cell | Clear the cell if the cluster does not fit |
 | Numeric CSI parameters | 15 (slot 16 is treated as omitted) | 32 |
 | Incomplete UTF-8 interrupted by SGR | Discard the unfinished lead byte | Emit U+FFFD before the style change |
 
-Both expose eight scalars per cell with U+FFFD in the last slot on
-overflow. Views update after each write. Both profiles report synchronized
-output (DEC mode 2026) as unsupported.
+Both expose up to eight scalars per cell with U+FFFD in the last slot on
+overflow. Both report synchronized output (DEC mode 2026) as unsupported.
+The mode query (DECRQM) `CSI ? 2026 $ p` returns `CSI ? 2026 ; 0 $ y`,
+even after a request to set or reset the mode. Views reflect each write.
+A host that needs an atomic frame must decide when to present it.
 
 On a width change, fcmcpvterm pulls at most 262,144 cells of a single
 logical line back from history. FCMCPUx rewraps the remaining saved lines
@@ -731,20 +758,21 @@ ring retains the newest 1,500 rows. The engine can evict long clusters
 from its cache after 16,383 distinct long clusters; an evicted cell
 retains six inline scalars.
 
-To check a future engine against the **shipping** expectations, run
-`build/test-terminal-fcmcpvterm` with no arguments and
-`build/test-input-fcmcpvterm --copy-rows`. Switching the default requires
-passing those checks, or explicitly revising the compatibility contract,
-and verifying the standalone SDK and desktop tests with the new engine.
+Passing the development tests confirms the right-hand column. See
+[checking a candidate against the shipping profile](docs/terminal.md#check-shipping-compatibility)
+before changing the default.
 
 ## Footprint
+
+The figures in this section describe SDK 0.3.1 at [revision `fda2d6d`](https://github.com/flynncomm-llc/fcmcpux/commit/fda2d6ddd92c8889fae20d13a978d6afec134bfc).
+They predate the optional fcmcpvterm build. To measure a current package,
+use the [size commands below](#source-tree-and-downloads).
 
 FCMCPUx's own modules compiled to **28,152 bytes of machine code**.
 A program that filled one pixel through the display API linked 4,992 of
 those bytes. Adding the canvas and a button brought that to 18,596 bytes.
 Both programs linked only `libSystem` dynamically.
 
-These measurements use [revision `fda2d6d`](https://github.com/flynncomm-llc/fcmcpux/commit/fda2d6ddd92c8889fae20d13a978d6afec134bfc).
 The macOS build targeted arm64 and macOS 13.0 with Apple Clang 21.0.0
 and `-O2`. Sizes vary with the toolchain, target and APIs used.
 

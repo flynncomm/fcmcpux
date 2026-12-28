@@ -437,15 +437,25 @@ renderer when you save a correction. Only build sources you trust.
 
 ## On an Android phone
 
+| To do this | Use | Android package |
+| --- | --- | --- |
+| Install or update the standalone app | [Signed release APK](#install-the-signed-apk) | `com.flynncomm.observatory` |
+| Try a C scene or connect to Studio | [`./fcm build` and `./fcm deploy`](#building-for-studio) | `com.flynncomm.fcmcpux.observatory` |
+| Use the display panel or Showcase | `examples/display/android` builds | `com.flynncomm.fcmcpux.display` |
+
+The three package IDs have separate storage and can coexist. All Studio
+scenes share one test installation. Display and Showcase replace each
+other. The standalone release has its own version and signing identity.
+
 ### Install the signed APK
 
 1. On the phone, sign in to GitHub with an account that can read this
    private repository. Open [Releases](https://github.com/flynncomm-llc/fcmcpux/releases)
    and choose the latest **Observatory** release.
 2. Under **Assets**, download `Observatory-<version>-arm64-v8a.apk`.
-   The `.sha256` file is for optional verification. On a Mac, put both
-   files in the same folder and run `shasum -a 256 -c <filename>.apk.sha256`
-   there, substituting the actual filename.
+   To verify the download on a Mac, put the APK and its `.sha256` file
+   in the same folder. Run `shasum -a 256 -c Observatory-1.0.1-arm64-v8a.apk.sha256`
+   there, replacing `1.0.1` with the version you downloaded. Look for `OK`.
 3. Open the APK from Downloads. Android may ask you to allow installs
    from the app that opened the file. Review the source, tap **Install**
    and revoke that app's installation permission afterward.
@@ -564,20 +574,22 @@ latest pixels after the acknowledgement. Reconnecting starts with a full image.
 
 Keep `com.flynncomm.observatory` and its signing certificate stable. Change
 `version` in [android/release.json](android/release.json) before each new
-publication. Use `major.minor.patch` with a positive major, minor and patch
-in 0–99 and no leading zeroes. The Android version code is
-`major × 10000 + minor × 100 + patch` (1.0.0 → 10000). Increase it for
-every update, including a rollback built from older sources.
+publication. Use `major.minor.patch` with a major version from 1 to 99,999
+and minor and patch versions from 0 to 99. Omit leading zeroes. The Android
+version code is `major × 10000 + minor × 100 + patch` (1.0.1 → 10001).
+Increase it for every update, including a rollback built from older sources.
 
 Use the JDK, SDK and NDK listed above. Run `python3 -B tests/release.py`
 for the offline checks, then `./fcm release` on the signing Mac. The build
 verifies the certificate fingerprint before signing and on the signed APK,
 checks the manifest and 16 KiB alignment, and writes the versioned APK and
-its `.apk.sha256` file in `examples/display/android/build/`. Test the APK
-on a clean install and as an update to the previous release. Tag the tested
-commit `observatory-v<version>` and publish those two files in GitHub
-Releases. Download both assets and verify the checksum and signer again.
-Keep previous releases available.
+its `.apk.sha256` file in `examples/display/android/build/`. Use a fresh
+test device or profile for the clean install. On a device with the previous
+release, install the update in place and verify that settings survive.
+
+Tag the tested commit `observatory-v<version>` and publish the APK and
+checksum in GitHub Releases. Download both assets and verify the checksum
+and signer again. Keep previous releases available.
 
 The encrypted PKCS12 keystore lives outside the checkout at
 `~/Library/Application Support/Observatory/Signing/observatory.p12`
@@ -680,13 +692,24 @@ or velocity updates running and redraw when their visible effects change.
 
 ## Test without a screen
 
+These checks run locally without a browser, Android tools or a phone.
+Choose fresh output paths for the PNGs.
+
 ```sh
 ./fcm test --frames 48 --out opening.png
 ./fcm test --frames 140 --out orbit.png
-./fcm dev --record demo.jsonl
-# Exercise the scene, then stop with Ctrl+C.
-./fcm test --replay demo.jsonl --out replay.png
 python3 -B tests/studio.py
+```
+
+## Record and replay input
+
+Recording is interactive. The first command opens Studio. Exercise the
+scene, then stop Studio with Ctrl+C. The second command verifies the
+recording offline and writes the last frame:
+
+```sh
+./fcm dev --record demo.jsonl
+./fcm test --replay demo.jsonl --out replay.png
 ```
 
 Recordings store per-frame input, settings, sampled Mac statistics and
@@ -698,7 +721,9 @@ of the recording. A recording starts with a fresh app
 and ends at the first successful reload or session exit. Use a new path
 and replay with the same app, compiler and machine. A different floating
 point implementation can change pixel rounding. Replay reports the first
-different frame and exits nonzero. No USB device or browser is needed.
+different frame and exits nonzero. Replay needs no USB device or browser.
+
+## Compare the Android and desktop implementations
 
 For an optional cross-platform check, set `JAVA_HOME` and `ANDROID_HOME`
 as above and run `python3 -B tests/studio.py --weather-java /path/to/android-json.jar`.
