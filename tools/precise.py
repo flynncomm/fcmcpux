@@ -8,7 +8,7 @@ from pathlib import Path
 import shlex
 import sys
 
-config, clay, raylib, engine, *products = map(Path, sys.argv[1:])
+config, clay, raylib, engine, fcmcpvterm, *products = map(Path, sys.argv[1:])
 build = config.parent
 stale = set()
 
@@ -27,17 +27,21 @@ glfw = build / "glfw"
 cocoa = Path("external/glfw/src/cocoa_window.m")
 check(glfw / "rglfw.c", [config, raylib / "rglfw.c"])
 check(glfw / cocoa, [config, raylib / cocoa, Path("tools/glfw/cocoa_window.m.patch")])
-for path in (build / "vterm").glob("*"):
-    if path.suffix in (".c", ".h"):
+for name, checkout in (("vterm", engine), ("fcmcpvterm", fcmcpvterm)):
+    for path in (build / name).glob("*"):
+        if path.suffix not in (".c", ".h"):
+            continue
         parent = "include" if path.name == "vterm.h" else "src"
-        patch = Path("tools/vterm") / (path.name + ".patch")
-        check(path, [config, engine / parent / path.name] + ([patch] if patch.exists() else []))
+        patch = Path("tools") / name / (path.name + ".patch")
+        check(path, [config, checkout / parent / path.name] + ([patch] if patch.exists() else []))
 check(build / "vterm-tests/harness.c", [config, engine / "t/harness.c",
                                       build / "vterm/vterm.h", build / "vterm/vterm_internal.h"])
 check(build / "raylib-third-party.txt", [config, Path("tools/notices.py"), raylib / "raylib.h"])
 for path in Path("assets").glob("*/*"):
     check(build / path.relative_to("assets"), [path])
 for name, source in (("libvterm.LICENSE", engine / "LICENSE"),
+                     ("fcmcpvterm.LICENSE", fcmcpvterm / "LICENSE"),
+                     ("unicode.LICENSE", fcmcpvterm / "data/unicode/LICENSE"),
                      ("clay.LICENSE", clay / "LICENSE.md"),
                      ("raylib.LICENSE", raylib.parent / "LICENSE"),
                       ("glfw.LICENSE", raylib / "external/glfw/LICENSE.md"),

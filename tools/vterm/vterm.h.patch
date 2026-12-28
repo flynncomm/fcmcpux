@@ -24,16 +24,17 @@
 +  void (*sb_prepare)(int count, void *user);
  } VTermStateCallbacks;
 
-@@ -498,6 +500,8 @@
+@@ -498,6 +500,9 @@
  
  typedef struct {
      unsigned int bold      : 1;
 +    unsigned int dim       : 1;
 +    unsigned int continuation : 1; /* Scrollback metadata in column zero. */
++    unsigned int protected_cell : 1; /* Preserve DECSCA through scrollback. */
      unsigned int underline : 2;
      unsigned int italic    : 1;
      unsigned int blink     : 1;
-@@ -590,7 +594,8 @@
+@@ -590,7 +595,8 @@
    VTERM_ATTR_SMALL_MASK      = 1 << 10,
    VTERM_ATTR_BASELINE_MASK   = 1 << 11,
  

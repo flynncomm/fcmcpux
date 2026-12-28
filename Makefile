@@ -2,7 +2,7 @@ CC ?= cc
 CFLAGS ?= -O2
 BUILD ?= build
 APP ?= $(BUILD)/my-console
-SDK_VERSION := 0.3.1
+SDK_VERSION := 0.3.2
 .DELETE_ON_ERROR:
 
 # Fetch exact revisions into a project-local checkout. No system installation.
@@ -10,15 +10,26 @@ CLAY_REV := e6cc36941ab2af5d81107617039d6f527a1c660b
 RAYLIB_REV := 02566453880e06bec97f5b8160fa6fe1e98397ca
 # libvterm 0.3.3 with the two generated encoding tables from the release.
 VTERM_REV := 0a15c6e983b0db7ef8276e0792414a805d01bdaf
+# Opt-in development engine: fcmcpvterm v0.3.0, in a local SHA-256 repository.
+FCMCPVTERM_REV := bd923e0bd75cee773a445bdc623fe7da47211a67bd43c3af0a11216973a8ba4b
+FCMCPVTERM ?= ../fcmcpvterm
 CLAY := .deps/clay-$(CLAY_REV)
 RAYLIB_ROOT := .deps/raylib-$(RAYLIB_REV)
 RAYLIB := $(RAYLIB_ROOT)/src
 VTERM := .deps/libvterm-$(VTERM_REV)
+FCMVT := .deps/fcmcpvterm-$(FCMCPVTERM_REV)
 CHECKOUTS := $(CLAY) $(RAYLIB_ROOT) $(VTERM)
 VTERM_OBJS := $(addprefix $(BUILD)/vt-,encoding.o keyboard.o mouse.o parser.o \
               pen.o screen.o state.o unicode.o vterm.o)
 TERM_LIB := $(BUILD)/libfcmcpux_terminal.a
 VT_LIB := $(BUILD)/libvterm.a
+FCMVT_OBJS := $(addprefix $(BUILD)/fcmvt-,clusters.o encoding.o keyboard.o mouse.o \
+              parser.o pen.o screen.o state.o unicode.o vterm.o)
+FCMVT_LIB := $(BUILD)/libfcmcpux_fcmcpvterm.a
+FCMVT_DIR := $(BUILD)/fcmcpvterm
+FCMVT_INCLUDES := -I$(FCMVT_DIR) -I$(FCMVT)/include -I$(FCMVT)/src
+FCMVT_CHANGED := screen.c state.c vterm_internal.h
+FCMVT_COPIED := $(filter-out $(FCMVT_CHANGED),$(patsubst $(BUILD)/fcmvt-%.o,%.c,$(FCMVT_OBJS)))
 VT_HARNESS := $(BUILD)/vterm-t-harness
 produce = sh tools/produce.sh $@
 compile = $(produce) compile $(CC) $(CPPFLAGS) $(CFLAGS)
@@ -42,6 +53,8 @@ NOTICES := $(addprefix $(BUILD)/,LICENSE NOTICE.md clay.LICENSE raylib.LICENSE g
 GRID := $(BUILD)/grid.o $(BUILD)/type.o $(NOTICES) \
          $(addprefix $(BUILD)/grid/,globe.fs horizon.fs land.png flynn-logo.png credits.txt) \
          $(addprefix $(BUILD)/fonts/,$(FONTS))
+CONSOLE := $(BUILD)/console.o $(BUILD)/window.o $(BUILD)/smoke.o $(BUILD)/input.o \
+           $(BUILD)/session.o $(BUILD)/dashboard.o $(GRID)
 
 ifeq ($(shell uname -s),Darwin)
     MACOSX_DEPLOYMENT_TARGET ?= 13.0
@@ -72,7 +85,7 @@ IDENTITY := $(shell python3 -B tools/config.py \
     $(call quote,$(GLFW_FLAGS)) $(call quote,$(FONT_LIBS)) $(call quote,$(PLATFORM_LIBS)) \
     $(call quote,$(CPATH)) $(call quote,$(C_INCLUDE_PATH)) $(call quote,$(LIBRARY_PATH)) \
     $(call quote,$(OBJC_INCLUDE_PATH)) $(call quote,$(DEVELOPER_DIR)) \
-    $(CLAY_REV) $(VTERM_REV) $(RAYLIB_REV))
+    $(CLAY_REV) $(VTERM_REV) $(RAYLIB_REV) $(FCMCPVTERM_REV))
 ifeq ($(IDENTITY),)
     $(error Unable to fingerprint build inputs)
 endif
@@ -116,22 +129,24 @@ $(BUILD):
 	mkdir -p $@
 
 OBSERVATORY_OBJECTS := $(addprefix $(BUILD)/,motion.o sky.o catalog.o observer.o locator.o gazetteer.o SGP4.o orbit.o tracking.o scope.o solar_radio.o missions.o)
-OBJECTS := $(VTERM_OBJS) $(RAY_OBJS) $(OBSERVATORY_OBJECTS) $(addprefix $(BUILD)/,clay.o layout.o row.o row-portable.o \
+OBJECTS := $(VTERM_OBJS) $(FCMVT_OBJS) $(RAY_OBJS) $(OBSERVATORY_OBJECTS) $(addprefix $(BUILD)/,clay.o layout.o row.o row-portable.o \
  surface.o display.o display-demo.o test-display.o canvas.o stage.o test-canvas.o observatory.o \
  preview.o test.o benchmark.o terminal.o test-terminal.o test-grid.o \
  session.o btop-host.o input.o grid.o type.o dashboard.o console.o window.o smoke.o render-test.o \
   test-consumer.o test-allocation.o test-session.o test-input.o test-files.o \
-  test-live.o test-failures.o test-workers.o vt-harness.o)
+  test-live.o test-failures.o test-workers.o vt-harness.o fcmvt-terminal.o test-allocation-fcmcpvterm.o)
 PROGRAMS := $(addprefix $(BUILD)/,test test-portable benchmark benchmark-portable \
  preview terminal btop-host display-demo test-display test-canvas render-test test-terminal test-grid test-consumer test-allocation \
  test-session test-input test-files test-live test-clay-host test-failures test-workers \
- vterm-t-harness)
+ vterm-t-harness terminal-fcmcpvterm test-terminal-fcmcpvterm test-input-fcmcpvterm test-allocation-fcmcpvterm)
 OBJECTS += $(addsuffix .o,$(TEXT_TEST))
-LINKS := $(LIB) $(RAY) $(VT_LIB) $(TERM_LIB) $(SDK_LIB) $(PROGRAMS) $(TEXT_TEST)
+LINKS := $(LIB) $(RAY) $(VT_LIB) $(TERM_LIB) $(FCMVT_LIB) $(SDK_LIB) $(PROGRAMS) $(TEXT_TEST)
 PRODUCTS := $(OBJECTS) $(LINKS)
 GENERATED := $(addprefix $(VT_DIR)/,vterm.h $(VT_CHANGED) $(VT_COPIED)) \
+             $(addprefix $(FCMVT_DIR)/,vterm.h $(FCMVT_CHANGED) $(FCMVT_COPIED)) \
              $(BUILD)/vterm-tests/harness.c $(BUILD)/raylib-third-party.txt \
              $(BUILD)/libvterm.LICENSE $(filter %.LICENSE,$(GRID)) \
+             $(BUILD)/fcmcpvterm.LICENSE $(BUILD)/unicode.LICENSE \
              $(if $(GLFW_WINDOW),$(GLFW_SOURCE) $(GLFW_WINDOW))
 # Retain the actual prerequisite list for subsecond checks across invocations.
 # Each file belongs to one output, so parallel builds need no shared writer.
@@ -242,7 +257,7 @@ display-kit: | $(BUILD)
 
 # Optional USB monitor. The host uses the Mac PTY and terminal, without a window.
 .PHONY: btop-host
-btop-host: $(BUILD)/btop-host $(BUILD)/libvterm.LICENSE
+btop-host: $(BUILD)/btop-host $(BUILD)/libvterm.LICENSE $(BUILD)/LICENSE $(BUILD)/NOTICE.md
 $(BUILD)/btop-host.o: examples/display/android/btop.c | $(BUILD)
 	$(C11) -Iexamples -Iexamples/display -c $<
 $(BUILD)/btop-host: $(BUILD)/btop-host.o $(BUILD)/session.o $(BUILD)/display.o $(TERM_LIB) $(VT_LIB)
@@ -289,6 +304,49 @@ $(BUILD)/test-terminal.o: tests/terminal.c | $(BUILD)
 	$(COMPILE) -c $<
 $(BUILD)/test-terminal: $(BUILD)/test-terminal.o $(TERM_LIB) $(VT_LIB)
 	$(call link)
+
+# The private engine is a development target only. Build its wrapper and
+# allocation test against the same headers, separately from the SDK objects.
+.PHONY: verify-fcmcpvterm fcmcpvterm test-fcmcpvterm
+verify-fcmcpvterm:
+	sh tools/fetch.sh flynncomm-llc/fcmcpvterm $(FCMCPVTERM_REV) $(FCMVT) $(call quote,$(FCMCPVTERM))
+$(FCMVT)/include/vterm.h $(FCMVT)/LICENSE $(FCMVT)/data/unicode/LICENSE \
+    $(addprefix $(FCMVT)/src/,$(FCMVT_CHANGED) $(FCMVT_COPIED)): | verify-fcmcpvterm
+	@test -f $@
+$(FCMVT_DIR): | $(BUILD)
+	mkdir -p $@
+$(FCMVT_DIR)/vterm.h: $(FCMVT)/include/vterm.h tools/fcmcpvterm/vterm.h.patch | $(FCMVT_DIR)
+	$(produce) patch $< tools/fcmcpvterm/vterm.h.patch
+$(addprefix $(FCMVT_DIR)/,$(FCMVT_CHANGED)): $(FCMVT_DIR)/%: $(FCMVT)/src/% tools/fcmcpvterm/%.patch | $(FCMVT_DIR)
+	$(produce) patch $< tools/fcmcpvterm/$*.patch
+$(addprefix $(FCMVT_DIR)/,$(FCMVT_COPIED)): $(FCMVT_DIR)/%: $(FCMVT)/src/% | $(FCMVT_DIR)
+	$(produce) copy $<
+$(FCMVT_OBJS): $(BUILD)/fcmvt-%.o: $(FCMVT_DIR)/%.c $(FCMVT_DIR)/vterm_internal.h $(FCMVT_DIR)/vterm.h | $(BUILD)
+	$(compile) -std=c99 $(FCMVT_INCLUDES) -c $<
+$(BUILD)/fcmvt-terminal.o: src/terminal.c $(FCMVT_DIR)/vterm.h | $(BUILD)
+	$(C11) $(FCMVT_INCLUDES) -c $<
+$(FCMVT_LIB): $(BUILD)/fcmvt-terminal.o $(FCMVT_OBJS) Makefile | $(BUILD)/fcmcpvterm.LICENSE $(BUILD)/unicode.LICENSE
+	$(archive)
+$(BUILD)/fcmcpvterm.LICENSE: $(FCMVT)/LICENSE | $(BUILD)
+	$(produce) copy $<
+$(BUILD)/unicode.LICENSE: $(FCMVT)/data/unicode/LICENSE | $(BUILD)
+	$(produce) copy $<
+$(BUILD)/test-allocation-fcmcpvterm.o: tests/allocation.c $(FCMVT_DIR)/vterm.h | $(BUILD)
+	$(C11) -I. $(FCMVT_INCLUDES) -c $<
+$(BUILD)/test-allocation-fcmcpvterm: $(BUILD)/test-allocation-fcmcpvterm.o $(FCMVT_LIB)
+	$(call link)
+$(BUILD)/test-terminal-fcmcpvterm: $(BUILD)/test-terminal.o $(FCMVT_LIB)
+	$(call link)
+test-fcmcpvterm: $(BUILD)/test-terminal-fcmcpvterm $(BUILD)/test-allocation-fcmcpvterm
+	$< --fcmcpvterm
+	$(BUILD)/test-allocation-fcmcpvterm
+$(BUILD)/terminal-fcmcpvterm: $(CONSOLE) $(FCMVT_LIB) $(LIB) $(RAY)
+	$(call link,$(PLATFORM_LIBS) $(FONT_LIBS))
+$(BUILD)/test-input-fcmcpvterm: $(BUILD)/test-input.o $(BUILD)/input.o $(BUILD)/dashboard.o \
+                               $(BUILD)/session.o $(GRID) $(FCMVT_LIB) $(LIB) $(RAY)
+	$(call link,$(PLATFORM_LIBS) $(FONT_LIBS))
+fcmcpvterm: test-fcmcpvterm $(BUILD)/terminal-fcmcpvterm $(BUILD)/test-input-fcmcpvterm
+	$(BUILD)/test-input-fcmcpvterm --copy-reflow
 
 # Both examples load the bundled fonts directly with macOS Core Text.
 .PHONY: terminal smoke-terminal smoke-wide smoke-grid
@@ -340,9 +398,7 @@ $(BUILD)/raylib-third-party.txt: tools/notices.py $(RAYLIB)/raylib.h | $(BUILD)
 	$(produce) generate python3 -B $< $(RAYLIB)
 $(BUILD)/LICENSE $(BUILD)/NOTICE.md: $(BUILD)/%: % | $(BUILD)
 	$(produce) copy $<
-$(BUILD)/terminal: $(BUILD)/console.o $(BUILD)/window.o $(BUILD)/smoke.o $(BUILD)/input.o \
-                   $(BUILD)/session.o $(BUILD)/dashboard.o $(GRID) \
-                   $(TERM_LIB) $(VT_LIB) $(LIB) $(RAY) $(BUILD)/libvterm.LICENSE
+$(BUILD)/terminal: $(CONSOLE) $(TERM_LIB) $(VT_LIB) $(LIB) $(RAY) $(BUILD)/libvterm.LICENSE
 	$(call link,$(PLATFORM_LIBS) $(FONT_LIBS))
 
 # The standalone SDK needs no example objects, private headers or runtime
@@ -352,7 +408,7 @@ ifeq ($(shell uname -s),Darwin)
 $(SDK_LIB): $(CORE_OBJS) $(BUILD)/terminal.o $(VTERM_OBJS) $(RAY_OBJS) Makefile
 	$(archive)
 sdk: $(SDK_LIB) $(NOTICES) $(BUILD)/libvterm.LICENSE $(RAYLIB)/raylib.h
-	@python3 -B tools/sdk.py build $(BUILD) $(SDK_VERSION) "$(PLATFORM_LIBS)" $(CHECKOUTS)
+	@python3 -B tools/sdk.py build $(BUILD) $(SDK_VERSION) "$(PLATFORM_LIBS)" "vterm.h $(VT_CHANGED)" $(CHECKOUTS)
 else
 sdk:
 	@echo 'The desktop SDK currently requires macOS.' >&2; exit 1
@@ -463,7 +519,7 @@ ifneq ($(wildcard $(CONFIG)),)
             $(filter-out $(patsubst %.inputs,%,$(wildcard $(addsuffix .inputs,$(LINKS)))),$(LINKS))
     ifeq ($(MAKE_VERSION),3.81)
         # Apple's Make misses same-second edits even with complete depfiles.
-        NEWER := $(shell python3 -B tools/precise.py $(CONFIG) $(CLAY) $(RAYLIB) $(VTERM) $(PRODUCTS) || echo ERROR)
+        NEWER := $(shell python3 -B tools/precise.py $(CONFIG) $(CLAY) $(RAYLIB) $(VTERM) $(FCMVT) $(PRODUCTS) || echo ERROR)
         ifneq ($(filter ERROR,$(NEWER)),)
             $(error Failed to check subsecond dependencies)
         endif
@@ -497,6 +553,8 @@ help:
 	    '  check strict    Run headless tests and strict compiler checks' \
 	    '  run             Open Input Lab (no shell)' \
 	    '  terminal        Start an interactive Bash session as your user' \
+	    '  test-fcmcpvterm Test the pinned local fcmcpvterm engine without a window or PTY' \
+	    '  fcmcpvterm      Test and build $(BUILD)/terminal-fcmcpvterm without launching it' \
 	    '  check-desktop   Run serial window and PTY tests on a focused 2x Mac'
 doctor doctor-json:
 	@python3 -B tools/doctor.py $@ $(call quote,$(CC)) $(call quote,$(AR)) $(CHECKOUTS)

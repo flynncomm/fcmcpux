@@ -67,8 +67,9 @@ def sums(files):
                    for name, data in sorted(files.items())).encode()
 
 
-def assemble(build, version, flags, *checkouts):
+def assemble(build, version, flags, patched, *checkouts):
     roots = {path.name.rsplit("-", 1)[0]: path for path in map(Path, checkouts)}
+    patches = [Path("tools/vterm") / (name + ".patch") for name in patched.split()]
     library = build / "libfcmcpux_sdk.a"
     arch = subprocess.check_output(["lipo", "-archs", library], text=True).split()
     commands = subprocess.check_output(["otool", "-l", library], text=True)
@@ -80,6 +81,12 @@ def assemble(build, version, flags, *checkouts):
         "platform": "macOS", "architectures": arch,
         "minimum_macos": max(versions, key=lambda v: tuple(map(int, v.split(".")))),
         "dependencies": {key: root.name.rsplit("-", 1)[1] for key, root in roots.items()},
+        # The upstream revision alone does not identify the private cell ABI
+        # or the terminal behavior. Record only the patches used by this SDK.
+        "terminal": {
+            "engine": "libvterm",
+            "patches_sha256": {p.name: sha256(p.read_bytes()).hexdigest() for p in patches},
+        },
         "include": "include", "archive": ARCHIVE, "graphics_ldflags": shlex.split(flags),
     }
     files = {f"include/{name}": (Path("include") / name).read_bytes() for name in HEADERS}

@@ -1,0 +1,57 @@
+--- a/src/screen.c
++++ b/src/screen.c
+@@ -455,4 +455,5 @@
+     PEN_STYLES(X)
+ #undef X
++    .protected_cell = intcell->pen.protected_cell,
+     .dwl = intcell->pen.dwl,
+     .dhl = intcell->pen.dhl,
+@@ -502,4 +503,5 @@
+     cells[i].attrs.dim = 0;
+     cells[i].attrs.overline = 0;
++    cells[i].attrs.protected_cell = 0;
+   }
+ }
+@@ -620,5 +622,15 @@
+         if(kept)
+           continue;
++        VTermState *state = screen->state;
++        if(row == state->combine_pos.row && col >= state->combine_pos.col &&
++           col < state->combine_pos.col + state->combine_width) {
++          state->combine_pos.row = -1;
++          state->cluster.len = 0;
++        }
++        if(col == state->cols - 1 && row + 1 < state->rows)
++          state->lineinfo[row + 1].continuation = 0;
++        if(!row && !col && rect.end_col == state->cols)
++          state->lineinfo[0].continuation = 0;
+       }
+
+       cell->chars[0] = 0;
+@@ -654,4 +666,12 @@
+   VTermScreen *screen = user;
+
++  /* Only the cursor row of DECSEL/DECSED can be partial. Let the
++   * selective loop see the complete glyph even at a cut margin. */
++  if(selective && rect.end_row == rect.start_row + 1) {
++    rect.start_col = glyph_start(screen, rect.start_row, rect.start_col);
++    while(is_glyph_tail(screen, rect.start_row, rect.end_col))
++      rect.end_col++;
++  }
++
+   /* A glyph with only some of its cells in the rectangle is erased whole,
+    * unless it is one that a selective erase keeps */
+@@ -1031,4 +1051,5 @@
+     PEN_STYLES(X)
+ #undef X
++    dst->pen.protected_cell = src->attrs.protected_cell;
+     dst->pen.reverse ^= screen->global_reverse;
+
+@@ -1646,4 +1667,7 @@
+   vterm_allocator_free(screen->vt, screen->sb_buffer);
+   screen->sb_buffer = sb_buffer;
++  /* FCMCPUx can rewrap older history at this size without a push.
++   * Future pops must also have room for rows stored at that width. */
++  screen->sb_widest = pop_cols;
+
+   /* While the other screen is shown, the cursor of this one is the one that was

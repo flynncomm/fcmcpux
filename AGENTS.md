@@ -9,7 +9,11 @@ Make 3.81 and Python's standard library.
 - `make help` lists entry points. `make doctor-json` runs offline and prints
   one JSON object on stdout. Schema 1 has `ok` and `checks[]` with `name`,
   `ok` and `detail`. Dependency checks also have `revision` and `cached`.
-  A missing checkout is normal. `make -j4 deps` fetches and verifies all pins.
+  A missing checkout is normal. `make -j4 deps` fetches and verifies the
+  three public dependencies.
+- `make -j4 BUILD=build/agent fcmcpvterm` tests and builds the optional
+  development console. Its first build needs a local `FCMCPVTERM` clone
+  (default `../fcmcpvterm`). See the [engine profiles](README.md#fcmcpvterm-development-build).
 - `make -j4 BUILD=build/agent check strict desktop-tests check-sdk` runs the
   headless suite, compiles the window tests, and tests an offline consumer.
   A nonzero exit means failure. Choose a separate relative `BUILD` without
@@ -47,7 +51,7 @@ Make 3.81 and Python's standard library.
   and rerun `make sdk`. `make update APP=...` only replaces an intact
   `fcmcpux/` directory. Test changes in `tests/sdk.py`.
 - Pins and `SDK_VERSION` live in `Makefile`. For a pin change, review the
-  corresponding `tools/vterm/` or `tools/glfw/` patches, notice ranges in
+  corresponding `tools/vterm/`, `tools/fcmcpvterm/` or `tools/glfw/` patches, notice ranges in
   `tools/notices.py`, and `NOTICE.md`. Keep `.deps/` checkouts pristine.
   Run the [cold-build and relink checks](README.md#checks) for build changes.
 - Ship only the generated package and checksum. Keep license notices.

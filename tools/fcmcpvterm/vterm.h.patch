@@ -1,0 +1,8 @@
+--- a/include/vterm.h
++++ b/include/vterm.h
+@@ -829,4 +829,5 @@
+     unsigned int baseline  : 2;
+     unsigned int dim       : 1;
+     unsigned int overline  : 1;
++    unsigned int protected_cell : 1; /* Preserve DECSCA through scrollback. */
+ } VTermScreenCellAttrs;

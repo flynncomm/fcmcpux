@@ -1,0 +1,9 @@
+--- a/src/vterm_internal.h
++++ b/src/vterm_internal.h
+@@ -237,5 +237,6 @@
+   int bold_is_highbright;
+
+   unsigned int protected_cell : 1;
++  unsigned int combine_protected : 1; /* DECSCA of the base glyph */
+
+   /* What DECSC, SCOSC and the DEC modes 1048 and 1049 save. Each screen has its

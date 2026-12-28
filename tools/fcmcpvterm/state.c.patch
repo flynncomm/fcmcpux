@@ -1,0 +1,93 @@
+--- a/src/state.c
++++ b/src/state.c
+@@ -21,10 +21,10 @@
+ /* Some convenient wrappers to make callback functions easier */
+
+-static void putglyph(VTermState *state, const uint32_t chars[], int width, VTermPos pos)
++static void putglyph(VTermState *state, const uint32_t chars[], int width, VTermPos pos, bool protected_cell)
+ {
+   VTermGlyphInfo info = {
+     .chars = chars,
+     .width = width,
+-    .protected_cell = state->protected_cell,
++    .protected_cell = protected_cell,
+     .dwl = state->lineinfo[pos.row].doublewidth,
+     .dhl = state->lineinfo[pos.row].doubleheight,
+@@ -63,6 +63,7 @@
+ static void erase(VTermState *state, VTermRect rect, int selective)
+ {
+-  forget_glyph_in(state, rect);
++  /* The screen updates metadata for the cells a selective erase reaches. */
++  if(!selective) forget_glyph_in(state, rect);
+
+-  if(rect.end_col == state->cols) {
++  if(!selective && rect.end_col == state->cols) {
+     /* If we're erasing the final cells of any lines, cancel the continuation
+@@ -535,5 +536,5 @@
+ static void put_cells(VTermState *state, const uint32_t chars[], int cells, VTermPos pos)
+ {
+-  putglyph(state, chars, cells, pos);
++  putglyph(state, chars, cells, pos, state->combine_protected);
+
+   remember_glyph(state, chars, cells, pos);
+@@ -762,6 +763,8 @@
+     return;
+
+-  if(!state->cluster.cells)
++  if(!state->cluster.cells) {
++    state->combine_protected = state->protected_cell;
+     place_cluster(state, width);
++  }
+   else
+     put_cluster_again(state, width);
+@@ -1002,5 +1005,5 @@
+       /* Now render it */
+       if(changed)
+-        putglyph(state, state->combine_chars, state->combine_width, state->combine_pos);
++        putglyph(state, state->combine_chars, state->combine_width, state->combine_pos, state->combine_protected);
+     }
+     else {
+@@ -1102,5 +1105,6 @@
+     }
+
+-    putglyph(state, chars, width, state->pos);
++    state->combine_protected = state->protected_cell;
++    putglyph(state, chars, width, state->pos, state->combine_protected);
+
+     if(i == npoints - 1) {
+@@ -1394,5 +1398,5 @@
+       int count = state->cols - pos.col < run ? state->cols - pos.col : run;
+       if(!state->putrun || !(*state->putrun)(&info, count, pos, state->cbdata)) {
+-        putglyph(state, chars, 1, pos);
++        putglyph(state, chars, 1, pos, state->protected_cell);
+         count = 1;
+       }
+@@ -1682,5 +1686,6 @@
+   case 2026: // Synchronized output
+     if(set)
+       settermprop_bool(state, VTERM_PROP_SYNCOUTPUT, val);
+-    return state->mode.sync_output;
++    /* FCMCPUx declines this property. Do not advertise it as settable. */
++    return MODE_UNKNOWN;
+
+@@ -1792,6 +1797,11 @@
+   int cancel_phantom = 1;
+
+-  if(command == 0x6d && !(leader && leader[0]) && !(intermed && intermed[0]))
+-    close_cluster_keep_cell(state); // SGR
++  /* SGR and DECSCA change the pen. DECSEL and DECSED leave the cell
++   * available for accents unless the screen actually erases it. */
++  if((command == 'm' && !(leader && leader[0]) && !(intermed && intermed[0])) ||
++     (command == 'q' && !(leader && leader[0]) && intermed && intermed[0] == '"' && !intermed[1]) ||
++     ((command == 'K' || command == 'J') && leader && leader[0] == '?' &&
++      !leader[1] && !(intermed && intermed[0]) && state_has_screen(state)))
++    close_cluster_keep_cell(state);
+   else
+     close_cluster(state);
+@@ -2050,5 +2060,5 @@
+         scroll(state, rest, 0, -state->combine_width);
+       }
+-      putglyph(state, state->combine_chars, state->combine_width, state->pos);
++      putglyph(state, state->combine_chars, state->combine_width, state->pos, state->protected_cell);
+       state->pos.col += state->combine_width;
+     }

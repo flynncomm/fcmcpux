@@ -109,7 +109,76 @@ static void panels(FcmUi *ui)
             (grid.width-16)*SCALE/CELL_W,(grid.height-66)*SCALE/CELL_H);
     }
 }
-static void copy_rows(void)
+static void copy_reflow(void)
+{
+    /* With 19 hard breaks the soft wrap crosses the live boundary. With
+     * 20, both rows are in the wrapper's ring. Check the copied bytes while
+     * narrow, before widening can hide a clipped row. */
+    char line[121];
+    memset(line,'A',78);
+    memset(line+78,'B',21);
+    memset(line+99,'C',21);
+    line[120]=0;
+    for (int rows=19;rows<=20;++rows) for (int scroll=0;scroll<=1;++scroll) {
+        FcmTerminal *t=fcm_terminal_create(99,20,buffer,NULL);
+        assert(t && fcm_terminal_feed(t,line,120));
+        for (int i=0;i<rows;++i) {
+            char number[8];
+            int n=snprintf(number,sizeof(number),"\r\n%02d",i);
+            assert(fcm_terminal_feed(t,number,n));
+        }
+        if (scroll) fcm_terminal_scroll(t,1500);
+        const int widths[]={99,78,48,99};
+        for (size_t i=0;i<sizeof(widths)/sizeof(*widths);++i) {
+            int w=widths[i];
+            assert(fcm_terminal_resize(t,w,20));
+            const FcmTermView *v=fcm_terminal_view(t,true);
+            assert(v && v->history==rows-20+(120+w-1)/w);
+            assert(v->offset==(scroll ? v->history : 0));
+            if (!scroll) fcm_terminal_scroll(t,1500);
+            v=fcm_terminal_view(t,true);
+            assert(v && v->cursor_row==-1 && v->cursor_col==-1);
+            char *text=selected_text(v,0,119);
+            assert(text && !strcmp(text,line));
+            free(text);
+            if (!scroll) fcm_terminal_scroll(t,-1500);
+        }
+        fcm_terminal_destroy(t);
+    }
+    FcmTerminal *t=fcm_terminal_create(8,3,buffer,NULL);
+    const char wide[]="12345中e\u0301👩‍💻ab\r\nx\r\ny\r\nz";
+    assert(t && fcm_terminal_feed(t,wide,sizeof(wide)-1));
+    fcm_terminal_scroll(t,1500);
+    assert(fcm_terminal_resize(t,6,3));
+    char *text=selected_text(fcm_terminal_view(t,true),0,12);
+    assert(text && !strcmp(text,"12345中e\u0301👩‍💻ab"));
+    free(text);
+    assert(fcm_terminal_resize(t,12,4));
+    text=selected_text(fcm_terminal_view(t,true),0,11);
+    assert(text && !strcmp(text,"12345中e\u0301👩‍💻ab"));
+    free(text);
+    fcm_terminal_destroy(t);
+
+    /* A DECDWL row has half the text capacity. Its continuation must
+     * stay on separate rows when it moves back onto the live screen. */
+    t=fcm_terminal_create(8,3,buffer,NULL);
+    const char doublewidth[]="\033#6ABCDxyz1234\r\nx\r\ny\r\nz";
+    assert(t && fcm_terminal_feed(t,doublewidth,sizeof(doublewidth)-1));
+    fcm_terminal_scroll(t,1500);
+    assert(fcm_terminal_resize(t,6,3));
+    assert(fcm_terminal_resize(t,12,3));
+    for (int h=3;h<=8;h+=5) {
+        assert(fcm_terminal_resize(t,12,h));
+        const FcmTermView *v=fcm_terminal_view(t,true);
+        assert(v && v->continuation[1] && v->cells[12].chars[0]=='x');
+        text=selected_text(v,0,18);
+        assert(text && !strcmp(text,"ABCDxyz1234"));
+        free(text);
+    }
+    fcm_terminal_destroy(t);
+}
+
+static void copy_rows(bool reflow)
 {
     Console c={.session.master=-1};
     c.term=fcm_terminal_create(8,3,buffer,NULL);
@@ -135,10 +204,32 @@ static void copy_rows(void)
     assert(text && !strcmp(text,"1234567中abcdefghi"));
     free(text);
     assert(fcm_terminal_resize(c.term,10,5));
-    text=selected_text(fcm_terminal_view(c.term,true),0,23);
+    /* Reflow packs the same text into two rows instead of three. */
+    text=selected_text(fcm_terminal_view(c.term,true),0,reflow ? 17 : 23);
     assert(text && !strcmp(text,"1234567中abcdefghi"));
     free(text);
     fcm_terminal_destroy(c.term);
+    const char *clear[]={"\033cNEW","\033[2J\033[HNEW","\033[H\033[JNEW","\033[H\033[2KNEW"};
+    for(size_t i=0;i<sizeof(clear)/sizeof(*clear);++i) {
+        c.term=fcm_terminal_create(6,2,buffer,NULL);
+        const char prior[]="abcdefghi\r\nold";
+        assert(c.term && fcm_terminal_feed(c.term,prior,sizeof prior-1));
+        assert(fcm_terminal_feed(c.term,clear[i],strlen(clear[i])));
+        fcm_terminal_scroll(c.term,1);
+        text=selected_text(fcm_terminal_view(c.term,true),0,8);
+        assert(text && !strcmp(text,"abcdef\nNEW"));
+        free(text);
+        fcm_terminal_destroy(c.term);
+    }
+    c.term=fcm_terminal_create(6,2,buffer,NULL);
+    const char protected[]="\033[1\"qABCDEFGHIJKL\r\n\033[H\033[?2K";
+    assert(c.term && fcm_terminal_feed(c.term,protected,sizeof(protected)-1));
+    fcm_terminal_scroll(c.term,1);
+    text=selected_text(fcm_terminal_view(c.term,true),0,11);
+    assert(text && !strcmp(text,"ABCDEFGHIJKL"));
+    free(text);
+    fcm_terminal_destroy(c.term);
+    if (reflow) copy_reflow();
     puts("PASS: soft wrap copy, explicit breaks, wide characters, history and resize");
 }
 static void hosted_clipboard(void)
@@ -168,8 +259,8 @@ static void hosted_clipboard(void)
 }
 int main(int argc, char **argv)
 {
-    if (argc==2 && !strcmp(argv[1],"--copy-rows")) {
-        copy_rows();
+    if (argc==2 && (!strcmp(argv[1],"--copy-rows") || !strcmp(argv[1],"--copy-reflow"))) {
+        copy_rows(!strcmp(argv[1],"--copy-reflow"));
         return 0;
     }
     if (argc>2 || (argc==2 && strcmp(argv[1],"--hosted-clipboard"))) return 2;

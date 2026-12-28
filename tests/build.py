@@ -11,6 +11,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import tarfile
 
 if not __debug__:
     sys.exit("Build tests require Python assertions")
@@ -50,6 +51,12 @@ def run(*args, fails=False, settings=env):
 
 def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def restore(path, data):
+    # Simulate restoring a file from an older checkout, even on a fast build.
+    path.write_bytes(data)
+    os.utime(path, (1, 1))
 
 
 build = work / "build"
@@ -113,6 +120,93 @@ run("make", "verify-clay", settings=dict(env, GIT_ALLOW_PROTOCOL="none"), fails=
 attempt, = (work / ".deps").glob("clay-*.attempt.*")
 assert attempt.is_dir() and not (work / clay).exists()
 default = trial("normal", "-O2")
+assert not list((work / ".deps").glob("fcmcpvterm-*"))
+# Exercise the private engine's local-only import without requiring its source.
+# A dirty worktree must stay untouched and ignored; a dirty cache must fail.
+source = work / "Local engine"
+run("git", "init", "-q", "--object-format=sha256", source)
+(source / "LICENSE").write_text("pinned\n")
+(source / "include").mkdir()
+(source / "include/vterm.h").write_text("#define BASE 0\n")
+(source / "src").mkdir()
+fixture = '#include "vterm_internal.h"\nint fixture = BASE + EXTRA + 0;\n'
+(source / "src/state.c").write_text(fixture)
+internal = '#include "vterm.h"\n#define EXTRA 0\n'
+(source / "src/vterm_internal.h").write_text(internal)
+run("git", "-C", source, "add", "LICENSE", "include", "src")
+run("git", "-C", source, "-c", "user.name=Test", "-c", "user.email=test@example.org",
+    "commit", "-qm", "fixture")
+pin = run("git", "-C", source, "rev-parse", "HEAD").strip()
+(source / "LICENSE").write_text("uncommitted\n")
+verify_local = ("make", "verify-fcmcpvterm", "FCMCPVTERM_REV=" + pin)
+missing = "FCMCPVTERM=./missing"
+assert "Set FCMCPVTERM" in run(*verify_local, missing, fails=True)
+run(*verify_local, "FCMCPVTERM=" + str(source))
+cached = work / ".deps" / ("fcmcpvterm-" + pin)
+assert (cached / "LICENSE").read_text() == "pinned\n"
+assert (source / "LICENSE").read_text() == "uncommitted\n"
+run(*verify_local, missing)
+patch = work / "tools/fcmcpvterm/state.c.patch"
+header = patch.with_name("vterm_internal.h.patch")
+public = patch.with_name("vterm.h.patch")
+originals = {p: p.read_bytes() for p in (patch, header, public)}
+objects = []
+for value, extra, base in ((1, 10, 100), (2, 10, 100), (2, 20, 100), (2, 20, 200), (1, 10, 100)):
+    restore(patch, (f"--- a/src/state.c\n+++ b/src/state.c\n@@ -2 +2 @@\n"
+                    f"-int fixture = BASE + EXTRA + 0;\n+int fixture = BASE + EXTRA + {value};\n").encode())
+    restore(header, (f"--- a/src/vterm_internal.h\n+++ b/src/vterm_internal.h\n@@ -2 +2 @@\n"
+                     f"-#define EXTRA 0\n+#define EXTRA {extra}\n").encode())
+    restore(public, (f"--- a/include/vterm.h\n+++ b/include/vterm.h\n@@ -1 +1 @@\n"
+                     f"-#define BASE 0\n+#define BASE {base}\n").encode())
+    run("make", "BUILD=dev", "FCMCPVTERM_REV=" + pin, missing, "dev/fcmvt-state.o")
+    assert (work / "dev/fcmcpvterm/state.c").read_text() == fixture.replace("+ 0", f"+ {value}")
+    assert (work / "dev/fcmcpvterm/vterm_internal.h").read_text() == internal.replace("EXTRA 0", f"EXTRA {extra}")
+    assert (work / "dev/fcmcpvterm/vterm.h").read_text() == f"#define BASE {base}\n"
+    assert (cached / "src/state.c").read_text() == fixture
+    assert (cached / "src/vterm_internal.h").read_text() == internal
+    assert (cached / "include/vterm.h").read_text() == "#define BASE 0\n"
+    objects.append(sha(work / "dev/fcmvt-state.o"))
+assert objects[0] == objects[-1] and len(set(objects)) == 4
+for path, data in originals.items():
+    restore(path, data)
+run("git", "-C", cached, "update-index", "--skip-worktree", "LICENSE")
+(cached / "LICENSE").write_text("edited\n")
+assert "Unverified dependency" in run(*verify_local, missing, fails=True)
+assert (cached / "LICENSE").read_text() == "edited\n"
+print("PASS: optional local SHA-256 checkout, pinned worktree isolation and cache validation")
+
+# Change one patch at a time with an old, fixed timestamp. The wrapper and
+# the current patch hash alone cannot tell us which engine the archive links.
+patch = work / "tools/glfw/cocoa_window.m.patch"
+original = patch.read_bytes()
+for label in (b"fixture", b"FCMCPUx"):
+    restore(patch, original.replace(b"FCMCPUx", label))
+    target = "cocoa/glfw/external/glfw/src/cocoa_window.m"
+    run("make", "BUILD=cocoa", target)
+    assert label + b": a composition" in (work / target).read_bytes()
+
+patch = work / "tools/vterm/state.c.patch"
+original = patch.read_bytes()
+baseline = original.replace(b"+  state->lineinfo[state->pos.row].continuation = 0;",
+                            b"+  state->lineinfo[state->pos.row].continuation = 1;")
+assert baseline != original
+packages = []
+for data in (original, baseline, original):
+    restore(patch, data)
+    run("make", "-j4", "package")
+    package = build / "fcmcpux-sdk.tar.gz"
+    with tarfile.open(package) as tar:
+        sdk = "fcmcpux-starter/fcmcpux/"
+        info = json.load(tar.extractfile(sdk + "manifest.json"))
+        assert info["terminal"]["patches_sha256"][patch.name] == sha(patch)
+        library = tar.extractfile(sdk + info["archive"]).read()
+        assert hashlib.sha256(library).hexdigest() == sha(build / "libfcmcpux_sdk.a")
+    packages.append((sha(build / "vt-state.o"), sha(build / "libfcmcpux_sdk.a"), sha(package)))
+for initial, changed, restored in zip(*packages):
+    assert initial == restored != changed
+run("make", "-j4", "desktop-tests", *("build/" + name for name in artifacts))
+assert {f: sha(build / f) for f in artifacts} == default
+print("PASS: backdated terminal, development and Cocoa patches invalidate generated sources and packages")
 run("make", "-j4", "new", "APP=My console")
 run("make", "-C", "My console", "check")
 run("make", "update", "APP=My console")
@@ -155,15 +249,18 @@ print("PASS: hidden index edits, ignored extras and linked checkouts rejected; c
 marker, = build.glob(".config-*")
 run("make", "CC=false", "build/row.o", fails=True)
 assert marker.exists() and sha(build / "row.o") == default["row.o"]
-for src, result in (("src/row.c", ("row.o", "row.d")),
-                    ("tools/vterm/pen.c.patch", ("vterm/pen.c",))):
+# An invalid patch changes the configuration. Isolate it so the tool
+# failure tests below still have their original binaries to compare.
+run("make", "BUILD=invalid", "invalid/vterm/pen.c")
+for folder, src, result in (("build", "src/row.c", ("row.o", "row.d")),
+                            ("invalid", "tools/vterm/pen.c.patch", ("vterm/pen.c",))):
     source = work / src
     old = source.read_bytes()
-    before = [sha(build / name) for name in result]
+    before = [sha(work / folder / name) for name in result]
     source.write_bytes(b"#error stopped\n" if src.endswith(".c") else
                        b"--- a/pen.c\n+++ b/pen.c\n@@ -1 +1 @@\n-no such line\n+bad\n")
-    run("make", "build/" + result[0], fails=True)
-    assert before == [sha(build / name) for name in result]
+    run("make", "BUILD=" + folder, folder + "/" + result[0], fails=True)
+    assert before == [sha(work / folder / name) for name in result]
     source.write_bytes(old)
 for name, args in (("preview", ["link", "build/preview.o"]),
                    ("libfcmcpux.a", ["archive", "build/row.o", "build/row.o"])):
@@ -206,11 +303,10 @@ for path, target in ((Path("include/fcmcpux_display.h"), "display.o"),
                      (Path("assets/fonts/ShareTech-Regular.ttf"), "fonts/ShareTech-Regular.ttf"),
                      (Path("assets/fonts/ShareTechMono-Regular.ttf"), "fonts/ShareTechMono-Regular.ttf"),
                      (Path("assets/fonts/ShareTech-OFL.txt"), "fonts/ShareTech-OFL.txt"),
-                     (Path("tools/vterm/pen.c.patch"), "vt-pen.o"),
-                      (Path("tools/vterm/parser.c.patch"), "vt-parser.o"),
-                      (Path("tools/vterm/encoding.c.patch"), "vt-encoding.o"),
+                      *((p.relative_to(work), "vt-" + p.name.split(".")[0] + ".o"
+                         if p.name.endswith(".c.patch") else "vt-encoding.o")
+                        for p in sorted((work / "tools/vterm").glob("*.patch"))),
                       (Path("tools/notices.py"), "raylib-third-party.txt"),
-                     (Path("tools/vterm/vterm_internal.h.patch"), "vt-encoding.o"),
                      (vt / "src/keyboard.c", "vt-keyboard.o"),
                      (clay / "clay.h", "layout.o")):
     previous = (build / target).stat().st_mtime_ns

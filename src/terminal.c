@@ -5,12 +5,18 @@
 #include <vterm.h>
 
 enum { HISTORY = 1500, FG = 0xaacfd1, BG = 0x05080d };
+#ifdef FCMCPVTERM_VERSION_MAJOR
+_Static_assert(VTERM_MAX_CHARS_PER_CELL <= FCM_CELL_CHARS &&
+               VTERM_MAX_CLUSTER_CHARS >= FCM_CELL_CHARS, "check cluster capacity");
+#else
 _Static_assert(VTERM_MAX_CHARS_PER_CELL == FCM_CELL_CHARS, "check cell capacity");
+#endif
 _Static_assert(sizeof(FcmCell) == 4 * FCM_CELL_CHARS + 12, "compare only initialized fields");
 
 typedef struct {
     VTermScreenCell *cells;
     int columns;
+    bool continuation;
 } Line;
 
 /* libvterm 0.3.3 assumes its zeroing allocator cannot return NULL. Track
@@ -35,8 +41,11 @@ struct FcmTerminal {
     FcmTermView view;
     bool continuation[FCM_MAX_ROWS];
     Line lines[HISTORY];
+#ifdef FCMCPVTERM_VERSION_MAJOR
+    int anchor; /* One-based position in saved text during a width change. */
+#endif
     int next, first_row, end_row;
-    bool visible, blink, failed;
+    bool visible, blink, failed, reversed;
     uint8_t shape;
     int cursor;
 };
@@ -101,28 +110,80 @@ static int property(VTermProp prop, VTermValue *value, void *user)
                    value->number == VTERM_PROP_CURSORSHAPE_UNDERLINE ? FCM_CURSOR_LINE :
                    FCM_CURSOR_BLOCK;
         break;
+    case VTERM_PROP_REVERSE:
+        t->reversed = value->boolean;
+        /* Engine damage covers live rows only. History may be visible too. */
+        dirty(t, 0, t->view.rows);
+        break;
     case VTERM_PROP_ALTSCREEN:
         t->view.alternate = value->boolean;
         t->view.offset = 0;
         dirty(t, 0, t->view.rows);
         break;
+#ifdef FCMCPVTERM_VERSION_MAJOR
+    case VTERM_PROP_SYNCOUTPUT:
+        /* Views expose each write immediately; there is no retained frame. */
+        return 0;
+#endif
     default: break;
     }
     return 1;
 }
 
-static int push(int columns, const VTermScreenCell *cells, void *user)
+/* The engine exchanges displayed attributes. Store the pen's inverse bit
+ * independently of DECSCNM so a later mode change applies to saved rows.
+ * The same XOR converts in both directions. */
+static void copy_cells(VTermScreenCell *dst, const VTermScreenCell *src, int n, bool reversed)
 {
-    FcmTerminal *t = user;
+    memcpy(dst, src, (size_t)n * sizeof(*src));
+    if (reversed)
+        for (int x = 0; x < n; ++x) dst[x].attrs.reverse ^= 1;
+}
+
+#ifdef FCMCPVTERM_VERSION_MAJOR
+/* As on the live screen, DECDWL rows occupy a row of their own even
+ * when their continuation flag joins the text for copying. */
+static bool can_join(const Line *line, const Line *next)
+{
+    return next && next->continuation && !line->cells[0].attrs.dwl && !next->cells[0].attrs.dwl;
+}
+
+/* A soft wrap can leave one empty cell before a wide glyph. */
+static int text_width(const Line *line, const Line *next)
+{
+    int n = line->columns;
+    if (can_join(line, next))
+        return n - (!line->cells[n - 1].chars[0] && next->cells[0].width == 2);
+    while (n && !line->cells[n - 1].chars[0]) --n;
+    return n;
+}
+
+/* Count each hard break so even consecutive blank rows have anchors. */
+static int span(const Line *line, const Line *next)
+{
+    return text_width(line, next) + !can_join(line, next);
+}
+#endif
+
+static int save_line(FcmTerminal *t, int columns, const VTermScreenCell *cells,
+                     bool continuation, bool reverse)
+{
     if (t->failed) return 0;
     Line *line = &t->lines[t->next];
+#ifdef FCMCPVTERM_VERSION_MAJOR
+    if (t->anchor && t->view.history == HISTORY) {
+        t->anchor -= span(line, &t->lines[(t->next + 1) % HISTORY]);
+        if (t->anchor < 1) t->anchor = 1;
+    }
+#endif
     if (line->columns != columns) {
         void *p = realloc(line->cells, (size_t)columns * sizeof(*cells));
         if (!p) { t->failed = true; return 0; }
         line->cells = p;
         line->columns = columns;
     }
-    memcpy(line->cells, cells, columns * sizeof(*cells));
+    copy_cells(line->cells, cells, columns, reverse);
+    line->continuation = continuation;
     t->next = (t->next + 1) % HISTORY;
     if (t->view.history < HISTORY) ++t->view.history;
     if (t->view.offset) {
@@ -130,6 +191,12 @@ static int push(int columns, const VTermScreenCell *cells, void *user)
         dirty(t, 0, t->view.rows);
     }
     return 1;
+}
+
+static int push(int columns, const VTermScreenCell *cells, bool continuation, void *user)
+{
+    FcmTerminal *t = user;
+    return save_line(t, columns, cells, continuation, t->reversed);
 }
 
 static VTermScreenCell blank(void)
@@ -142,20 +209,147 @@ static VTermScreenCell blank(void)
     return cell;
 }
 
-static int pop(int columns, VTermScreenCell *cells, void *user)
+static int pop(int capacity, VTermScreenCell *cells, bool *continuation, void *user)
 {
     FcmTerminal *t = user;
     if (!t->view.history) return 0;
-    t->next = (t->next + HISTORY - 1) % HISTORY;
-    Line *line = &t->lines[t->next];
-    int n = columns < line->columns ? columns : line->columns;
-    memcpy(cells, line->cells, n * sizeof(*cells));
-    if (cells[n - 1].width == 2) cells[n - 1] = blank();
-    for (int x = n; x < columns; ++x) cells[x] = blank();
+    int index = (t->next + HISTORY - 1) % HISTORY;
+    Line *line = &t->lines[index];
+#ifdef FCMCPVTERM_VERSION_MAJOR
+    /* sb_popline4 promises room for the original row, including columns
+     * beyond the new right margin. Never consume a partial row. */
+    if (capacity < line->columns) return 0;
+    int n = line->columns;
+#else
+    int n = capacity < line->columns ? capacity : line->columns;
+#endif
+    t->next = index;
+    copy_cells(cells, line->cells, n, t->reversed);
+    *continuation = line->continuation;
     --t->view.history;
     if (t->view.offset) --t->view.offset;
+    return n;
+}
+
+#ifdef FCMCPVTERM_VERSION_MAJOR
+static Line *saved_row(FcmTerminal *t, int row)
+{
+    return &t->lines[(t->next + HISTORY - t->view.history + row) % HISTORY];
+}
+
+static void remember_top(FcmTerminal *t)
+{
+    if (!t->view.offset) return;
+    t->anchor = 1;
+    for (int i = 0; i < t->view.history - t->view.offset; ++i)
+        t->anchor += span(saved_row(t, i), saved_row(t, i + 1));
+}
+
+/* The engine joins lines crossing the live boundary, but never asks for
+ * older lines that fit entirely in history. Pack those in display order,
+ * keeping cluster handles and the stored (DECSCNM-independent) colors. */
+static void reflow_history(FcmTerminal *t)
+{
+    int columns = t->view.columns;
+    int count = t->view.history;
+    /* Keep unwrapped rows at their original widths for sb_popline4.
+     * A resize of a history of short lines needs no new storage. */
+    int i;
+    for (i = 0; i < count; ++i) {
+        Line *line = saved_row(t, i);
+        if (line->columns != columns && !line->cells[0].attrs.dwl &&
+            (line->continuation || (i + 1 < count && saved_row(t, i + 1)->continuation) ||
+             text_width(line, NULL) > columns))
+            break;
+    }
+    if (i == count) return;
+
+    int first = (t->next + HISTORY - count) % HISTORY;
+    VTermScreenCell *row = allocate((size_t)columns * sizeof(*row), t);
+    VTermScreenCell space = blank();
+    Line old[HISTORY];
+    memcpy(old, t->lines, sizeof(old));
+    memset(t->lines, 0, sizeof(t->lines));
+    t->next = t->view.history = t->view.offset = 0;
+
+    int used = 0;
+    bool continuation = false;
+    for (i = 0; i < count && !t->failed; ++i) {
+        Line *line = &old[(first + i) % HISTORY];
+        Line *next = i + 1 < count ? &old[(first + i + 1) % HISTORY] : NULL;
+        bool wraps = can_join(line, next);
+        int n = text_width(line, next);
+        if (!used) continuation = line->continuation;
+        if (!used && !wraps && (n <= columns || line->cells[0].attrs.dwl)) {
+            save_line(t, line->columns, line->cells, line->continuation, false);
+            free(line->cells);
+            line->cells = NULL;
+            continue;
+        }
+        for (int x = 0; x < n; ++x) {
+            if (used == columns || (used == columns - 1 && line->cells[x].width == 2)) {
+                if (used < columns) row[used] = space;
+                if (!save_line(t, columns, row, continuation, false)) break;
+                continuation = true;
+                used = 0;
+            }
+            row[used++] = line->cells[x];
+        }
+        if (!wraps) {
+            while (used < columns) row[used++] = space;
+            save_line(t, columns, row, continuation, false);
+            used = 0;
+        }
+        free(line->cells);
+        line->cells = NULL;
+    }
+    for (i = 0; i < HISTORY; ++i) free(old[i].cells);
+    deallocate(row, t);
+}
+
+static void restore_top(FcmTerminal *t)
+{
+    /* A temporary pop can reduce offset to zero even when the same text
+     * is pushed back. Find its new row after all the callbacks finish. */
+    t->view.offset = 0;
+    if (!t->anchor) return;
+    VTermScreenCell first = {0};
+    Line live = {.cells = &first, .continuation = vterm_state_get_lineinfo(t->state, 0)->continuation};
+    if (live.continuation) vterm_screen_get_cell(t->screen, (VTermPos){0, 0}, &first);
+    for (int i = 0; i < t->view.history; ++i) {
+        Line *next = i + 1 < t->view.history ? saved_row(t, i + 1) : &live;
+        int n = span(saved_row(t, i), next);
+        if (t->anchor <= n) {
+            t->view.offset = t->view.history - i;
+            break;
+        }
+        t->anchor -= n;
+    }
+    t->anchor = 0;
+}
+#else
+/* The patched libvterm interface passes continuation in column zero and
+ * requires exactly the requested width. fcmcpvterm handles the width itself. */
+static int push_fixed(int columns, const VTermScreenCell *cells, void *user)
+{
+    return push(columns, cells, cells[0].attrs.continuation, user);
+}
+
+static int pop_fixed(int columns, VTermScreenCell *cells, void *user)
+{
+    FcmTerminal *t = user;
+    bool continuation;
+    int n = pop(columns, cells, &continuation, t);
+    if (!n) return 0;
+    if (cells[n - 1].width == 2) --n;
+    for (int x = n; x < columns; ++x) {
+        cells[x] = blank();
+        cells[x].attrs.reverse = t->reversed;
+    }
+    cells[0].attrs.continuation = continuation;
     return 1;
 }
+#endif
 
 static int clear(void *user)
 {
@@ -170,8 +364,12 @@ static int clear(void *user)
 }
 
 static const VTermScreenCallbacks callbacks = {
-    .damage = damage, .settermprop = property,
-    .sb_pushline = push, .sb_popline = pop, .sb_clear = clear
+    .damage = damage, .settermprop = property, .sb_clear = clear,
+#ifdef FCMCPVTERM_VERSION_MAJOR
+    .sb_pushline4 = push, .sb_popline4 = pop
+#else
+    .sb_pushline = push_fixed, .sb_popline = pop_fixed
+#endif
 };
 
 bool fcm_terminal_resize(FcmTerminal *t, int columns, int rows)
@@ -188,6 +386,10 @@ bool fcm_terminal_resize(FcmTerminal *t, int columns, int rows)
         free(ids);
         return false;
     }
+#ifdef FCMCPVTERM_VERSION_MAJOR
+    bool reflow = t->vt && columns != t->view.columns;
+    if (reflow) remember_top(t);
+#endif
     free(t->cells);
     free(t->ids);
     t->view.cells = t->cells = cells;
@@ -198,6 +400,12 @@ bool fcm_terminal_resize(FcmTerminal *t, int columns, int rows)
     if (t->vt) {
         if (setjmp(t->allocation_error)) return false;
         vterm_set_size(t->vt, rows, columns);
+#ifdef FCMCPVTERM_VERSION_MAJOR
+        if (reflow && !t->failed) {
+            if (t->view.history) reflow_history(t);
+            restore_top(t);
+        }
+#endif
     }
     t->first_row = 0;
     t->end_row = rows;
@@ -227,6 +435,12 @@ FcmTerminal *fcm_terminal_create(int columns, int rows, FcmWrite write, void *us
     VTermScreenCell defaults = blank();
     vterm_state_set_default_colors(t->state, &defaults.fg, &defaults.bg);
     vterm_screen_set_callbacks(t->screen, &callbacks, t);
+#ifdef FCMCPVTERM_VERSION_MAJOR
+    vterm_screen_callbacks_has_pushline4(t->screen);
+    vterm_screen_callbacks_has_popline4(t->screen);
+    vterm_state_enable_grapheme_clusters(t->state, true);
+    vterm_screen_enable_reflow(t->screen, true);
+#endif
     vterm_screen_enable_altscreen(t->screen, 1);
     vterm_screen_set_damage_merge(t->screen, VTERM_DAMAGE_SCREEN);
     vterm_screen_reset(t->screen, 1);
@@ -368,7 +582,7 @@ const FcmTermView *fcm_terminal_view(FcmTerminal *t, bool blink_on)
     for (int y = 0; y < v->rows; ++y) {
         int row = y - v->offset;
         t->continuation[y] = row < 0
-            ? t->lines[(t->next + HISTORY + row) % HISTORY].cells[0].attrs.continuation
+            ? t->lines[(t->next + HISTORY + row) % HISTORY].continuation
             : vterm_state_get_lineinfo(t->state, row)->continuation;
     }
     VTermPos pos;
@@ -393,6 +607,7 @@ const FcmTermView *fcm_terminal_view(FcmTerminal *t, bool blink_on)
             if (line) {
                 src = x < line->columns ? line->cells[x] : blank();
                 if (x + 1 == v->columns && src.width == 2) src = blank();
+                src.attrs.reverse ^= t->reversed;
             }
             else if (!vterm_screen_get_cell(t->screen, (VTermPos){row, x}, &src)) return NULL;
             FcmCell cell;
@@ -400,8 +615,17 @@ const FcmTermView *fcm_terminal_view(FcmTerminal *t, bool blink_on)
                 cell = t->cells[i - 1];
                 cell.width = 0;
             } else {
-                if (src.chars[0] == UINT32_MAX) src = blank();
+                if (src.chars[0] == UINT32_MAX) {
+                    src = blank();
+                    src.attrs.reverse = t->reversed;
+                }
                 cell = resolve(src);
+#ifdef FCMCPVTERM_VERSION_MAJOR
+                if (src.cluster && !src.attrs.conceal) {
+                    size_t n = vterm_screen_get_cluster(t->screen, &src, cell.chars, FCM_CELL_CHARS);
+                    if (n > FCM_CELL_CHARS) cell.chars[FCM_CELL_CHARS - 1] = 0xfffd;
+                }
+#endif
             }
             cell.cursor = cursor == i ? t->shape : FCM_CURSOR_OFF;
             /* A revision is local to a grid position. No hash collisions

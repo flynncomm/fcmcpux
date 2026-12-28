@@ -7,7 +7,55 @@
  #include <stdio.h>
  #include <string.h>
 
-@@ -129,5 +130,10 @@ static void scroll(VTermState *state, VTermRect rect, int downward, int rightward)
+@@ -12,10 +13,10 @@
+ /* Some convenient wrappers to make callback functions easier */
+
+-static void putglyph(VTermState *state, const uint32_t chars[], int width, VTermPos pos)
++static void putglyph(VTermState *state, const uint32_t chars[], int width, VTermPos pos, bool protected_cell)
+ {
+   VTermGlyphInfo info = {
+     .chars = chars,
+     .width = width,
+-    .protected_cell = state->protected_cell,
++    .protected_cell = protected_cell,
+     .dwl = state->lineinfo[pos.row].doublewidth,
+     .dhl = state->lineinfo[pos.row].doubleheight,
+@@ -44,10 +45,26 @@
++/* A later combining mark must not put back text that was erased or moved.
++ * Invalidate only the position: REP can still use the saved characters. */
++static void forget_glyph_in(VTermState *state, VTermRect rect)
++{
++  if(state->combine_pos.row >= rect.start_row && state->combine_pos.row < rect.end_row &&
++     state->combine_pos.col < rect.end_col &&
++     state->combine_pos.col + state->combine_width > rect.start_col)
++    state->combine_pos.row = -1;
++}
++
+ static void erase(VTermState *state, VTermRect rect, int selective)
+ {
+-  if(rect.end_col == state->cols) {
++  /* Only the screen knows which cells a selective erase will keep. */
++  if(!selective) forget_glyph_in(state, rect);
++  if(!selective && rect.end_col == state->cols) {
+     /* If we're erasing the final cells of any lines, cancel the continuation
+      * marker on the subsequent line
+      */
+     for(int row = rect.start_row + 1; row < rect.end_row + 1 && row < state->rows; row++)
+       state->lineinfo[row].continuation = 0;
++
++    /* The first visible row can continue a line in scrollback. */
++    if(rect.start_row == 0 && rect.end_row > 0 && rect.start_col == 0)
++      state->lineinfo[0].continuation = 0;
+   }
+
+@@ -115,4 +132,6 @@ static void scroll(VTermState *state, VTermRect rect, int downward, int rightward)
+     return;
+
++  forget_glyph_in(state, rect);
++
+   int rows = rect.end_row - rect.start_row;
+   if(downward > rows)
+@@ -129,5 +148,10 @@ static void scroll(VTermState *state, VTermRect rect, int downward, int rightward)
    // Update lineinfo if full line
    if(rect.start_col == 0 && rect.end_col == state->cols && rightward == 0) {
      int height = rect.end_row - rect.start_row - abs(downward);
@@ -18,22 +66,33 @@
 +      (*state->callbacks->sb_prepare)(downward, state->cbdata);
 
      if(downward > 0) {
-@@ -170,4 +176,6 @@ static void linefeed(VTermState *state)
+@@ -170,4 +194,6 @@ static void linefeed(VTermState *state)
    else if(state->pos.row < state->rows-1)
      state->pos.row++;
 +  /* An automatic wrap sets this again immediately after linefeed. */
 +  state->lineinfo[state->pos.row].continuation = 0;
  }
 
-@@ -269,6 +277,37 @@ static void set_lineinfo(VTermState *state, int row, int force, int dwl, int dhl
+@@ -269,6 +295,49 @@ static void set_lineinfo(VTermState *state, int row, int force, int dwl, int dhl
      state->lineinfo[row] = info;
  }
 
 +/* Printing and REP advance by one complete glyph, including at a pending
 + * wrap. Keep the lead position so a following combining mark can find it. */
-+static void print_glyph(VTermState *state, const uint32_t chars[], int width)
++static bool print_glyph(VTermState *state, const uint32_t chars[], int width)
 +{
-+  if(state->at_phantom || state->pos.col + width > THISROWWIDTH(state)) {
++  if(!state->mode.autowrap) {
++    int end = THISROWWIDTH(state);
++    if(end > 0 && state->pos.col >= end)
++      state->pos.col = end - 1;
++    if(state->pos.col + width > end) {
++      /* There is no glyph for a following accent or REP. */
++      state->combine_pos.row = -1;
++      state->combine_width = 0;
++      return false;
++    }
++  }
++  else if(state->at_phantom || state->pos.col + width > THISROWWIDTH(state)) {
 +    linefeed(state);
 +    state->pos.col = 0;
 +    state->at_phantom = 0;
@@ -49,8 +108,8 @@
 +    };
 +    scroll(state, rect, 0, -width);
 +  }
-+
-+  putglyph(state, chars, width, state->pos);
++  state->combine_protected = state->protected_cell;
++  putglyph(state, chars, width, state->pos, state->combine_protected);
 +  state->combine_pos = state->pos;
 +  if(state->pos.col + width >= THISROWWIDTH(state)) {
 +    if(state->mode.autowrap)
@@ -58,12 +117,13 @@
 +  }
 +  else
 +    state->pos.col += width;
++  return true;
 +}
 +
  static int on_text(const char bytes[], size_t len, void *user)
  {
    VTermState *state = user;
-@@ -281,15 +320,36 @@ static int on_text(const char bytes[], size_t len, void *user)
+@@ -281,15 +350,36 @@ static int on_text(const char bytes[], size_t len, void *user)
    int npoints = 0;
    size_t eaten = 0;
 
@@ -102,18 +162,22 @@
 +  }
    /* There's a chance an encoding (e.g. UTF-8) hasn't found enough bytes yet
     * for even a single codepoint
-@@ -306,7 +366,9 @@ static int on_text(const char bytes[], size_t len, void *user)
+@@ -306,7 +396,12 @@ static int on_text(const char bytes[], size_t len, void *user)
     * glyph output */
    if(vterm_unicode_is_combining(codepoints[i])) {
-     /* See if the cursor has moved since */
+-    /* See if the cursor has moved since */
 -    if(state->pos.row == state->combine_pos.row && state->pos.col == state->combine_pos.col + state->combine_width) {
++    /* A glyph filling the row leaves the cursor on its lead cell even
++     * when DECAWM is off and there is no pending wrap. */
++    int end = state->combine_pos.col + state->combine_width;
++    bool stayed = state->at_phantom || (!state->mode.autowrap && end == THISROWWIDTH(state));
 +    if(state->combine_width > 0 && state->pos.row == state->combine_pos.row &&
-+       state->combine_pos.col + state->combine_width <= THISROWWIDTH(state) &&
-+       state->pos.col == state->combine_pos.col + (state->at_phantom ? 0 : state->combine_width)) {
++       end <= THISROWWIDTH(state) &&
++       state->pos.col == (stayed ? state->combine_pos.col : end)) {
  #ifdef DEBUG_GLYPH_COMBINE
        int printpos;
        printf("DEBUG: COMBINING SPLIT GLYPH of chars {");
-@@ -322,9 +384,11 @@ static int on_text(const char bytes[], size_t len, void *user)
+@@ -322,9 +417,11 @@ static int on_text(const char bytes[], size_t len, void *user)
 
        /* Add extra ones */
        while(i < npoints && vterm_unicode_is_combining(codepoints[i])) {
@@ -128,7 +192,13 @@
        }
        if(saved_i >= state->combine_chars_size)
          grow_combine_buffer(state);
-@@ -370,8 +434,10 @@ static int on_text(const char bytes[], size_t len, void *user)
+@@ -339,4 +436,4 @@
+       /* Now render it */
+-      putglyph(state, state->combine_chars, state->combine_width, state->combine_pos);
++      putglyph(state, state->combine_chars, state->combine_width, state->combine_pos, state->combine_protected);
+     }
+     else {
+@@ -370,8 +467,10 @@ static int on_text(const char bytes[], size_t len, void *user)
        width += this_width;
      }
 
@@ -140,7 +210,7 @@
 
      chars[glyph_ends - glyph_starts] = 0;
      i--;
-@@ -384,28 +450,9 @@ static int on_text(const char bytes[], size_t len, void *user)
+@@ -384,28 +483,8 @@ static int on_text(const char bytes[], size_t len, void *user)
      printf("}, onscreen width %d\n", width);
  #endif
 
@@ -166,13 +236,12 @@
 -    }
 -
 -    putglyph(state, chars, width, state->pos);
-+    if(width < 1)
++    if(width < 1 || !print_glyph(state, chars, width))
 +      continue;
-+    print_glyph(state, chars, width);
 
      if(i == npoints - 1) {
        /* End of the buffer. Save the chars in case we have to combine with
-@@ -420,15 +467,6 @@ static int on_text(const char bytes[], size_t len, void *user)
+@@ -420,15 +499,6 @@ static int on_text(const char bytes[], size_t len, void *user)
          grow_combine_buffer(state);
        state->combine_chars[save_i] = 0;
        state->combine_width = width;
@@ -188,7 +257,21 @@
      }
    }
 
-@@ -923,6 +961,17 @@ static void request_version_string(VTermState *state)
+@@ -650,5 +720,5 @@
+         for(pos.row = 0; pos.row < state->rows; pos.row++)
+           for(pos.col = 0; pos.col < ROWWIDTH(state, pos.row); pos.col++)
+-            putglyph(state, E, 1, pos);
++            putglyph(state, E, 1, pos, state->protected_cell);
+         break;
+       }
+@@ -770,4 +840,6 @@ static void set_dec_mode(VTermState *state, int num, int val)
+   case 7:
+     state->mode.autowrap = val;
++    if(!val)
++      state->at_phantom = 0;
+     break;
+
+@@ -923,6 +995,17 @@ static void request_version_string(VTermState *state)
        VTERM_VERSION_MAJOR, VTERM_VERSION_MINOR);
  }
 
@@ -206,7 +289,7 @@
  static int on_csi(const char *leader, const long args[], int argcount, const char *intermed, char command, void *user)
  {
    VTermState *state = user;
-@@ -996,39 +1045,39 @@ static int on_csi(const char *leader, const long args[], int argcount, const cha
+@@ -996,39 +1079,39 @@ static int on_csi(const char *leader, const long args[], int argcount, const cha
 
    case 0x41: // CUU - ECMA-48 8.3.22
      count = CSI_ARG_COUNT(args[0]);
@@ -252,7 +335,7 @@
      state->at_phantom = 0;
      break;
 
-@@ -1045,8 +1094,8 @@ static int on_csi(const char *leader, const long args[], int argcount, const cha
+@@ -1045,8 +1128,8 @@ static int on_csi(const char *leader, const long args[], int argcount, const cha
      state->pos.row = row-1;
      state->pos.col = col-1;
      if(state->mode.origin) {
@@ -263,7 +346,7 @@
      }
      state->at_phantom = 0;
      break;
-@@ -1206,7 +1255,7 @@ static int on_csi(const char *leader, const long args[], int argcount, const cha
+@@ -1206,7 +1289,7 @@ static int on_csi(const char *leader, const long args[], int argcount, const cha
      rect.start_row = state->pos.row;
      rect.end_row   = state->pos.row + 1;
      rect.start_col = state->pos.col;
@@ -272,7 +355,7 @@
      UBOUND(rect.end_col, THISROWWIDTH(state));
 
      erase(state, rect, 0);
-@@ -1225,25 +1274,39 @@ static int on_csi(const char *leader, const long args[], int argcount, const cha
+@@ -1225,25 +1308,40 @@ static int on_csi(const char *leader, const long args[], int argcount, const cha
 
    case 0x61: // HPR - ECMA-48 8.3.59
      count = CSI_ARG_COUNT(args[0]);
@@ -307,7 +390,7 @@
 +
 +      if(state->mode.insert && state->pos.col < row_width)
 +        cost += (size_t)(row_width - state->pos.col);
-+      if(state->at_phantom || state->pos.col + width > row_width) {
++      if(state->mode.autowrap && (state->at_phantom || state->pos.col + width > row_width)) {
 +        if(state->pos.row == SCROLLREGION_BOTTOM(state) - 1) {
 +          const int sw = SCROLLREGION_RIGHT(state) - SCROLLREGION_LEFT(state);
 +          const int sh = SCROLLREGION_BOTTOM(state) - state->scrollregion_top;
@@ -318,13 +401,14 @@
 +      if(cost > state->vt->repeat_credit)
 +        break;
 +      state->vt->repeat_credit -= cost;
-+      print_glyph(state, state->combine_chars, width);
++      if(!print_glyph(state, state->combine_chars, width))
++        break;
      }
 +    cancel_phantom = 0;
      break;
    }
 
-@@ -1262,13 +1325,13 @@ static int on_csi(const char *leader, const long args[], int argcount, const cha
+@@ -1262,13 +1360,13 @@ static int on_csi(const char *leader, const long args[], int argcount, const cha
      row = CSI_ARG_OR(args[0], 1);
      state->pos.row = row-1;
      if(state->mode.origin)
@@ -340,7 +424,7 @@
      state->at_phantom = 0;
      break;
 
-@@ -1279,8 +1342,8 @@ static int on_csi(const char *leader, const long args[], int argcount, const cha
+@@ -1279,8 +1377,8 @@ static int on_csi(const char *leader, const long args[], int argcount, const cha
      state->pos.row = row-1;
      state->pos.col = col-1;
      if(state->mode.origin) {
@@ -351,7 +435,7 @@
      }
      state->at_phantom = 0;
      break;
-@@ -1321,13 +1384,13 @@ static int on_csi(const char *leader, const long args[], int argcount, const cha
+@@ -1321,13 +1419,13 @@ static int on_csi(const char *leader, const long args[], int argcount, const cha
 
    case 0x6a: // HPB - ECMA-48 8.3.58
      count = CSI_ARG_COUNT(args[0]);
@@ -367,7 +451,7 @@
      state->at_phantom = 0;
      break;
 
-@@ -1471,8 +1534,8 @@ static int on_csi(const char *leader, const long args[], int argcount, const cha
+@@ -1471,8 +1569,8 @@ static int on_csi(const char *leader, const long args[], int argcount, const cha
      state->pos.row = 0;
      state->pos.col = 0;
      if(state->mode.origin) {
@@ -378,7 +462,7 @@
      }
 
      break;
-@@ -1500,8 +1563,8 @@ static int on_csi(const char *leader, const long args[], int argcount, const cha
+@@ -1500,8 +1598,8 @@ static int on_csi(const char *leader, const long args[], int argcount, const cha
      state->pos.row = 0;
      state->pos.col = 0;
      if(state->mode.origin) {
@@ -389,7 +473,7 @@
      }
 
      break;
-@@ -1826,10 +1889,10 @@ static void request_status_string(VTermState *state, VTermStringFragment frag)
+@@ -1826,10 +1924,10 @@ static void request_status_string(VTermState *state, VTermStringFragment frag)
    if(!frag.final)
      return;
 
@@ -402,7 +486,7 @@
        int argc = vterm_state_getpen(state, args, sizeof(args)/sizeof(args[0]));
        size_t cur = 0;
 
-@@ -1983,6 +2046,14 @@ static int on_resize(int rows, int cols, void *user)
+@@ -1983,6 +2081,14 @@ static int on_resize(int rows, int cols, void *user)
      UBOUND(state->scrollregion_bottom, state->rows);
    if(state->scrollregion_right > -1)
      UBOUND(state->scrollregion_right, state->cols);
@@ -417,7 +501,7 @@
 
    VTermStateFields fields = {
      .pos       = state->pos,
-@@ -2024,9 +2095,14 @@ static int on_resize(int rows, int cols, void *user)
+@@ -2024,9 +2130,14 @@ static int on_resize(int rows, int cols, void *user)
 
    state->lineinfo = state->lineinfos[state->mode.alt_screen ? BUFIDX_ALTSCREEN : BUFIDX_PRIMARY];
 
@@ -434,7 +518,7 @@
    }
 
    if(state->pos.row < 0)
-@@ -2081,7 +2157,11 @@ void vterm_state_reset(VTermState *state, int hard)
+@@ -2081,7 +2192,11 @@ void vterm_state_reset(VTermState *state, int hard)
    state->mode.autowrap        = 1;
    state->mode.insert          = 0;
    state->mode.newline         = 0;
@@ -447,7 +531,7 @@
    state->mode.origin          = 0;
    state->mode.leftrightmargin = 0;
    state->mode.bracketpaste    = 0;
-@@ -2105,6 +2185,9 @@ void vterm_state_reset(VTermState *state, int hard)
+@@ -2105,6 +2220,9 @@ void vterm_state_reset(VTermState *state, int hard)
 
    vterm_state_resetpen(state);
 
@@ -457,7 +541,7 @@
    VTermEncoding *default_enc = state->vt->mode.utf8 ?
        vterm_lookup_encoding(ENC_UTF8,      'u') :
        vterm_lookup_encoding(ENC_SINGLE_94, 'B');
-@@ -2127,9 +2210,13 @@ void vterm_state_reset(VTermState *state, int hard)
+@@ -2127,9 +2245,13 @@ void vterm_state_reset(VTermState *state, int hard)
    settermprop_int (state, VTERM_PROP_CURSORSHAPE,   VTERM_PROP_CURSORSHAPE_BLOCK);
 
    if(hard) {
@@ -471,3 +555,11 @@
 
      VTermRect rect = { 0, state->rows, 0, state->cols };
      erase(state, rect, 0);
+@@ -2205,5 +2327,7 @@ int vterm_state_set_termprop(VTermState *state, VTermProp prop, VTermValue *val)
+     return 1;
+   case VTERM_PROP_ALTSCREEN:
++    if(state->mode.alt_screen != !!val->boolean)
++      state->combine_pos.row = -1;
+     state->mode.alt_screen = val->boolean;
+     state->lineinfo = state->lineinfos[state->mode.alt_screen ? BUFIDX_ALTSCREEN : BUFIDX_PRIMARY];
+     if(state->mode.alt_screen) {

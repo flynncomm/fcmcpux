@@ -21,10 +21,24 @@ if test -e "$path"; then
     fi
 fi
 mkdir -p "$(dirname "$path")"
+if test "$#" = 4; then
+    # The opt-in fcmcpvterm pin comes only from a local SHA-256 object store.
+    # Resolve the path before changing directories; never touch its worktree.
+    export GIT_ALLOW_PROTOCOL=file GIT_NO_LAZY_FETCH=1
+    origin=$(git -C "$4" rev-parse --absolute-git-dir) || {
+        echo "Set FCMCPVTERM to a local $repo clone containing $revision." >&2
+        exit 1
+    }
+fi
 stage=$(mktemp -d "$path.attempt.XXXXXXXX")
 trap 'echo "Fetch stopped; retained $stage" >&2' EXIT
-git init -q "$stage"
-git -C "$stage" fetch --depth=1 --no-tags "https://github.com/$repo.git" "$revision"
+if test "$#" = 4; then
+    git init -q --object-format=sha256 "$stage"
+else
+    origin="https://github.com/$repo.git"
+    git init -q "$stage"
+fi
+git -C "$stage" fetch --depth=1 --no-tags "$origin" "$revision"
 git -C "$stage" checkout -q --detach "$revision"
 python3 -B "$(dirname "$0")/verify.py" "$stage" "$revision" "$path"
 trap - EXIT

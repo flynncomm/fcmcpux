@@ -150,6 +150,12 @@ def test(work):
     assert info["schema"] == 1 and info["project_license"] == "MIT"
     assert info["platform"] == "macOS" and info["minimum_macos"] and info["architectures"]
     assert set(info["dependencies"]) == {"clay", "raylib", "libvterm"}
+    assert info["terminal"]["engine"] == "libvterm"
+    assert info["terminal"]["patches_sha256"] == {
+        p.name: sha256(p.read_bytes()).hexdigest() for p in (root / "tools/vterm").glob("*.patch")}
+    assert (sdk / info["archive"]).read_bytes() == (build / "libfcmcpux_sdk.a").read_bytes()
+    assert not any(p.name.startswith("fcmvt-") for p in
+                   map(Path, run("ar", "t", sdk / info["archive"]).splitlines()))
     assert set(p.name for p in sdk.iterdir()) == {
         "include", "lib", "licenses", "manifest.json", "fcmcpux.mk", "SHA256SUMS"}
     assert set(p.name for p in (sdk / "licenses").iterdir()) == {
@@ -197,6 +203,9 @@ def test(work):
 
     # The link contract works without Make, pkg-config or private headers.
     inc, lib = sdk / info["include"], sdk / info["archive"]
+    run("cc", "-std=c11", "-I", inc, root / "tests/terminal.c", lib, "-o", "terminal-test", cwd=work)
+    assert "terminal checks, no PTY" in run("./terminal-test", cwd=work)
+    print("PASS: shipping terminal profile from the packaged archive")
     for compiler, language, standard in (("cc", "c", "c11"), ("c++", "c++", "c++17")):
         diagnostic = run(compiler, "-x", language, "-std=" + standard, "-DNDEBUG", "-I", inc,
                          "-fsyntax-only", root / "tests/consumer.c", cwd=work, fails=True)

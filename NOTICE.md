@@ -93,11 +93,29 @@ The terminal also links Paul Evans’s MIT-licensed libvterm 0.3.3,
 `libvterm.LICENSE` accompanies the program. This is a **modified build**:
 the downstream diffs in `tools/vterm/` change parser argument bounds, numeric
 saturation and string-fragment bounds, streaming UTF-8 and character-set
-selection, screen reset, scrollback and soft-wrap tracking,
+selection, screen reset, selective erase, scrollback and soft-wrap tracking,
 character width, cell capacity, combining marks, bounded repeat-character
 work, insertion, CSI/DECRQSS arithmetic safety, resize margins and faint text.
 Use the matching private engine and headers together. Bash and the
 macOS frameworks are provided by the operating system.
+
+The state patch adapts fcmcpvterm's first-row erase, disabled autowrap
+and split combining-mark fixes (`f09ecac`, `2606d3a`, `4b31062`). The
+reference is `flynncomm-llc/fcmcpvterm` v0.3.0, commit
+`bd923e0bd75cee773a445bdc623fe7da47211a67bd43c3af0a11216973a8ba4b`.
+It derives from libvterm 0.3.3. The same MIT terms in `libvterm.LICENSE`
+apply to the adaptations, with both notices:
+
+> Copyright (c) 2008 Paul Evans <leonerd@leonerd.org.uk>
+>
+> Copyright (c) 2026 FLYNNCOMM, LLC
+
+The separate `terminal-fcmcpvterm` development executable links that
+release with the `tools/fcmcpvterm/` changes for selective erase,
+scrollback widths and synchronized output reporting. Keep `fcmcpvterm.LICENSE` and
+`unicode.LICENSE` with it.
+The latter covers the generated Unicode 18 tables, © 1991–2026 Unicode,
+Inc., under Unicode License V3. The SDK excludes those tables.
 
 The CSI and string-fragment guards follow fixes in Vim's bundled libvterm.
 The width code in libvterm's `src/unicode.c` carries this notice:

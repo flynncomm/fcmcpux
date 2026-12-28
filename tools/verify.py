@@ -18,6 +18,7 @@ def verify(root, revision):
 
     if git("rev-parse", "HEAD").strip() != revision.encode("ascii"):
         return False
+    blob_hash = hashlib.sha256 if len(revision) == 64 else hashlib.sha1
     git("diff-index", "--cached", "--quiet", revision, "--")
     expected = {}
     for row in git("ls-tree", "-rz", revision).split(b"\0")[:-1]:
@@ -55,7 +56,7 @@ def verify(root, revision):
                     raise ValueError(f"unexpected file: {path}")
                 # Git's stat cache, assume-unchanged and skip-worktree can all
                 # hide edits from a normal diff. Compare raw bytes without filters.
-                digest = hashlib.sha1(b"blob %d\0" % info.st_size)
+                digest = blob_hash(b"blob %d\0" % info.st_size)
                 with path.open("rb") as data:
                     for chunk in iter(lambda: data.read(262144), b""):
                         digest.update(chunk)

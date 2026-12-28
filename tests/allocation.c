@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-static int fail_at, attempts, owned;
+static int fail_at, attempts, owned, fail_history, history_attempt;
 static void *zalloc(size_t n, size_t k)
 {
     if (++attempts==fail_at) return NULL;
@@ -15,6 +15,13 @@ static void *zalloc(size_t n, size_t k)
 static void *resize_block(void *p,size_t n)
 {
     if (++attempts==fail_at) return NULL;
+    /* Only save_line() grows the wrapper's saved rows. Engine allocations use
+     * zalloc, and their count before the first push varies by engine. */
+    if (fail_history) {
+        fail_history=0;
+        history_attempt=attempts;
+        return NULL;
+    }
     int new_block=!p;
     void *result=realloc(p,n);
     if (result && new_block) owned++;
@@ -65,10 +72,52 @@ static void run(int w,int h)
     fcm_terminal_destroy(t);
     assert(!owned);
 }
+#ifdef FCMCPVTERM_VERSION_MAJOR
+static void saved_rows(void)
+{
+    /* The pop buffer can be larger than the display. A short row at the
+     * original width still comes back with every cell, including padding. */
+    FcmTerminal *t=fcm_terminal_create(8,2,sink,NULL);
+    const char short_line[]="abc\r\nd\r\ne";
+    assert(t && fcm_terminal_feed(t,short_line,sizeof(short_line)-1));
+    assert(fcm_terminal_resize(t,4,2));
+    VTermScreenCell cells[10];
+    bool continuation=true;
+    assert(!pop(4,cells,&continuation,t) && t->view.history==1);
+    assert(pop(10,cells,&continuation,t)==8 && !continuation);
+    assert(cells[2].chars[0]=='c' && !cells[7].chars[0]);
+    fcm_terminal_destroy(t);
+    assert(!owned);
+
+    /* Exercise every allocation while history is repacked, including a
+     * failure after some of the saved rows have changed ownership. */
+    const char text[]="one\r\n123456789abc\r\nlast\r\nx\r\ny";
+    for (int i=1;;++i) {
+        t=fcm_terminal_create(8,2,sink,NULL);
+        assert(t && fcm_terminal_feed(t,text,sizeof(text)-1));
+        fcm_terminal_scroll(t,1);
+        attempts=0;
+        fail_at=i;
+        bool resized=fcm_terminal_resize(t,4,2);
+        fail_at=0;
+        assert(resized==(attempts<i));
+        if (!resized) assert(fcm_terminal_failed(t)==(i>2));
+        fcm_terminal_destroy(t);
+        assert(!owned);
+        if (resized) {
+            printf("PASS: %d allocation failures while reflowing saved rows\n",i-1);
+            break;
+        }
+    }
+}
+#endif
 int main(void)
 {
     printf("line_cell=%zu render_cell=%zu model=%zu\n",sizeof(VTermScreenCell),sizeof(FcmCell),sizeof(FcmTerminal));
     run(99,20);run(145,33);
+#ifdef FCMCPVTERM_VERSION_MAJOR
+    saved_rows();
+#endif
     attempts=0;
     FcmTerminal *sample=fcm_terminal_create(99,20,sink,NULL);
     assert(sample);
@@ -98,18 +147,18 @@ int main(void)
         fail_at=0;
         FcmTerminal *t=fcm_terminal_create(10,4,sink,NULL);
         assert(t && fcm_terminal_feed(t,"A\r\nB\r\nC\r\nD",10));
-        attempts=0; fail_at=i?5:1;
+        attempts=history_attempt=0;
+        fail_history=1;
         bool ok=i ? fcm_terminal_resize(t,10,2) : fcm_terminal_feed(t,"\r\n",2);
-        assert(!ok);
-        fail_at=0;
+        assert(!ok && history_attempt && !fail_history && !t->view.history);
         bool inspect=fcm_terminal_view(t,true)!=NULL;
         bool retry=fcm_terminal_resize(t,10,4);
         emitted=0; fcm_terminal_type(t,'x',0);
         fcm_terminal_key(t,FCM_ENTER,0);
         fcm_terminal_focus(t,true);
         assert(!emitted && !inspect && !retry && fcm_terminal_failed(t));
-        printf("history allocation failure during=%s success=%d view=%d resize_retry=%d outgoing_after_error=%zu\n",
-               i?"shrink":"feed",ok,inspect,retry,emitted);
+        printf("history allocation failure during=%s resize_block=%d success=%d view=%d resize_retry=%d outgoing_after_error=%zu\n",
+               i?"shrink":"feed",history_attempt,ok,inspect,retry,emitted);
         fcm_terminal_destroy(t);
         assert(!owned);
     }

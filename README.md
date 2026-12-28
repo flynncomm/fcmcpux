@@ -234,7 +234,7 @@ Type or click the on-screen keys. **F1** fills the grid with a test pattern,
 can crop text. Input Lab accepts printable ASCII, opens no shell or PTY,
 and never executes typed text.
 
-The terminal and model tests also fetch libvterm. Each dependency must
+The default terminal and model tests also fetch libvterm. Each dependency must
 match its pinned Git revision. The build checks raw file contents and
 executable bits against the Git tree, including files marked unchanged in
 the index. It rejects linked checkouts and extra files, with an exception
@@ -246,8 +246,10 @@ before retrying. The build does not reset dependency checkouts.
 
 Each recipe stages its output beside the destination and publishes it by
 rename. Missing dependency lists trigger a rebuild. Archives start empty
-so removed members disappear. Changing the toolchain, SDK or flags retires
-previous objects and binaries under `build/previous.*`. Use separate
+so removed members disappear. Changing the toolchain, SDK, flags or
+local patch contents retires previous objects and binaries under
+`build/previous.*`. The build fingerprints terminal and Cocoa patches
+by content, including when a restored patch has an older timestamp. Use separate
 `BUILD` directories for concurrent configurations. Project and `APP` paths
 can contain spaces; use a relative `BUILD`
 value without spaces. On Apple's GNU Make 3.81, Python checks for edits
@@ -396,6 +398,8 @@ can read it again. A failed navigation still needs a successful scan.
 | `make smoke-grid` | Checks pixel centers, selection edges and padding in 1× and 2× viewports. At 2× also checks the logo, frames, warnings, scrolling, tower picking and heights, fixed skyline, contrast, solid backgrounds and cached versus full redraws. No shell. |
 | `make test-terminal` | Checks UTF-8 and VT parsing, parser argument/fragment bounds and integer-safety regressions, key encoding, color, cursor, alternate screen, scrolling, REP work bounds and resize. No window or PTY. |
 | `make test-vterm` | Runs libvterm's 42 upstream test files against the patched engine: 39 verbatim and 3 with explicit profile expectations for Unicode-6 width, 8-codepoint cells and xterm REP wrapping. Uses libvterm's Perl runner. Included in `make check`. No window or PTY. |
+| `make test-fcmcpvterm` | Runs the model and allocation tests with the [development engine](#fcmcpvterm-development-build). Requires a local copy of fcmcpvterm on first use. No graphics, window or PTY. |
+| `make -j4 fcmcpvterm` | Also tests copying after reflow and builds `build/terminal-fcmcpvterm` without starting a shell. |
 | `make smoke-terminal` | Opens two windows in sequence on macOS. Each runs one interactive Bash with startup files and history disabled. Tests PTY ownership, resize, 12,000 numbered colored lines, typed edits, pixels, exit and close. Keep the test window focused. |
 | `make smoke-wide` | Repeats the isolated Bash resize and output check at 1,856 × 1,130 logical pixels, with a 145 × 33 shell. Requires room for the window and focus. |
 | `make benchmark` | Times cell comparisons on a 145 × 33 grid. Excludes drawing, shell I/O, and display latency. |
@@ -498,8 +502,10 @@ save the old archive for rollback. You can also swap in the `fcmcpux/`
 folder from a trusted package. Updates leave your app's `Makefile`,
 `Info.plist` and sources alone.
 
-When upgrading to 0.3.1, recompile against the new headers: `FcmStage`
-and `FcmTermView` grew. Existing starter projects can copy the `bundle`
+SDK 0.3.2 fixes terminal wrapping, combining marks and scrollback colors.
+Relink to pick up those changes. When upgrading from before 0.3.1, also
+recompile against the new headers: `FcmStage` and `FcmTermView` grew.
+Existing starter projects can copy the `bundle`
 recipe and deployment settings from `tools/starter/Makefile` to pick up
 the new packaging behavior.
 
@@ -522,6 +528,9 @@ request `pkg-config --cflags --libs fcmcpux`. For other build systems,
 to the SDK, plus `graphics_ldflags` as an argument array. The SDK includes
 the pinned Clay, patched libvterm and raylib with patched GLFW. Avoid
 linking second copies. Keep `licenses/` with distributed applications.
+`dependencies.libvterm` identifies the upstream revision. Starting with
+0.3.2, `terminal.engine` names the linked engine and `terminal.patches_sha256`
+identifies each linked terminal patch by file name and SHA-256 digest.
 
 Consumers using only display, layout or terminal APIs can omit graphics link flags. Try it
 from this checkout after `make sdk`:
@@ -593,7 +602,7 @@ representing its appearance. The renderer finds the first and last change
 in each row and repaints just that span. If every cell matches, it reuses
 the texture without switching framebuffers.
 
-The prototype uses a provisional [libvterm 0.3.3](https://www.leonerd.org.uk/code/libvterm/)
+The SDK and default console use patched [libvterm 0.3.3](https://www.leonerd.org.uk/code/libvterm/)
 to parse escape sequences, maintain the screen and encode input. FCMCPUx
 keeps the scrollback ring and changes the ID at each grid position when its
 glyph, style, colors or cursor change. The renderer caches glyph masks in
@@ -610,7 +619,13 @@ engine archive: the private cell and pen layouts differ from upstream.
 The engine decodes UTF-8 across PTY reads and applies designated character
 sets to ASCII. A soft reset (DECSTR) keeps the current screen. A hard reset
 (RIS) clears the primary screen, resets the cursor and saved attributes,
-and preserves scrollback.
+and preserves scrollback. Resetting or fully erasing the first row breaks
+its soft wrap from history. Selective erase (DECSEL or DECSED) preserves
+protected glyphs, including their combining marks and wrap boundaries.
+Both engines retain cell protection when restoring rows from history.
+Disabling autowrap cancels a pending wrap.
+A wide glyph that cannot fit then leaves the last cell alone. Combining
+marks can still join a glyph at the margin across separate reads.
 The model uses legacy width ranges for the tested xterm.js Unicode 6
 profile. Core Text shapes each cell independently, including fallback and
 combining marks. The renderer uses canonical composition (NFC) for
@@ -625,6 +640,8 @@ profile. A work-credit budget refilled by input bytes bounds glyph and
 bottom-scroll work per burst, so pathological repeat floods drop excess
 repetitions instead of stalling the console.
 
+Scrollback stores each cell's own inverse attribute. Global reverse video
+(DECSCNM) applies equally to live, scrolled and restored rows.
 The Tron profile resolves inverse video first, then maps bold displayed
 ANSI foregrounds 0–7 to 8–15. Faint text uses
 128/255 opacity. Blink is retained as metadata; the cursor animates.
@@ -663,6 +680,62 @@ On AArch64 with **Arm NEON**, the row comparison skips matching blocks of
 16 cells. A portable C implementation handles other targets. Each optimized
 routine must match the portable implementation and demonstrate a repeatable
 speed improvement on real hardware.
+
+### fcmcpvterm development build
+
+The development console uses `flynncomm-llc/fcmcpvterm` v0.3.0, the
+planned successor to the patched libvterm engine.
+The default console, USB monitor, `make check` and SDK still use the
+profile above. They work without access to the private repository.
+
+```sh
+make -j4 test-fcmcpvterm FCMCPVTERM=../fcmcpvterm
+make -j4 fcmcpvterm
+```
+
+`FCMCPVTERM` defaults to `../fcmcpvterm`. On first use, Git copies the
+SHA-256 commit pinned in `Makefile` from that local repository into a
+separate verified checkout under `.deps/`. The current branch and local
+edits do not affect the build. Later builds verify the cached files
+offline. The [development patches](tools/fcmcpvterm/) apply to the
+sources and headers under `$(BUILD)/fcmcpvterm/`. The model and
+engine share one development archive,
+`libfcmcpux_fcmcpvterm.a`. Keep it separate from the default terminal
+libraries and SDK. Running `build/terminal-fcmcpvterm` starts an interactive
+Bash session with the same privileges as `make terminal`.
+
+Both engines run the same [model test groups](tests/terminal.c). The
+development build enables grapheme clusters and reflow and uses the
+four-argument scrollback callbacks. These differences are intentional
+test expectations for the pinned build:
+
+| Behavior | SDK and default console | fcmcpvterm development console |
+| --- | --- | --- |
+| Text width | Unicode 6 profile | Unicode 18, including two-cell emoji clusters |
+| Resize | Crop active rows; keep saved widths until restoration | Reflow wrapped primary lines including history |
+| REP on a 40-column grid (`A`, `CSI 100 b`, `Z`) | 101 A's, then Z | 40 A's, then Z |
+| Existing wrap on an explicit line feed | Clear | Retain |
+| Wide glyph at an occupied last cell with wrapping off | Keep the old cell | Clear the cell if the cluster does not fit |
+| Numeric CSI parameters | 15 (slot 16 is treated as omitted) | 32 |
+| Incomplete UTF-8 interrupted by SGR | Discard the unfinished lead byte | Emit U+FFFD before the style change |
+
+Both expose eight scalars per cell with U+FFFD in the last slot on
+overflow. Views update after each write. Both profiles report synchronized
+output (DEC mode 2026) as unsupported.
+
+On a width change, fcmcpvterm pulls at most 262,144 cells of a single
+logical line back from history. FCMCPUx rewraps the remaining saved lines
+and keeps the row containing the previous top-left cell in view. If that
+cell returns to the live screen, the view follows the live screen. The
+ring retains the newest 1,500 rows. The engine can evict long clusters
+from its cache after 16,383 distinct long clusters; an evicted cell
+retains six inline scalars.
+
+To check a future engine against the **shipping** expectations, run
+`build/test-terminal-fcmcpvterm` with no arguments and
+`build/test-input-fcmcpvterm --copy-rows`. Switching the default requires
+passing those checks, or explicitly revising the compatibility contract,
+and verifying the standalone SDK and desktop tests with the new engine.
 
 ## Footprint
 

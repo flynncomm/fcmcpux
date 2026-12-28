@@ -18,7 +18,14 @@
    unsigned int underline:2;
    unsigned int italic:1;
    unsigned int blink:1;
-@@ -203,6 +207,7 @@ struct VTerm
+@@ -134,5 +138,6 @@
+   int bold_is_highbright;
+
+   unsigned int protected_cell : 1;
++  unsigned int combine_protected : 1; /* DECSCA of the base glyph */
+
+   /* Saved state under DEC mode 1048/1049 */
+@@ -203,6 +208,7 @@ struct VTerm
      } state;
 
      bool in_esc : 1;
@@ -26,7 +33,7 @@
 
      int intermedlen;
      char intermed[INTERMED_MAX];
-@@ -246,6 +251,8 @@ struct VTerm
+@@ -246,6 +252,8 @@ struct VTerm
 
    VTermState *state;
    VTermScreen *screen;
