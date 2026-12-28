@@ -5,6 +5,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import socket
 import struct
@@ -27,6 +28,7 @@ BLOCK = TILE * TILE * 2
 FULL = ((1 << COUNT) - 1).to_bytes(MAP, "little")
 KEYS = ("theme", "speed", "scale", "paused", "inspect")
 DEFAULTS = dict(zip(KEYS, (0, 1, 1, 0, 0)))
+COMPILER_TIMEOUT = 45
 
 
 def valid_place(value):
@@ -44,34 +46,62 @@ def sources(app):
         paths.append(descriptor)
         try:
             paths.extend(project.load(app).sources)
-        except ValueError:
+        except (OSError, ValueError):
             pass  # Report an invalid save through the normal compiler error path.
     for directory in (app.parent, ROOT / "include"):
-        paths.extend(p for p in directory.iterdir() if p.suffix in (".h", ".inc"))
+        try:
+            paths.extend(p for p in directory.iterdir() if p.suffix in (".h", ".inc"))
+        except (FileNotFoundError, NotADirectoryError):
+            pass  # A directory replacement can briefly remove the entire project.
     return sorted(set(paths))
 
 
-def signature(app):
-    try:
-        return [(p, p.stat().st_mtime_ns, p.stat().st_size) for p in sources(app)]
-    except FileNotFoundError:
-        return None  # an editor may be replacing a file
+def signature(app, dependencies=()):
+    stamps = []
+    for p in sorted(set(sources(app)).union(dependencies)):
+        try:
+            stat = p.stat()
+            stamps.append((p, stat.st_mtime_ns, stat.st_size, stat.st_ino, stat.st_ctime_ns))
+        except (FileNotFoundError, NotADirectoryError):
+            stamps.append((p, None, None, None, None))  # keep watching for recreation
+    return stamps
+
+
+def includes(depfile, source):
+    # -MT supplies a constant target. Make escapes spaces, # and $; quotes
+    # are literal filename characters here, not shell delimiters.
+    line = depfile.read_text().replace("\\\n", " ").splitlines()[0]
+    if not line.startswith("source:"):
+        raise RuntimeError("Compiler did not report Studio source dependencies")
+    parents = {source.parent}
+    for part in re.findall(r"(?:\\.|[^\s\\])+", line[7:]):
+        name = re.sub(r"\\([ \t#\\])", r"\1", part).replace("$$", "$")
+        path = Path(os.path.normpath(ROOT / name))
+        if path.is_file():
+            parents.add(path.parent)
+        elif not Path(name).is_absolute():
+            # -MG records a missing quoted include as spelled by the author.
+            for parent in parents:
+                yield Path(os.path.normpath(parent / name))
+        yield path
 
 
 def compiler(args):
-    result = subprocess.run(args, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=45)
+    result = subprocess.run(args, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=COMPILER_TIMEOUT)
     if result.returncode:
         raise RuntimeError(result.stderr.decode(errors="replace").strip() or "Compiler failed")
     return result.stdout
 
 
-def compile_app(app, output, cache=None):
+def compile_app(app, output, cache=None, dependencies=None):
     start = time.monotonic()
     config = project.load(app)
     pending = output.with_suffix(".next")
-    cc = os.environ.get("CC", "cc")
+    cc = shlex.split(os.environ.get("CC", "cc"))
+    if not cc:
+        raise ValueError("CC must name a compiler")
     flags = shlex.split(os.environ.get("CFLAGS", "-O2"))
-    command = [cc, *shlex.split(os.environ.get("CPPFLAGS", "")), *flags, "-std=c11", "-Wall",
+    command = [*cc, *shlex.split(os.environ.get("CPPFLAGS", "")), *flags, "-std=c11", "-Wall",
                "-Wextra", "-Werror", "-Iinclude", "-Iexamples/observatory", *config.flags()]
     inputs = [*SOURCES, *("./" + os.path.relpath(p, ROOT) for p in (app, *config.sources))]
     link = [*shlex.split(os.environ.get("LDFLAGS", "")), "-lm", "-o", pending]
@@ -80,24 +110,56 @@ def compile_app(app, output, cache=None):
     else:
         # Live sessions keep one object per source in their private temp
         # directory. Compare preprocessed C so nested includes, macros and
-        # source locations all participate without parsing Make depfiles.
-        before = signature(app)
+        # source locations all participate. Collect includes during the same
+        # preprocessing pass, even when the object can be reused.
+        before = signature(app, dependencies or ())
+        started_ns = time.time_ns()
+        found = [()] * len(inputs)
 
         def build(item):
             i, src = item
             obj = output.with_suffix(f".{i}.o")
-            key = (command, src, sha256(compiler([*command, "-E", src])).digest())
+            dep = obj.with_suffix(".d")
+            dep.unlink(missing_ok=True)
+            report = ["-MF", dep, "-MT", "source", src]
+            try:
+                text = compiler([*command, "-E", "-MMD", *report])
+            except RuntimeError:
+                if not dep.exists() or not dep.stat().st_size:
+                    # Missing headers can prevent -MMD from emitting a file.
+                    # Use a dependency-only pass without hiding the first error.
+                    try:
+                        compiler([*command, "-MM", "-MG", *report])
+                    except RuntimeError:
+                        pass
+                raise
+            finally:
+                if dep.is_file() and dep.stat().st_size:
+                    found[i] = tuple(includes(dep, ROOT / src))
+            if not found[i]:
+                raise RuntimeError(f"Missing compiler dependency report for {src}")
+            key = (command, src, sha256(text).digest())
             if cache.get(obj) != key or not obj.is_file():
                 cache.pop(obj, None)
                 compiler([*command, "-c", src, "-o", obj])
             return obj, key
 
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            objects = dict(pool.map(build, enumerate(inputs)))
+        try:
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                objects = dict(pool.map(build, enumerate(inputs)))
+        except Exception:
+            if dependencies is not None:
+                dependencies.update(p for paths in found for p in paths)
+            raise
+        current = {p for paths in found for p in paths}
         # A save during compilation can change the input between -E and -c.
-        if before is not None and before == signature(app):
+        if (before == signature(app, dependencies or ()) and
+                all(stamp[-1] is not None and stamp[-1] <= started_ns for stamp in signature(app, current))):
             cache.update(objects)
-        compiler([cc, *flags, *objects, *link])
+        if dependencies is not None:
+            dependencies.clear()
+            dependencies.update(current)
+        compiler([*cc, *flags, *objects, *link])
     pending.replace(output)
     return round((time.monotonic() - start) * 1000)
 

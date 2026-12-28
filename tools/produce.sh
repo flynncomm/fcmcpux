@@ -30,7 +30,12 @@ case $kind in
         fi
         ;;
     copy) cp "$1" "$out" ;;
-    patch) patch -s -N -F 0 -r "$tmp/rejects" -o "$out" "$1" < "$2" ;;
+    patch)
+        # Publish the exact input used, even if an editor saves again mid-build.
+        sidecar=$target.applied
+        cp "$2" "$tmp/deps"
+        patch -s -N -F 0 -r "$tmp/rejects" -o "$out" "$1" < "$tmp/deps"
+        ;;
     generate) "$@" > "$out" ;;
     *) exit 2 ;;
 esac

@@ -257,10 +257,11 @@ before retrying. The build does not reset dependency checkouts.
 
 Each recipe stages its output beside the destination and publishes it by
 rename. Missing dependency lists trigger a rebuild. Archives start empty
-so removed members disappear. Changing the toolchain, SDK, flags or
-local patch contents retires previous objects and binaries under
-`build/previous.*`. The build fingerprints terminal and Cocoa patches
-by content, including when a restored patch has an older timestamp. Use separate
+so removed members disappear. Changing the toolchain, SDK or flags retires
+previous objects and binaries under `build/previous.*`. Beside each patched
+source the build records the exact input in an `.applied` file. Changing or
+restoring a patch rebuilds its consumers even with an older timestamp.
+Development-only patch edits leave the shipping objects in place. Use separate
 `BUILD` directories for concurrent configurations. Project and `APP` paths
 can contain spaces; use a relative `BUILD`
 value without spaces. On Apple's GNU Make 3.81, Python checks for edits
@@ -423,6 +424,9 @@ run separately. Reserve `make check-desktop` for a focused 2× desktop.
 | `make test-vterm` | Runs libvterm's 42 upstream test files against the patched engine: 39 verbatim and 3 with explicit profile expectations for Unicode-6 width, 8-codepoint cells and xterm REP wrapping. Uses libvterm's Perl runner. Included in `make check`. No window or PTY. |
 | `make test-fcmcpvterm` | Runs the model and allocation tests with the [development engine](#fcmcpvterm-development-build). Requires a local copy of fcmcpvterm on first use. No graphics, window or PTY. |
 | `make -j4 fcmcpvterm` | Also tests copying after reflow and builds `build/terminal-fcmcpvterm` without starting a shell. |
+| `make -j4 fcmcpvterm-compat` | Test the compatibility profile and build `terminal-fcmcpvterm-compat` and `btop-host-fcmcpvterm-compat`. Neither program starts. |
+| `make -j4 compare-engines` | Run the shipping, modern and compatibility tests independently. Also check the recorded differences between modern and shipping behavior. |
+| `make -j4 check-migration` | Run the same 42 upstream files on both fixed-row engines and require the shipping assertions on the candidate. Compare widths, combining characters, full views and replies directly against patched libvterm. |
 | `make smoke-terminal` | Opens two windows in sequence on macOS. Each runs one interactive Bash with startup files and history disabled. Tests PTY ownership, resize, 12,000 numbered colored lines, typed edits, pixels, exit and close. Keep the test window focused. |
 | `make smoke-wide` | Repeats the isolated Bash resize and output check at 1,856 × 1,130 logical pixels, with a 145 × 33 shell. Requires room for the window and focus. |
 | `make benchmark` | Times cell comparisons on a 145 × 33 grid. Excludes drawing, shell I/O, and display latency. |
@@ -445,8 +449,9 @@ Mac. The virtual Mac lacks an accelerated OpenGL pixel format. The 1× and
 2× graphics checks and live PTY suite run on a manually selected desktop Mac.
 An Ubuntu job compares the NOAA, CelesTrak and e-CALLISTO adapters on the same offline samples,
 tests the Android host protocol and physics, and builds and verifies the
-Display, Showcase and Observatory test APKs. The local signing key and APKs
-stay on that runner.
+Display, Showcase and Observatory test APKs. It also checks an unsigned
+release build without access to the release identity. The local signing key
+and test APKs stay on that runner.
 The [board workflow](.github/workflows/boards.yml) cross-compiles three
 Nucleo images, the S3 probe and panel, and three P4 modes for each of
 three minimum chip revisions. It runs when those sources change or by
@@ -495,7 +500,10 @@ the same path for a fresh comparison.
 
 `make -j4 package` creates `build/fcmcpux-sdk.tar.gz` and its `.sha256`
 file. `make -j4 check-sdk` also unpacks it outside the checkout, compiles
-C and C++ consumers, moves the signed app and tests upgrades. Successful
+C and C++ consumers, moves the signed app and tests upgrades. Share the files
+from that `BUILD`. Older copies under `dist/` are independent of this build.
+The SDK requires a 1:1 canvas. Use a separate `BUILD` for
+`FCM_CANVAS_2X` and adaptive Observatory builds. Successful
 main-branch CI builds save the pair as a workflow artifact. From a directory
 containing both files, with no existing `fcmcpux-starter/`:
 
@@ -651,7 +659,10 @@ sets to ASCII. A soft reset (DECSTR) keeps the current screen. A hard reset
 and preserves scrollback. Resetting or fully erasing the first row breaks
 its soft wrap from history. Selective erase (DECSEL or DECSED) preserves
 protected glyphs, including their combining marks and wrap boundaries.
-Both engines retain cell protection when restoring rows from history.
+Both engines retain cell protection when restoring rows from history. A
+wide glyph can wrap one column early. Selective erase keeps the join
+across that padding, including after widening. Overwriting either half
+clears the abandoned half's style and protection.
 Disabling autowrap cancels a pending wrap.
 A wide glyph that cannot fit then leaves the last cell alone. Combining
 marks can still join a glyph at the margin across separate reads.
@@ -720,21 +731,22 @@ profile above. They work without access to the private repository.
 ```sh
 make -j4 test-fcmcpvterm FCMCPVTERM=../fcmcpvterm
 make -j4 fcmcpvterm
+make -j4 fcmcpvterm-compat check-migration
 ```
 
 `FCMCPVTERM` defaults to `../fcmcpvterm`. The first build imports the
 pinned SHA-256 commit from that local Git repository. Later builds verify
-the cached copy offline. Both commands above stop before launching a shell.
-Running `build/terminal-fcmcpvterm` starts the same [Bash login session](#run-the-live-terminal-on-macos)
+the cached copy offline. The commands above stop before launching a shell.
+Running either development console starts the same [Bash login session](#run-the-live-terminal-on-macos)
 as `make terminal`. See the [engine guide](docs/terminal.md) for setup,
 cache recovery, linking and compatibility checks.
 
-Both engines share a [model test suite](tests/terminal.c). The development
-build enables grapheme clusters and reflow, uses the four-argument
-scrollback callbacks and runs extra history tests. The suite checks these
-differences for the pinned build:
+Both engines share a [model test suite](tests/terminal.c). Choose the
+fcmcpvterm profile at link time. The compatibility build uses the SDK's
+fixed rows and eight inline scalars. The modern build enables grapheme
+clusters and reflow. Both use four-argument scrollback callbacks.
 
-| Behavior | SDK and default console | fcmcpvterm development console |
+| Behavior | SDK, default console and fcmcpvterm compatibility build | Modern fcmcpvterm console |
 | --- | --- | --- |
 | Text width | Unicode 6 profile | Unicode 18, including two-cell emoji clusters |
 | Resize | Crop active rows; keep saved widths until restoration | Reflow wrapped primary lines including history; DEC double-width lines stay separate |
@@ -743,14 +755,20 @@ differences for the pinned build:
 | Wide glyph at an occupied last cell with wrapping off | Keep the old cell | Clear the cell if the cluster does not fit |
 | Numeric CSI parameters | 15 (slot 16 is treated as omitted) | 32 |
 | Incomplete UTF-8 interrupted by SGR | Discard the unfinished lead byte | Emit U+FFFD before the style change |
+| Return from `CSI ? 1049 h` after moving home on the alternate screen | Restore the cursor without the pending wrap | Restore the pending wrap too |
+| Cursor position report in origin mode | Physical coordinates | Relative to the margins |
+| Mode queries for 1049, 4 and 20 | Report private mode 1049 as unknown; ignore standard queries for 4 and 20 | Report the state of each mode |
+| Foreground `CSI 38:2::11:22:33 m` | `#ff0b16` (legacy treatment of the omitted slot) | `#0b1621` |
 
-Both expose up to eight scalars per cell with U+FFFD in the last slot on
-overflow. Both report synchronized output (DEC mode 2026) as unsupported.
+All builds expose up to eight scalars per cell with U+FFFD in the last slot on
+overflow. All report synchronized output (DEC mode 2026) as unsupported.
 The mode query (DECRQM) `CSI ? 2026 $ p` returns `CSI ? 2026 ; 0 $ y`,
 even after a request to set or reset the mode. Views reflect each write.
 A host that needs an atomic frame must decide when to present it.
 
-On a width change, fcmcpvterm pulls at most 262,144 cells of a single
+Only the modern profile permits applications to toggle grapheme clustering
+with DEC mode 2027. With clustering disabled, combining marks still use
+the full eight-scalar capacity. On a width change, it pulls at most 262,144 cells of a single
 logical line back from history. FCMCPUx rewraps the remaining saved lines
 and keeps the row containing the previous top-left cell in view. If that
 cell returns to the live screen, the view follows the live screen. The
@@ -758,7 +776,7 @@ ring retains the newest 1,500 rows. The engine can evict long clusters
 from its cache after 16,383 distinct long clusters; an evicted cell
 retains six inline scalars.
 
-Passing the development tests confirms the right-hand column. See
+`make fcmcpvterm` checks the right-hand column. See
 [checking a candidate against the shipping profile](docs/terminal.md#check-shipping-compatibility)
 before changing the default.
 

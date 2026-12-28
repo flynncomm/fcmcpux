@@ -1,0 +1,25 @@
+--- a/src/parser.c
++++ b/src/parser.c
+@@ -28,4 +28,12 @@
+ static void do_csi(VTerm *vt, char command)
+ {
++#ifdef FCM_VTERM_COMPAT
++  /* Keep the full, bounded parser. The SDK interprets only 15 numbers
++   * followed by one omitted slot, even for colon-separated parameters. */
++  if(vt->parser.v.csi.argi >= 16) {
++    vt->parser.v.csi.argi = 16;
++    vt->parser.v.csi.args[15] = CSI_ARG_MISSING;
++  }
++#endif
+ #ifdef DEBUG_PARSER
+   fprintf(stderr, "libvterm: CSI %s", vt->parser.v.csi.leader);
+@@ -157,4 +165,9 @@
+   size_t pos = 0;
+   const char *string_start = NULL;
++
++#ifdef FCM_VTERM_COMPAT
++  /* One unit per input byte, capped at the initial burst. */
++  vt->repeat_spent -= len < vt->repeat_spent ? len : vt->repeat_spent;
++#endif
+
+   switch(vt->parser.state) {

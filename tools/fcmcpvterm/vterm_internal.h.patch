@@ -1,9 +1,78 @@
 --- a/src/vterm_internal.h
 +++ b/src/vterm_internal.h
-@@ -237,5 +237,6 @@
-   int bold_is_highbright;
+@@ -37,4 +37,7 @@
+ /* Three colors with a color space, and an underline, take 19 */
+ #define CSI_ARGS_MAX 32
++#ifdef FCM_VTERM_COMPAT
++#define VTERM_REPEAT_CREDIT_BURST ((size_t)16384)
++#endif
+ #define CSI_LEADER_MAX 16
+
+@@ -44,9 +47,15 @@
+ typedef struct VTermEncoding VTermEncoding;
+
++/* UTF-8 is the only stateful decoder. Keep its actual type and alignment
++ * when passing the instance to the generic encoding callbacks. */
++struct UTF8DecoderData {
++  int bytes_remaining;
++  int bytes_total;
++  int this_cp;
++};
++
+ typedef struct {
+   const VTermEncoding *enc;
+-
+-  // This size should be increased if required by other stateful encodings
+-  char           data[4*sizeof(uint32_t)];
++  struct UTF8DecoderData data[1]; /* Decays to the callback's data pointer. */
+ } VTermEncodingInstance;
+
+@@ -238,4 +247,5 @@
 
    unsigned int protected_cell : 1;
 +  unsigned int combine_protected : 1; /* DECSCA of the base glyph */
 
    /* What DECSC, SCOSC and the DEC modes 1048 and 1049 save. Each screen has its
+@@ -260,5 +270,10 @@
+   } saved[2];
+ /* The one of the screen that is shown */
++#ifdef FCM_VTERM_COMPAT
++/* libvterm has a single save slot shared by both screens. */
++#define SAVED_CURSOR(state) ((state)->saved[BUFIDX_PRIMARY])
++#else
+ #define SAVED_CURSOR(state) ((state)->saved[(state)->mode.alt_screen ? BUFIDX_ALTSCREEN : BUFIDX_PRIMARY])
++#endif
+
+   /* Temporary state for DECRQSS parsing */
+@@ -292,4 +307,8 @@
+ struct VTerm
+ {
++#ifdef FCM_VTERM_COMPAT
++  /* Zero at creation: the entire REP burst is initially available. */
++  size_t repeat_spent;
++#endif
+   const VTermAllocatorFunctions *allocator;
+   void *allocdata;
+@@ -429,21 +448,9 @@
+ const VTermEncoding *vterm_lookup_encoding(VTermEncodingType type, char designation);
+
+-/* Where the UTF-8 decoder stands */
+-struct UTF8DecoderData {
+-  // number of bytes remaining in this codepoint
+-  int bytes_remaining;
+-
+-  // number of bytes total in this codepoint once it's finished
+-  // (for detecting overlongs)
+-  int bytes_total;
+-
+-  int this_cp;
+-};
+-
+ /* Ends a character that has not all arrived, as text that cannot go on with it
+  * would. Returns whether there was one. */
+ static inline bool vterm_utf8_end(VTermEncodingInstance *utf8)
+ {
+-  struct UTF8DecoderData *data = (struct UTF8DecoderData *)utf8->data;
++  struct UTF8DecoderData *data = utf8->data;
+   bool incomplete = data->bytes_remaining > 0;
+   data->bytes_remaining = 0;

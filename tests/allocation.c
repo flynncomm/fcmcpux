@@ -89,8 +89,8 @@ static void saved_rows(void)
     fcm_terminal_destroy(t);
     assert(!owned);
 
-    /* Exercise every allocation while history is repacked, including a
-     * failure after some of the saved rows have changed ownership. */
+    /* Exercise every allocation during resize with history. In the modern
+     * profile this includes failures partway through repacking saved rows. */
     const char text[]="one\r\n123456789abc\r\nlast\r\nx\r\ny";
     for (int i=1;;++i) {
         t=fcm_terminal_create(8,2,sink,NULL);
@@ -105,7 +105,7 @@ static void saved_rows(void)
         fcm_terminal_destroy(t);
         assert(!owned);
         if (resized) {
-            printf("PASS: %d allocation failures while reflowing saved rows\n",i-1);
+            printf("PASS: %d allocation failures during resize with saved rows\n",i-1);
             break;
         }
     }

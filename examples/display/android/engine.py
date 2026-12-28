@@ -1,6 +1,7 @@
 """Build the optional, separate GPL host from pinned doomgeneric C sources."""
 from hashlib import sha256
 import os
+import shlex
 from pathlib import Path
 import subprocess
 import sys
@@ -45,15 +46,15 @@ def build(revision, checksum):
         lines = (root / "Makefile").read_text().splitlines()
         names = next(line for line in lines if line.startswith("SRC_DOOM =")).split()[2:]
         names.remove("doomgeneric_xlib.o")
-        cc = os.environ.get("CC", "cc")
+        cc = shlex.split(os.environ.get("CC", "cc"))
         common = ["-O2", "-DDOOMGENERIC_RESX=320", "-DDOOMGENERIC_RESY=200",
                   "-I", root.resolve()]
-        subprocess.run([cc, *common, "-std=gnu11", "-DNORMALUNIX", "-DLINUX", "-D_DEFAULT_SOURCE",
+        subprocess.run([*cc, *common, "-std=gnu11", "-DNORMALUNIX", "-DLINUX", "-D_DEFAULT_SOURCE",
                         "-fno-strict-aliasing", "-fwrapv", "-c",
                         *((root / name).with_suffix(".c").resolve() for name in names)],
                        cwd=stage, check=True)
         program = stage / "freedoom-host"
-        subprocess.run([cc, *common, "-std=c11", "-Wall", "-Wextra", "-Werror", "-I..",
+        subprocess.run([*cc, *common, "-std=c11", "-Wall", "-Wextra", "-Werror", "-I..",
                         "-I../../../include", "freedoom.c", "game.c", "../../../src/display.c",
                         *sorted(stage.glob("*.o")), "-lm", "-o", program], check=True)
         program.replace("build/freedoom-host")

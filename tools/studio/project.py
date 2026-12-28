@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 import json
 from pathlib import Path
+import re
 
 SERVICES = ("weather", "host_stats")
 
@@ -48,3 +49,19 @@ def load(app):
             raise ValueError(f"{path}: expected distinct sibling C filenames, got {name!r}")
         sources.append(app.parent / name)
     return Project(tuple(sources), tuple(services), button)
+
+
+def observatory_sources():
+    """The bundled descriptor also supplies literal Make and kit filenames."""
+    app = Path(__file__).resolve().parents[2] / "examples/observatory/app.c"
+    names = tuple(p.name for p in load(app).sources)
+    if not names or any(not re.fullmatch(r"[A-Za-z0-9_]+\.c", name) for name in names):
+        raise ValueError("Expected simple Observatory source names for Make")
+    return names
+
+
+if __name__ == "__main__":
+    try:
+        print(*observatory_sources())
+    except (OSError, ValueError) as error:
+        raise SystemExit(str(error))

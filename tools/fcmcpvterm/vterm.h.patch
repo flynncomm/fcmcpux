@@ -1,8 +1,59 @@
 --- a/include/vterm.h
 +++ b/include/vterm.h
-@@ -829,4 +829,5 @@
+@@ -74,8 +74,14 @@
+         vterm_check_version(VTERM_VERSION_MAJOR, VTERM_VERSION_MINOR)
+
+-/* Any cell can contain at most one basic printing character and 5 combining
+- * characters. This number could be changed but will be ABI-incompatible if
+- * you do */
++/* Private ABI: build the entire engine and its wrapper with the same profile.
++ * Keep all eight SDK scalars inline in the fixed-row profile. */
++#define VTERM_MAX_COMBINED_CHARS 8
++#ifdef FCM_VTERM_COMPAT
++#define VTERM_MAX_CHARS_PER_CELL VTERM_MAX_COMBINED_CHARS
++/* Give the wrapper's constructor a profile-specific link symbol. */
++#define vterm_new_with_allocator vterm_new_with_allocator_compat
++#else
+ #define VTERM_MAX_CHARS_PER_CELL 6
++#endif
+
+ /* The most code points of a grapheme cluster that are kept. A cell has room for
+@@ -382,5 +388,5 @@
+ /* What goes in a place on the screen: a character and what combines with it */
+ typedef struct {
+-  /* Ends in a 0, after at most VTERM_MAX_CHARS_PER_CELL, or in grapheme cluster
++  /* Ends in a 0, after at most VTERM_MAX_COMBINED_CHARS, or in grapheme cluster
+    * mode VTERM_MAX_CLUSTER_CHARS */
+   const uint32_t *chars;
+@@ -397,4 +403,5 @@
+   unsigned int    doubleheight:2;    /* DECDHL line (1=top 2=bottom) */
+   unsigned int    continuation:1;    /* Line is a flow continuation of the previous */
++  unsigned int    wrapped_early:1;   /* Fixed rows: a wide glyph left one column */
+ } VTermLineInfo;
+
+@@ -469,6 +476,6 @@
+ void vterm_set_size(VTerm *vt, int rows, int cols);
+
+-/* Whether the bytes that are written are UTF-8, which they are unless this is
+- * turned off. Set it before the reset that comes before the first write. */
++/* UTF-8 starts on in modern builds and off in the libvterm compatibility
++ * build. FCMCPUx sets it on before the reset that precedes the first write. */
+ int  vterm_get_utf8(const VTerm *vt);
+ void vterm_set_utf8(VTerm *vt, int is_utf8);
+@@ -761,6 +768,6 @@
+  * cells wide.
+  *
+- * The program in the terminal turns the mode on and off with DEC private mode
+- * 2027. This function is for the program that owns the terminal. It sets the
++ * Only modern builds accept DEC private mode 2027. This function is for
++ * the program that owns the terminal. It sets the
+  * mode, and what a reset sets it to.
+  *
+@@ -829,4 +836,7 @@
      unsigned int baseline  : 2;
      unsigned int dim       : 1;
      unsigned int overline  : 1;
 +    unsigned int protected_cell : 1; /* Preserve DECSCA through scrollback. */
++    unsigned int wrapped_early : 1;  /* Scrollback metadata in column zero. */
++    unsigned int resize_padding : 1;
  } VTermScreenCellAttrs;

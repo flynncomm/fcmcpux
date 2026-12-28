@@ -1,0 +1,11 @@
+--- a/src/vterm.c
++++ b/src/vterm.c
+@@ -78,5 +78,8 @@
+   vt->cols = cols;
+
++#ifndef FCM_VTERM_COMPAT
++  /* libvterm starts in 8-bit mode. FCMCPUx explicitly selects UTF-8. */
+   vt->mode.utf8 = 1;
++#endif
+
+   vt->parser.state = NORMAL;

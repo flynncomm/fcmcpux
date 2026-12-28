@@ -10,7 +10,6 @@ from pathlib import Path
 import queue
 import re
 import struct
-import tempfile
 import threading
 import time
 from urllib.request import Request
@@ -18,6 +17,7 @@ import zlib
 
 import callisto
 import download
+import launch_schedule
 import missions
 
 SWPC = "https://services.swpc.noaa.gov/"
@@ -40,7 +40,7 @@ LAUNCHES, DSN, FLEET, BOOSTER = range(len(URLS), len(URLS)+4)
 URLS += (missions.LIBRARY, missions.NETWORK, missions.RECENT, missions.IRIDIUM)
 REFRESH = 6*3600
 PERIOD = (300, 120, 300, 120, 120, 120) + (REFRESH,)*len(NORAD) + (120, 120, 120, 900, math.inf)
-PERIOD += (20*60, 5, REFRESH, math.inf)
+PERIOD += (launch_schedule.PERIOD, 5, REFRESH, math.inf)
 LIMIT = 2_000_000
 MAX_PACKET = 5 + 8192*16  # largest normalized product in weather.h
 
@@ -271,7 +271,7 @@ def fetch(kind, ranges=None):
         return at, struct.pack(">BI", kind, at) + body
     if kind == LAUNCHES:
         return read_product(missions.LIBRARY+"&net__gte="+missions.day(time.time()-5*86400)+"T00%3A00%3A00Z",
-                            6_000_000, True)
+                            launch_schedule.LIMIT, True)
     if kind == FLEET:
         return read_product(missions.RECENT, 2_000_000, True)
     orbit = GP <= kind < WIND
@@ -280,10 +280,13 @@ def fetch(kind, ranges=None):
     return data if orbit else decode(kind, data)
 
 
-def orbital_data(kind, folder, offline):
+def orbital_data(kind, folder, offline, first=False):
     # Remember attempts as well as successes across Studio restarts. Never
     # evict the last good solution on an HTTP, validation or clock error.
-    cached = {LAUNCHES: ("launches", 6_000_000), FLEET: ("fleet", 2_000_000)}
+    if kind == LAUNCHES:
+        return launch_schedule.load(folder, offline, first, lambda: fetch(kind),
+                                    lambda data, at: decode(kind, data, at))
+    cached = {FLEET: ("fleet", 2_000_000)}
     name, limit = cached[kind] if kind in cached else (NORAD[kind-GP], 16384)
     path = folder / f"{name}.json"
     attempt = path.with_suffix(".attempt")
@@ -294,11 +297,13 @@ def orbital_data(kind, folder, offline):
             saved = decode(kind, path.read_bytes(), int(path.stat().st_mtime//60))
             if saved[0] > now//60+5:
                 saved = None
-    except (OSError, KeyError, TypeError, ValueError, OverflowError, struct.error):
+    except (OSError, LookupError, AttributeError, TypeError, ValueError, OverflowError, RecursionError, struct.error):
         pass
-    if offline or (attempt.exists() and now-attempt.stat().st_mtime < PERIOD[kind]):
-        return saved, not saved or (offline and kind in cached) or (
-            not offline and path.stat().st_mtime < attempt.stat().st_mtime)
+    last = attempt.stat().st_mtime if attempt.exists() else 0
+    if offline or (0 < last <= now and now-last < PERIOD[kind]):
+        failed = not saved or (offline and kind in cached) or (
+            not offline and path.stat().st_mtime < last)
+        return saved, failed, PERIOD[kind] if offline else PERIOD[kind]-(now-last)
     folder.mkdir(parents=True, exist_ok=True)
     attempt.touch()
     try:
@@ -306,13 +311,11 @@ def orbital_data(kind, folder, offline):
         product = decode(kind, data)
         if product[0] > now//60+5 or (kind not in cached and saved and product[1][9:17] < saved[1][9:17]):
             raise ValueError("Regressed or future orbit epoch")
-        with tempfile.NamedTemporaryFile(dir=folder, delete=False) as f:
-            f.write(data)
-        Path(f.name).replace(path)
-        return product, False
+        launch_schedule.write(path, data, time.time())
+        return product, False, PERIOD[kind]
     except Exception as error:
         print(f"Product: {URLS[kind]}: {error}", flush=True)
-        return saved, True
+        return saved, True, PERIOD[kind]
 
 
 class Client:
@@ -325,12 +328,16 @@ class Client:
         self.dsn_time = 0
         self.ranges = missions.Ranges()
         self.failed = 0
+        self.first_schedule = True
 
     def download(self, kind):
         try:
             if GP <= kind < WIND or kind in (LAUNCHES, FLEET):
-                result, failed = orbital_data(kind, Path.home()/".cache/fcmcpux/orbits", self.offline)
-                self.finished.put((kind, *(result or (0, None)), time.monotonic(), failed))
+                result, failed, delay = orbital_data(kind, Path.home()/".cache/fcmcpux/orbits",
+                                                     self.offline, self.first_schedule)
+                if kind == LAUNCHES:
+                    self.first_schedule = False
+                self.finished.put((kind, *(result or (0, None)), time.monotonic(), failed, delay))
                 return
             stamp, packet = fetch(kind, self.ranges) if kind == DSN else fetch(kind)
         except Exception as error:
@@ -359,11 +366,12 @@ class Client:
                 self.failed &= ~(1 << kind)
                 if status and status[0]:
                     self.failed |= 1 << kind
-                self.due[kind] = finished + PERIOD[kind]
+                delay = PERIOD[kind]
                 updates.append(base64.b64encode(packet).decode("ascii"))
             else:
                 self.failed |= 1 << kind
-                self.due[kind] = finished + (PERIOD[kind] if GP <= kind < WIND or kind in (LAUNCHES, FLEET) else 60)
+                delay = PERIOD[kind] if GP <= kind < WIND or kind in (LAUNCHES, FLEET) else 60
+            self.due[kind] = finished + (status[1] if len(status) > 1 else delay)
         for kind, due in enumerate(self.due):
             if request & (1 << kind) and now >= due:
                 if self.offline and not (GP <= kind < WIND or kind in (LAUNCHES, FLEET)):

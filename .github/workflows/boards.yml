@@ -51,6 +51,10 @@ jobs:
       - name: Link both S3 RAM images and all P4 modes and revision families
         shell: bash
         run: |
+          # The checkout is mounted from the host and has a different owner.
+          # Scope the exception to this job's checkout and its child processes.
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$GITHUB_WORKSPACE"
+          git ls-files --error-unmatch examples/display/p4/dependencies.lock
           source "$IDF_PATH/export.sh"
           make -C examples/display/s3 ESPTOOL=esptool.py probe panel
           cd examples/display/p4
@@ -65,4 +69,4 @@ jobs:
               test -s build/fcm_panel.bin
             done
           done
-          git diff --exit-code -- dependencies.lock
+          git diff --exit-code HEAD -- dependencies.lock

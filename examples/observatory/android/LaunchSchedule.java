@@ -10,6 +10,7 @@ import java.time.DateTimeException;
 import java.time.LocalDate;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
+import java.time.format.ResolverStyle;
 import java.util.function.LongSupplier;
 import org.json.JSONException;
 
@@ -51,8 +52,17 @@ final class LaunchSchedule {
         if (value == null) return PERIOD;
         value = value.trim();
         try {
-            long ms = value.matches("[0-9]+") ? Math.multiplyExact(Long.parseLong(value),1000L) :
-                    ZonedDateTime.parse(value, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli()-now;
+            long ms;
+            if (value.matches("[0-9]+")) {
+                ms = Math.multiplyExact(Long.parseLong(value),1000L);
+            } else {
+                // Match Studio's date fields. The default RFC parser accepts
+                // short years and silently moves invalid dates to month end.
+                if (!value.matches("(?i)(?:[a-z]{3}, )?[0-9]{1,2} [a-z]{3} [1-9][0-9]{3} "+
+                        "[0-9]{2}:[0-9]{2}(?::[0-9]{2})? (?:GMT|[+-][0-9]{2}(?:[0-9]{2})?)")) return PERIOD;
+                ms = ZonedDateTime.parse(value, DateTimeFormatter.RFC_1123_DATE_TIME
+                        .withResolverStyle(ResolverStyle.STRICT)).toInstant().toEpochMilli()-now;
+            }
             return Math.min(DAY, Math.max(60_000L, ms));
         } catch (NumberFormatException | ArithmeticException | DateTimeException invalid) {
             return PERIOD;

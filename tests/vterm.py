@@ -1,4 +1,4 @@
-"""Run libvterm's upstream t/ suite against FCMCPUx's patched engine.
+"""Run libvterm's upstream t/ suite against either fixed-row engine.
 
 39 of 42 upstream files run byte-for-byte unmodified. Three files carry
 expectations for libvterm's own profile rather than FCMCPUx's documented
@@ -22,14 +22,20 @@ import subprocess
 import sys
 import tempfile
 
+from compatibility import check_engine
+
 if not __debug__:
     sys.exit("Terminal tests require Python assertions")
-assert len(sys.argv) == 3
+assert len(sys.argv) >= 3 and sys.argv[3:] in ([], ["--compat"])
 build = Path(sys.argv[1]).resolve()
 vterm = Path(sys.argv[2]).resolve()
-harness = (build / "vterm-t-harness").resolve()
+compat = sys.argv[3:] == ["--compat"]
+name = "vterm-t-harness-compat" if compat else "vterm-t-harness"
+harness = (build / name).resolve()
 runner = vterm / "t" / "run-test.pl"
 assert harness.is_file() and runner.is_file()
+# The upstream harness links directly to the engine, without FcmTerminal.
+check_engine(harness, "compat" if compat else "shipping", wrapper=False)
 
 
 def replace_once(text, old, new):
@@ -92,7 +98,7 @@ with tempfile.TemporaryDirectory(prefix="vterm-tests.", dir=build) as tmp:
     # The Perl runner passes -e to open2 as a single command string. Keep
     # the checkout path (which can contain spaces) out of that string.
     executable = os.path.relpath(harness, stage)
-    assert executable == "../vterm-t-harness"
+    assert executable == "../" + name
     for source in tests:
         text = profile_adjust(source.name, source.read_text())
         dest = stage / source.name
@@ -120,5 +126,6 @@ if failures:
         print(out, file=sys.stderr)
     sys.exit(1)
 
-print("PASS: 42 upstream libvterm test files against patched engine "
+engine = "fcmcpvterm compatibility" if compat else "patched libvterm"
+print(f"PASS: 42 upstream libvterm test files against {engine} "
       "(39 verbatim, 3 explicit profile expectation files; no window or PTY)")

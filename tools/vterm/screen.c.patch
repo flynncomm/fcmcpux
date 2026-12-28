@@ -8,16 +8,18 @@
    unsigned int underline : 2;
    unsigned int italic    : 1;
    unsigned int blink     : 1;
-@@ -30,6 +31,8 @@
+@@ -30,6 +31,10 @@
  
    /* Extra state storage that isn't strictly pen-related */
    unsigned int protected_cell : 1;
 +  unsigned int wide           : 1; /* Distinguish a clipped lead from a narrow glyph. */
 +  unsigned int continuation   : 1; /* Outgoing scrollback rows, column zero only. */
++  unsigned int wrapped_early  : 1;
++  unsigned int resize_padding : 1;
    unsigned int dwl            : 1; /* on a DECDWL or DECDHL line */
    unsigned int dhl            : 2; /* on a DECDHL line (1=top 2=bottom) */
  } ScreenPen;
-@@ -175,8 +178,19 @@
+@@ -175,8 +180,19 @@
    VTermScreen *screen = user;
    ScreenCell *cell = getcell(screen, pos.row, pos.col);
  
@@ -38,7 +40,7 @@
  
    int i;
    for(i = 0; i < VTERM_MAX_CHARS_PER_CELL && info->chars[i]; i++) {
-@@ -192,11 +206,14 @@
+@@ -192,11 +208,16 @@
    VTermRect rect = {
      .start_row = pos.row,
      .end_row   = pos.row+1,
@@ -50,19 +52,23 @@
  
    cell->pen.protected_cell = info->protected_cell;
 +  cell->pen.wide = info->width == 2;
-+  if(cell->pen.wide)
++  if(cell->pen.wide) {
 +    cell[1].pen.protected_cell = info->protected_cell;
++    cell[1].pen.resize_padding = 0;
++  }
    cell->pen.dwl            = info->dwl;
    cell->pen.dhl            = info->dhl;
  
-@@ -207,9 +224,21 @@
+@@ -207,9 +228,24 @@
  
 +static void sb_prepare(int count, void *user)
 +{
 +  VTermScreen *screen = user;
 +  if(screen->buffer != screen->buffers[BUFIDX_PRIMARY]) return;
-+  for(int row = 0; row < count; row++)
++  for(int row = 0; row < count; row++) {
 +    getcell(screen, row, 0)->pen.continuation = screen->state->lineinfo[row].continuation;
++    getcell(screen, row, 0)->pen.wrapped_early = screen->state->lineinfo[row].wrapped_early;
++  }
 +}
 +
  static void sb_pushline_from_row(VTermScreen *screen, int row)
@@ -75,10 +81,11 @@
 -    vterm_screen_get_cell(screen, pos, screen->sb_buffer + pos.col);
 +    vterm_screen_get_cell(&primary, pos, screen->sb_buffer + pos.col);
 +  screen->sb_buffer[0].attrs.continuation = getcell(&primary, row, 0)->pen.continuation;
++  screen->sb_buffer[0].attrs.wrapped_early = getcell(&primary, row, 0)->pen.wrapped_early;
  
    (screen->callbacks->sb_pushline)(screen->cols, screen->sb_buffer, screen->cbdata);
  }
-@@ -278,7 +307,17 @@
+@@ -278,9 +314,31 @@
        ScreenCell *cell = getcell(screen, row, col);
 
 -      if(selective && cell->pen.protected_cell)
@@ -90,15 +97,29 @@
 +        if(row == state->combine_pos.row && col >= state->combine_pos.col &&
 +           col < state->combine_pos.col + state->combine_width)
 +          state->combine_pos.row = -1;
-+        if(col == state->cols - 1 && row + 1 < state->rows)
-+          state->lineinfo[row + 1].continuation = 0;
++        if(col == state->cols - 1 && row + 1 < state->rows) {
++          /* Keep the join across padding between protected glyphs.
++           * A blank from a cropped wide glyph is not wrap padding. */
++          const ScreenCell *start = cell - col, *edge = cell;
++          while(edge > start && edge->pen.resize_padding)
++            edge--;
++          const ScreenCell *next = getcell(screen, row + 1, 0);
++          bool padding = state->lineinfo[row + 1].wrapped_early && edge > start &&
++              !edge->chars[0] && edge[-1].pen.protected_cell &&
++              next->pen.protected_cell && next[1].chars[0] == (uint32_t)-1;
++          if(!edge->pen.protected_cell && !padding)
++            state->lineinfo[row + 1].continuation = 0;
++        }
 +        if(!row && !col && rect.end_col == state->cols)
 +          state->lineinfo[0].continuation = 0;
 +      }
 
        cell->chars[0] = 0;
        cell->pen = (ScreenPen){
-@@ -306,5 +345,15 @@
++        .resize_padding = selective && cell->pen.resize_padding,
+         /* Only copy .fg and .bg; leave things like rv in reset state */
+         .fg = screen->pen.fg,
+@@ -306,5 +364,15 @@
  static int erase(VTermRect rect, int selective, void *user)
  {
 +  /* Only the cursor row of DECSEL/DECSED can be partial. Include both
@@ -114,7 +135,7 @@
    erase_internal(rect, selective, user);
    return erase_user(rect, 0, user);
  }
-@@ -408,6 +457,9 @@
+@@ -408,6 +476,9 @@
    VTermScreen *screen = user;
  
    switch(attr) {
@@ -124,7 +145,7 @@
    case VTERM_ATTR_BOLD:
      screen->pen.bold = val->boolean;
      return 1;
-@@ -519,6 +571,8 @@
+@@ -519,6 +590,8 @@
    int new_row = new_rows - 1;
  
    VTermPos old_cursor = statefields->pos;
@@ -133,40 +154,49 @@
    VTermPos new_cursor = { -1, -1 };
  
  #ifdef DEBUG_REFLOW
-@@ -535,5 +589,5 @@
+@@ -535,5 +608,5 @@
      int old_row_end = old_row;
      /* TODO: Stop if dwl or dhl */
 -    while(REFLOW && old_lineinfo && old_row >= 0 && old_lineinfo[old_row].continuation)
 +    while(REFLOW && old_lineinfo && old_row > 0 && old_lineinfo[old_row].continuation)
        old_row--;
      int old_row_start = old_row;
-@@ -645,5 +699,6 @@
+@@ -642,8 +715,12 @@
+       while(new_col < new_cols) {
+         clearcell(screen, &new_buffer[new_row * new_cols + new_col]);
++        new_buffer[new_row * new_cols + new_col].pen.resize_padding = new_col >= old_cols ||
++            old_buffer[old_row_start * old_cols + new_col].pen.resize_padding;
+         new_col++;
        }
 
 -      new_lineinfo[new_row].continuation = (new_row > new_row_start);
 +      new_lineinfo[new_row].continuation = REFLOW ? (new_row > new_row_start) :
 +          old_lineinfo[old_row_start].continuation;
++      new_lineinfo[new_row].wrapped_early = !REFLOW && old_lineinfo[old_row_start].wrapped_early;
      }
 
-@@ -669,6 +724,8 @@
+@@ -669,6 +746,9 @@
      /* Push spare lines to scrollback buffer */
      if(screen->callbacks && screen->callbacks->sb_pushline)
 -      for(int row = 0; row <= old_row; row++)
 +      for(int row = 0; row <= old_row; row++) {
 +        screen->buffers[BUFIDX_PRIMARY][row * old_cols].pen.continuation = old_lineinfo[row].continuation;
++        screen->buffers[BUFIDX_PRIMARY][row * old_cols].pen.wrapped_early = old_lineinfo[row].wrapped_early;
          sb_pushline_from_row(screen, row);
 +      }
      if(active)
        statefields->pos.row -= (old_row + 1);
-@@ -677,11 +734,13 @@
+@@ -677,11 +757,15 @@
        screen->callbacks && screen->callbacks->sb_popline) {
      /* Try to backfill rows by popping scrollback buffer */
      while(new_row >= 0) {
 -      if(!(screen->callbacks->sb_popline(old_cols, screen->sb_buffer, screen->cbdata)))
 +      screen->sb_buffer[0].attrs.continuation = 0;
++      screen->sb_buffer[0].attrs.wrapped_early = 0;
 +      if(!(screen->callbacks->sb_popline(new_cols, screen->sb_buffer, screen->cbdata)))
          break;
 +      new_lineinfo[new_row].continuation = screen->sb_buffer[0].attrs.continuation;
++      new_lineinfo[new_row].wrapped_early = screen->sb_buffer[0].attrs.wrapped_early;
  
        VTermPos pos = { .row = new_row };
 -      for(pos.col = 0; pos.col < old_cols && pos.col < new_cols; pos.col += screen->sb_buffer[pos.col].width) {
@@ -174,17 +204,18 @@
          VTermScreenCell *src = &screen->sb_buffer[pos.col];
          ScreenCell *dst = &new_buffer[pos.row * new_cols + pos.col];
  
-@@ -692,6 +751,9 @@
+@@ -692,6 +776,10 @@
          }
  
          dst->pen.bold      = src->attrs.bold;
 +        dst->pen.dim       = src->attrs.dim;
 +        dst->pen.wide      = src->width == 2;
 +        dst->pen.protected_cell = src->attrs.protected_cell;
++        dst->pen.resize_padding = src->attrs.resize_padding;
          dst->pen.underline = src->attrs.underline;
          dst->pen.italic    = src->attrs.italic;
          dst->pen.blink     = src->attrs.blink;
-@@ -706,6 +768,8 @@
+@@ -706,6 +794,8 @@
          dst->pen.bg = src->bg;
 
 -        if(src->width == 2 && pos.col < (new_cols-1))
@@ -194,7 +225,7 @@
 +        }
        }
        for( ; pos.col < new_cols; pos.col++)
-@@ -739,6 +803,8 @@
+@@ -739,6 +829,8 @@
  
    if(active)
      statefields->pos = new_cursor;
@@ -203,23 +234,24 @@
  
    return;
  }
-@@ -848,5 +914,6 @@
+@@ -848,5 +940,6 @@
    .resize      = &resize,
    .setlineinfo = &setlineinfo,
    .sb_clear    = &sb_clear,
 +  .sb_prepare   = &sb_prepare,
  };
 
-@@ -981,6 +1048,8 @@
+@@ -981,6 +1074,9 @@
    }
  
    cell->attrs.bold      = intcell->pen.bold;
 +  cell->attrs.dim       = intcell->pen.dim;
 +  cell->attrs.protected_cell = intcell->pen.protected_cell;
++  cell->attrs.resize_padding = intcell->pen.resize_padding;
    cell->attrs.underline = intcell->pen.underline;
    cell->attrs.italic    = intcell->pen.italic;
    cell->attrs.blink     = intcell->pen.blink;
-@@ -997,11 +1066,15 @@
+@@ -997,11 +1093,15 @@
    cell->fg = intcell->pen.fg;
    cell->bg = intcell->pen.bg;
  
@@ -237,7 +269,7 @@
  
    return 1;
  }
-@@ -1096,6 +1169,8 @@
+@@ -1096,6 +1196,8 @@
  
  static int attrs_differ(VTermAttrMask attrs, ScreenCell *a, ScreenCell *b)
  {

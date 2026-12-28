@@ -1,0 +1,28 @@
+--- a/src/pen.c
++++ b/src/pen.c
+@@ -120,4 +120,9 @@
+     if(valuecount < 3)
+       return argcount;
++#ifdef FCM_VTERM_COMPAT
++    /* libvterm reads the first three parameters after 2 as bytes.
++     * An omitted color-space slot therefore contributes 0xff. */
++    vterm_color_rgb(col, (uint8_t)CSI_ARG(values[0]), (uint8_t)CSI_ARG(values[1]), (uint8_t)CSI_ARG(values[2]));
++#else
+     if(colons && valuecount > 3)
+       values++;
+@@ -126,4 +131,5 @@
+     if(red <= 255 && green <= 255 && blue <= 255)
+       vterm_color_rgb(col, (uint8_t)red, (uint8_t)green, (uint8_t)blue);
++#endif
+
+     return colons ? argcount : 4;
+@@ -132,5 +138,9 @@
+     if(valuecount < 1)
+       return argcount;
+
++#ifdef FCM_VTERM_COMPAT
++    if(!CSI_ARG_IS_MISSING(values[0]))
++#else
+     if(!CSI_ARG_IS_MISSING(values[0]) && CSI_ARG(values[0]) <= 255)
++#endif
+       vterm_color_indexed(col, (uint8_t)CSI_ARG(values[0]));

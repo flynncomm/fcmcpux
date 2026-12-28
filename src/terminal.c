@@ -7,7 +7,14 @@
 enum { HISTORY = 1500, FG = 0xaacfd1, BG = 0x05080d };
 #ifdef FCMCPVTERM_VERSION_MAJOR
 _Static_assert(VTERM_MAX_CHARS_PER_CELL <= FCM_CELL_CHARS &&
+               VTERM_MAX_COMBINED_CHARS == FCM_CELL_CHARS &&
                VTERM_MAX_CLUSTER_CHARS >= FCM_CELL_CHARS, "check cluster capacity");
+#ifdef FCM_VTERM_COMPAT
+_Static_assert(VTERM_MAX_CHARS_PER_CELL == FCM_CELL_CHARS, "fixed rows require inline glyphs");
+enum { MODERN_PROFILE = 0 };
+#else
+enum { MODERN_PROFILE = 1 };
+#endif
 #else
 _Static_assert(VTERM_MAX_CHARS_PER_CELL == FCM_CELL_CHARS, "check cell capacity");
 #endif
@@ -341,10 +348,12 @@ static int pop_fixed(int columns, VTermScreenCell *cells, void *user)
     bool continuation;
     int n = pop(columns, cells, &continuation, t);
     if (!n) return 0;
+    const int restored = n;
     if (cells[n - 1].width == 2) --n;
     for (int x = n; x < columns; ++x) {
         cells[x] = blank();
         cells[x].attrs.reverse = t->reversed;
+        cells[x].attrs.resize_padding = x >= restored;
     }
     cells[0].attrs.continuation = continuation;
     return 1;
@@ -387,7 +396,7 @@ bool fcm_terminal_resize(FcmTerminal *t, int columns, int rows)
         return false;
     }
 #ifdef FCMCPVTERM_VERSION_MAJOR
-    bool reflow = t->vt && columns != t->view.columns;
+    bool reflow = MODERN_PROFILE && t->vt && columns != t->view.columns;
     if (reflow) remember_top(t);
 #endif
     free(t->cells);
@@ -438,8 +447,8 @@ FcmTerminal *fcm_terminal_create(int columns, int rows, FcmWrite write, void *us
 #ifdef FCMCPVTERM_VERSION_MAJOR
     vterm_screen_callbacks_has_pushline4(t->screen);
     vterm_screen_callbacks_has_popline4(t->screen);
-    vterm_state_enable_grapheme_clusters(t->state, true);
-    vterm_screen_enable_reflow(t->screen, true);
+    vterm_state_enable_grapheme_clusters(t->state, MODERN_PROFILE);
+    vterm_screen_enable_reflow(t->screen, MODERN_PROFILE);
 #endif
     vterm_screen_enable_altscreen(t->screen, 1);
     vterm_screen_set_damage_merge(t->screen, VTERM_DAMAGE_SCREEN);

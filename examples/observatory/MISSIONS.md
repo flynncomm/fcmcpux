@@ -22,11 +22,12 @@ and retries can use more of the allowance. The UTC clock and countdown
 continue to tick between downloads.
 
 On Android, **Rate limited** means Launch Library returned HTTP 429.
-The app uses the provider's `Retry-After` delay (seconds or HTTP date,
+Android and Studio use the provider's `Retry-After` delay (seconds or HTTP date,
 bounded to one minute through 24 hours), or 20 minutes without a usable
 header. Connection errors normally retry after five minutes. A response
 that fails validation still counts against the normal refresh interval.
-The retry timer shows the remaining wait, including after a restart.
+Both retain the remaining wait across restarts. Android shows a retry
+timer; Studio prints the delay when a download fails.
 Requests resume automatically when **Pads**, **Plan** or **Objects**
 is open. Switching to **F9 replay**, **DSN** or another tab stops new
 schedule requests.

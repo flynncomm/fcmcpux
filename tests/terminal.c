@@ -7,9 +7,13 @@
 static int checks;
 /* No flag always tests the shipping profile, even on the development binary. */
 static bool fcmcpvterm;
-#define CHECK(expr) do { ++checks; if (!(expr)) { \
-    fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #expr); exit(1); \
+#define CHECK_KIND(expr, kind) do { ++checks; if (!(expr)) { \
+    fprintf(stderr, "%s:%d: " kind "%s\n", __FILE__, __LINE__, #expr); exit(1); \
 } } while (0)
+#define CHECK(expr) CHECK_KIND(expr, "")
+/* Only these specific assertions may account for a recorded difference.
+ * A different failure in the same group must fail compare-engines. */
+#define PROFILE_CHECK(expr) CHECK_KIND(expr, "profile: ")
 
 typedef struct { char bytes[512]; size_t used; } Sink;
 
@@ -274,7 +278,7 @@ static void margins(void)
      * fit, so the result is the same if a later scalar made it wide. */
     feed(t, "中");
     v = feed(t, "\u0301");
-    CHECK(!v->history && v->cells[11].chars[0] == (fcmcpvterm ? 0 : 'Z'));
+    PROFILE_CHECK(!v->history && v->cells[11].chars[0] == (fcmcpvterm ? 0 : 'Z'));
     CHECK(!v->cells[11].chars[1]);
     /* A split accent must never resurrect an erased or scrolled glyph. */
     feed(t, "e");
@@ -405,6 +409,70 @@ static void selective_erase(void)
     fcm_terminal_destroy(t);
 }
 
+static void protected_wraps(void)
+{
+    Sink out = {0};
+    const char *erase[] = {"\033[?2J", "\033[?1J", "\033[H\033[?2K"};
+    const int widths[] = {3, 4, 6, 80};
+    const int heights[] = {2, 3, 24};
+    for (size_t w = 0; w < sizeof(widths)/sizeof(*widths); ++w) {
+        int cols = widths[w];
+        char s[128];
+        for (size_t h = 0; h < sizeof(heights)/sizeof(*heights); ++h) {
+            for (int gap = 0; gap <= 1; ++gap) {
+                snprintf(s, sizeof(s), "\033[1\"q%0*d中\u0301B", cols - 2 + gap, 1);
+                for (size_t i = 0; i < sizeof(erase)/sizeof(*erase); ++i) {
+                    FcmTerminal *t = fcm_terminal_create(cols, heights[h], write_bytes, &out);
+                    CHECK(t && feed(t, s)->continuation[1]);
+                    const FcmTermView *v = feed(t, erase[i]);
+                    CHECK(v->continuation[1]);
+                    const FcmCell *p = &v->cells[gap ? cols : cols - 2];
+                    CHECK(p[0].width == 2 && !p[1].width && p[1].chars[1] == 0x301);
+                    CHECK(p[2].chars[0] == 'B');
+                    fcm_terminal_destroy(t);
+                }
+            }
+            /* The abandoned half of a protected glyph must lose both
+             * protection and style, whether the lead or tail was replaced. */
+            for (int tail = 0; tail <= 1; ++tail) {
+                FcmTerminal *t = fcm_terminal_create(cols, heights[h], write_bytes, &out);
+                snprintf(s, sizeof(s), "\033[1\"q%0*d\033[1;44m中\033[0mC\033[2\"q\033[1;%dHX",
+                         cols - 2, 1, cols - 1 + tail);
+                CHECK(t);
+                const FcmTermView *v = feed(t, s);
+                const FcmCell *blank = &v->cells[cols - 1 - tail];
+                CHECK(!blank->chars[0] && blank->width == 1 && blank->bg == 0x05080d);
+                CHECK(blank->style == FCM_DEFAULT_BG && v->continuation[1]);
+                v = feed(t, "\033[?2K");
+                CHECK(!v->continuation[1] && v->cells[cols].chars[0] == 'C');
+                fcm_terminal_destroy(t);
+            }
+        }
+    }
+    FcmTerminal *t = fcm_terminal_create(3, 2, write_bytes, &out);
+    CHECK(t);
+    const FcmTermView *v = feed(t, "\033[1\"qAB中\u0301\033[?2J\u0308");
+    CHECK(v->continuation[1] && v->cells[3].chars[2] == 0x308);
+    /* Send both rows through history and selectively erase them again. */
+    CHECK(feed(t, "\r\nY\r\nZ")->history == 2);
+    CHECK(fcm_terminal_resize(t, 3, 4));
+    v = feed(t, "\033[H\033[?2J");
+    CHECK(v->continuation[1] && v->cells[3].chars[2] == 0x308);
+    fcm_terminal_destroy(t);
+    /* Widening before a selective erase creates additional padding. Test
+     * both an exact fill and an early wrap with live and restored rows. */
+    for (int gap = 0; gap <= 1; ++gap) for (int saved = 0; saved <= 1; ++saved) {
+        t = fcm_terminal_create(4, 2, write_bytes, &out);
+        CHECK(t && feed(t, gap ? "\033[1\"qABC中" : "\033[1\"qAB中C")->continuation[1]);
+        if (saved) CHECK(feed(t, "\r\nD\r\nE")->history == 2);
+        CHECK(fcm_terminal_resize(t, 8, 4));
+        v = feed(t, "\033[H\033[?2J\033[?2J");
+        PROFILE_CHECK(v->continuation[1] == !fcmcpvterm);
+        CHECK(v->cells[fcmcpvterm ? (gap ? 3 : 4) : 8].chars[0] == (gap ? 0x4e2d : 'C'));
+        fcm_terminal_destroy(t);
+    }
+}
+
 static void sync_output(void)
 {
     Sink out = {0};
@@ -466,10 +534,14 @@ static void charsets(void)
      * in the color in effect before SGR. */
     if (fcmcpvterm) CHECK(v->cells[1].fg == 0xaacfd1 && v->cells[3].chars[0] == 0xfffd);
     int z = fcmcpvterm ? 4 : 3;
-    CHECK(v->cells[z].chars[0] == 'Z' && v->cells[z].fg == 0x5e696a);
+    PROFILE_CHECK(v->cells[z].chars[0] == 'Z' && v->cells[z].fg == 0x5e696a);
     v = feed(t, "\xe2\033c\x82\xacQ");
     CHECK(v->cells[0].chars[0] == 0xfffd && v->cells[1].chars[0] == 0xfffd);
     CHECK(v->cells[2].chars[0] == 'Q' && v->cells[2].fg == 0xaacfd1);
+    /* Raw legacy decoder values outside Unicode never reach the view. */
+    v = feed(t, "\033cA\xf7\xbf\xbf\xbf\xf8\x88\x80\x80\x80\xfd\xbf\xbf\xbf\xbf\xbf\033[2bZ");
+    CHECK(v->cells[0].chars[0] == 'A' && v->cells[6].chars[0] == 'Z');
+    for (int i = 1; i <= 5; ++i) CHECK(v->cells[i].chars[0] == 0xfffd);
     fcm_terminal_destroy(t);
     puts("PASS: streaming UTF-8, designated charsets, decoder capacity and interrupted characters");
 }
@@ -608,7 +680,7 @@ static void boundaries(void)
             CHECK(!memcmp(p, expected, sizeof(expected)));
             if (j < 2) CHECK(p[7].chars[1] == 0x301 && p[8].chars[0] == 'Z');
             if (j == 2 || j == 3) {
-                CHECK(p[1].width == (fcmcpvterm ? 2 : 1) && p[2].width == (fcmcpvterm ? 0 : 1));
+                PROFILE_CHECK(p[1].width == (fcmcpvterm ? 2 : 1) && p[2].width == (fcmcpvterm ? 0 : 1));
                 CHECK(p[3].chars[0] == 'Z');
                 if (fcmcpvterm) {
                     CHECK(p[1].chars[1] == (j == 2 ? 0x1f3fd : 0x200d));
@@ -639,6 +711,122 @@ static void boundaries(void)
         CHECK(feed(t, "")->cells[width - 1].width != 2);
         fcm_terminal_destroy(t);
     }
+    /* An application can change cluster mode only on the modern profile. */
+    t = fcm_terminal_create(10, 3, write_bytes, &out);
+    CHECK(t);
+    feed(t, "\033[?2027$p");
+    expect(&out, fcmcpvterm ? "\033[?2027;1$y" : "\033[?2027;0$y");
+    feed(t, "\033[?2027l\033[?2027$p");
+    expect(&out, fcmcpvterm ? "\033[?2027;2$y" : "\033[?2027;0$y");
+    p = feed(t, "\033[?2027h\033[?2027$p👩‍💻")->cells;
+    expect(&out, fcmcpvterm ? "\033[?2027;1$y" : "\033[?2027;0$y");
+    CHECK(p[0].width == (fcmcpvterm ? 2 : 1));
+    fcm_terminal_destroy(t);
+}
+
+static void combined_scalars(void)
+{
+    Sink out = {0};
+    const char *marks = "\u0301\u0302\u0303\u0304\u0305\u0306\u0307\u0308\u0309";
+    for (int n = 6; n <= 10; ++n) {
+        char text[64];
+        /* Each of these UTF-8 marks is two bytes. Split within them too. */
+        snprintf(text, sizeof(text), "\033[?2027la%.*s", 2 * (n - 1), marks);
+        for (size_t cut = 0; cut <= strlen(text); ++cut) {
+            FcmTerminal *t = fcm_terminal_create(8, 2, write_bytes, &out);
+            CHECK(t && fcm_terminal_feed(t, text, cut) && fcm_terminal_view(t, true));
+            const FcmCell *p = feed(t, text + cut)->cells;
+            CHECK(p->chars[0] == 'a');
+            for (int i = 1; i < FCM_CELL_CHARS; ++i) {
+                unsigned expected = i < n ? 0x300u + i : 0;
+                if (i == FCM_CELL_CHARS - 1 && n > FCM_CELL_CHARS) expected = 0xfffd;
+                CHECK(p->chars[i] == expected);
+            }
+            uint32_t expected[FCM_CELL_CHARS];
+            memcpy(expected, p->chars, sizeof(expected));
+            p = feed(t, "\033[2b")->cells;
+            CHECK(!memcmp(p[2].chars, expected, sizeof(expected)));
+            feed(t, "\033[?2027h\r\nB\r\nC");
+            fcm_terminal_scroll(t, 1);
+            p = feed(t, "")->cells;
+            CHECK(!memcmp(p[0].chars, expected, sizeof(expected)));
+            CHECK(fcm_terminal_resize(t, 8, 3));
+            p = feed(t, "")->cells;
+            CHECK(!memcmp(p[2].chars, expected, sizeof(expected)));
+            fcm_terminal_destroy(t);
+        }
+    }
+}
+
+static void saved_cursor(void)
+{
+    Sink out = {0};
+    for (int large = 0; large <= 1; ++large) {
+        int w = large ? 80 : 5, h = large ? 24 : 3;
+        char s[160];
+        FcmTerminal *t = fcm_terminal_create(w, h, write_bytes, &out);
+        CHECK(t);
+        snprintf(s, sizeof(s), "%0*d\033[?1049h\033[H\033[?1049l!\033[6n", w, 1);
+        const FcmTermView *v = feed(t, s);
+        PROFILE_CHECK(v->cursor_row == (fcmcpvterm ? 1 : 0));
+        CHECK(!v->alternate && v->cells[fcmcpvterm ? w : w - 1].chars[0] == '!');
+        snprintf(s, sizeof(s), "\033[1;%dR", w);
+        expect(&out, fcmcpvterm ? "\033[2;2R" : s);
+        snprintf(s, sizeof(s), "\033ctop\033[%dH\033[?1049h", h);
+        CHECK(feed(t, s)->alternate && fcm_terminal_resize(t, w, h - 1));
+        v = feed(t, "\033[?1049l");
+        CHECK(!v->alternate && v->cursor_row == h - 2);
+        CHECK(v->history == (int)fcmcpvterm && v->cells[0].chars[0] == (fcmcpvterm ? 0 : 't'));
+        fcm_terminal_destroy(t);
+    }
+    FcmTerminal *t = fcm_terminal_create(8, 2, write_bytes, &out);
+    CHECK(t);
+    const FcmCell *p = feed(t, "e\033[!p\u0301\033[2b")->cells;
+    CHECK(p[0].chars[1] == (fcmcpvterm ? 0 : 0x301));
+    CHECK(p[2].chars[0] == (fcmcpvterm ? 0 : 'e') && p[2].chars[1] == p[0].chars[1]);
+    p = feed(t, "\033c\0337\033[1\"q\0338X\033[?2K")->cells;
+    CHECK(p[0].chars[0] == (fcmcpvterm ? 0 : 'X'));
+    p = feed(t, "\033c\0337\033(0\0338q")->cells;
+    CHECK(p[0].chars[0] == (fcmcpvterm ? 'q' : 0x2500));
+    fcm_terminal_destroy(t);
+
+    t = fcm_terminal_create(4, 2, write_bytes, &out);
+    CHECK(t && feed(t, "\033[1\"qAB\033[44m中\033[0mC\r\nD")->history == 1);
+    CHECK(fcm_terminal_resize(t, 3, 3));
+    p = feed(t, "")->cells;
+    CHECK(!p[2].chars[0] && p[2].bg == 0x05080d && p[2].style == FCM_DEFAULT_BG);
+    const FcmTermView *v = feed(t, "\033[H\033[?2K");
+    CHECK(v->continuation[1] == fcmcpvterm && v->cells[3].chars[0] == (fcmcpvterm ? 0x4e2d : 'C'));
+    fcm_terminal_destroy(t);
+    /* A cropped history row can look exactly like an early wrap. */
+    if (!fcmcpvterm) {
+        t = fcm_terminal_create(4, 2, write_bytes, &out);
+        CHECK(t && feed(t, "\033[1\"q中中中中\r\nY\r\nZ")->history == 2);
+        CHECK(fcm_terminal_resize(t, 3, 5));
+        v = feed(t, "\033[H\033[?2K");
+        CHECK(!v->continuation[1] && !v->cells[2].chars[0] && v->cells[3].width == 2);
+        fcm_terminal_destroy(t);
+    }
+}
+
+static void mode_reports(void)
+{
+    Sink out = {0};
+    FcmTerminal *t = fcm_terminal_create(5, 3, write_bytes, &out);
+    CHECK(t);
+    feed(t, "\033[?1049$p\033[4$p\033[20$p");
+    PROFILE_CHECK(out.used == strlen(fcmcpvterm ? "\033[?1049;2$y\033[4;2$y\033[20;2$y" : "\033[?1049;0$y"));
+    expect(&out, fcmcpvterm ? "\033[?1049;2$y\033[4;2$y\033[20;2$y" : "\033[?1049;0$y");
+    feed(t, "\033[?1;1049h\033[?1$p\033[?1049$p\033[?1049l");
+    expect(&out, fcmcpvterm ? "\033[?1;1$y\033[?1049;1$y" : "\033[?1;1$y\033[?1049;0$y");
+    const FcmCell *p = feed(t, "\033[38:2::11:22:33;48:2::44:55:66mX")->cells;
+    CHECK(p->fg == (fcmcpvterm ? 0x0b1621 : 0xff0b16));
+    CHECK(p->bg == (fcmcpvterm ? 0x2c3742 : 0xff2c37));
+    feed(t, "\033c\033[?69h\033[2;4s\033[1;2H\rX\033[6n");
+    expect(&out, fcmcpvterm ? "\033[1;3R" : "\033[1;2R");
+    const FcmTermView *v = feed(t, "\033cone\033[2;1Htwo\033[1;2r\033[3;1HABCDEF");
+    CHECK(v->continuation[2] == !fcmcpvterm && v->cells[10].chars[0] == 'F');
+    fcm_terminal_destroy(t);
 }
 
 static void cluster_history(void)
@@ -766,7 +954,7 @@ static void repeat_glyphs(void)
     const FcmCell *p = feed(t, "中\033[2b́Z")->cells;
     CHECK(p[2].width == 2);
     if (fcmcpvterm) CHECK(p[4].chars[0] == 'Z' && !p[5].chars[0]);
-    else CHECK(p[4].chars[1] == 0x301 && p[6].chars[0] == 'Z');
+    else PROFILE_CHECK(p[4].chars[1] == 0x301 && p[6].chars[0] == 'Z');
     feed(t, "\033[H12中");
     CHECK(fcm_terminal_resize(t, 6, 4));
     p = feed(t, "Y")->cells;
@@ -818,7 +1006,7 @@ static void wrapped(void)
     v=feed(t,"\033[1;7H\033[K");
     CHECK(!v->continuation[1] && id==v->ids[8]);
     CHECK(feed(t,"\033[1;7Habc")->continuation[1]);
-    CHECK(feed(t,"\033[H\r\n")->continuation[1] == fcmcpvterm);
+    PROFILE_CHECK(feed(t,"\033[H\r\n")->continuation[1] == fcmcpvterm);
     feed(t,"\033[2m\033P$qm\033\\");
     expect(&out,"\033P1$r2m\033\\");
     fcm_terminal_destroy(t);
@@ -864,7 +1052,10 @@ static void parser_security(void)
         for (int j = 1; j < positions[i]; ++j) strcat(sgr, "0;");
         strcat(sgr, "1m\033P$qm\033\\");
         feed(t, sgr);
-        expect(&out, positions[i] <= (fcmcpvterm ? 32 : 15) ? "\033P1$r1m\033\\" : "\033P1$rm\033\\");
+        const char *expected=positions[i] <= (fcmcpvterm ? 32 : 15) ? "\033P1$r1m\033\\" : "\033P1$rm\033\\";
+        PROFILE_CHECK(out.used == strlen(expected));
+        CHECK(!memcmp(out.bytes,expected,out.used));
+        out.used=0;
     }
 
     /* CVE-class CSI array overflow: 16+ separators used to overwrite
@@ -1014,7 +1205,7 @@ static void repeat_budget(void)
     CHECK(t);
     const FcmCell *p = feed(t, "A\033[100bZ")->cells;
     int count = fcmcpvterm ? 40 : 101;
-    for (int k = 0; k < count; ++k) CHECK(p[k].chars[0] == 'A');
+    for (int k = 0; k < count; ++k) PROFILE_CHECK(p[k].chars[0] == 'A');
     CHECK(p[count].chars[0] == 'Z');
     CHECK(fcm_terminal_view(t, true)->cursor_row == count / 40 &&
           fcm_terminal_view(t, true)->cursor_col == count % 40 + 1);
@@ -1073,34 +1264,37 @@ static void repeat_budget(void)
     puts("PASS: REP bounds across large, chunked and insert-mode floods");
 }
 
+#define GROUP(fn) {#fn, fn}
+static const struct { const char *name; void (*run)(void); } shared[] = {
+    GROUP(margins), GROUP(erase_wrap), GROUP(selective_erase), GROUP(sync_output),
+    GROUP(history_video), GROUP(cluster_history), GROUP(parser_security), GROUP(repeat_budget),
+    GROUP(buffers), GROUP(wrapped), GROUP(repeat_glyphs), GROUP(boundaries), GROUP(model),
+    GROUP(inverse_colors), GROUP(backgrounds), GROUP(chunks), GROUP(charsets),
+    GROUP(reset_screens), GROUP(history), GROUP(protected_wraps), GROUP(combined_scalars),
+    GROUP(saved_cursor), GROUP(mode_reports)
+};
+#undef GROUP
+
 int main(int argc, char **argv)
 {
-    if (argc != 1 && (argc != 2 || strcmp(argv[1], "--fcmcpvterm"))) return 2;
-    fcmcpvterm = argc == 2;
-    margins();
-    erase_wrap();
-    selective_erase();
-    sync_output();
-    puts("PASS: selective erase preserves protected glyphs and wraps; DEC mode 2026 unavailable");
-    history_video();
-    cluster_history();
-    if (fcmcpvterm) {
+    if (argc==2 && !strcmp(argv[1],"--list-groups")) {
+        for (size_t i=0; i<sizeof shared/sizeof *shared; ++i) puts(shared[i].name);
+        return 0;
+    }
+    fcmcpvterm = argc>1 && !strcmp(argv[1],"--fcmcpvterm");
+    int arg=fcmcpvterm ? 2 : 1;
+    if (argc!=arg && (argc!=arg+2 || strcmp(argv[arg],"--group"))) return 2;
+    for (size_t i=0; i<sizeof shared/sizeof *shared; ++i) {
+        if (argc==arg || !strcmp(argv[arg+1],shared[i].name)) shared[i].run();
+    }
+    if (!checks) return 2;
+    if (argc==arg) {
+        puts("PASS: selective erase preserves protected glyphs and wraps; DEC mode 2026 unavailable");
+        puts("PASS: right margin, split accents, erased wraps and scrollback reverse video");
+    }
+    if (fcmcpvterm && argc==arg) {
         reflow_history();
         puts("PASS: development history reflow, scroll anchors, original widths and ring rollover");
     }
-    puts("PASS: right margin, split accents, erased wraps and scrollback reverse video");
-    parser_security();
-    repeat_budget();
-    buffers();
-    wrapped();
-    repeat_glyphs();
-    boundaries();
-    model();
-    inverse_colors();
-    backgrounds();
-    chunks();
-    charsets();
-    reset_screens();
-    history();
     printf("PASS: %d %sterminal checks, no PTY\n", checks, fcmcpvterm ? "fcmcpvterm " : "");
 }

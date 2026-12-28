@@ -178,6 +178,37 @@ static void copy_reflow(void)
     fcm_terminal_destroy(t);
 }
 
+static void copy_protected(bool reflow)
+{
+    const char *runs[]={
+        "\033[1\"qAB中\033[?2J",
+        "\033[1\"qAB中\u0301\033[?2J\u0308",
+        "\033[1\"qAB中C\033[2\"q\033[1;3HX\033[?2K",
+        "\033[1\"qAB中C\033[2\"q\033[1;3HX\033[2K",
+    };
+    const char *expected[]={"AB中","AB中\u0301\u0308","AB\nC","\nC"};
+    for (size_t i=0;i<sizeof(runs)/sizeof(*runs);++i) {
+        int cols=i<2 ? 3 : 4;
+        FcmTerminal *t=fcm_terminal_create(cols,2,buffer,NULL);
+        assert(t && fcm_terminal_feed(t,runs[i],strlen(runs[i])));
+        for (int wide=0;wide<=(i<2);++wide) {
+            if (wide) {
+                assert(fcm_terminal_resize(t,8,2));
+                assert(fcm_terminal_feed(t,"\033[?2J",5));
+            }
+            const FcmTermView *v=fcm_terminal_view(t,true);
+            assert(v);
+            int end=wide && reflow ? 3 : v->columns+(i<2);
+            for (int reverse=0;reverse<2;++reverse) {
+                char *text=selected_text(v,reverse ? end : 0,reverse ? 0 : end);
+                assert(text && !strcmp(text,expected[i]));
+                free(text);
+            }
+        }
+        fcm_terminal_destroy(t);
+    }
+}
+
 static void copy_rows(bool reflow)
 {
     Console c={.session.master=-1};
@@ -206,8 +237,22 @@ static void copy_rows(bool reflow)
     assert(fcm_terminal_resize(c.term,10,5));
     /* Reflow packs the same text into two rows instead of three. */
     text=selected_text(fcm_terminal_view(c.term,true),0,reflow ? 17 : 23);
+    if (!reflow && text && !strcmp(text,"1234567中abcdefghi\nnext")) {
+        free(text);
+        fcm_terminal_destroy(c.term);
+        fputs("Selection after resize includes the next hard line\n",stderr);
+        exit(1);
+    }
     assert(text && !strcmp(text,"1234567中abcdefghi"));
     free(text);
+    /* Extending the same selection into the next hard line includes
+     * exactly one newline in either layout, in both drag directions. */
+    int end = reflow ? 23 : 33;
+    for (int reverse = 0; reverse <= 1; ++reverse) {
+        text=selected_text(fcm_terminal_view(c.term,true),reverse ? end : 0,reverse ? 0 : end);
+        assert(text && !strcmp(text,"1234567中abcdefghi\nnext"));
+        free(text);
+    }
     fcm_terminal_destroy(c.term);
     const char *clear[]={"\033cNEW","\033[2J\033[HNEW","\033[H\033[JNEW","\033[H\033[2KNEW"};
     for(size_t i=0;i<sizeof(clear)/sizeof(*clear);++i) {
@@ -229,6 +274,7 @@ static void copy_rows(bool reflow)
     assert(text && !strcmp(text,"ABCDEFGHIJKL"));
     free(text);
     fcm_terminal_destroy(c.term);
+    copy_protected(reflow);
     if (reflow) copy_reflow();
     puts("PASS: soft wrap copy, explicit breaks, wide characters, history and resize");
 }

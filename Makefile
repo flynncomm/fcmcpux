@@ -26,9 +26,12 @@ VT_LIB := $(BUILD)/libvterm.a
 FCMVT_OBJS := $(addprefix $(BUILD)/fcmvt-,clusters.o encoding.o keyboard.o mouse.o \
               parser.o pen.o screen.o state.o unicode.o vterm.o)
 FCMVT_LIB := $(BUILD)/libfcmcpux_fcmcpvterm.a
+COMPAT_OBJS := $(patsubst $(BUILD)/fcmvt-%,$(BUILD)/compat-%,$(FCMVT_OBJS))
+COMPAT_LIB := $(BUILD)/libfcmcpux_fcmcpvterm_compat.a
 FCMVT_DIR := $(BUILD)/fcmcpvterm
-FCMVT_INCLUDES := -I$(FCMVT_DIR) -I$(FCMVT)/include -I$(FCMVT)/src
-FCMVT_CHANGED := screen.c state.c vterm_internal.h
+FCMVT_INCLUDES := -I$(FCMVT_DIR) -I$(FCMVT)/include -I$(FCMVT)/src -UFCM_VTERM_COMPAT
+COMPAT_FLAGS := $(FCMVT_INCLUDES) -DFCM_VTERM_COMPAT
+FCMVT_CHANGED := encoding.c parser.c pen.c screen.c state.c unicode.c vterm.c vterm_internal.h
 FCMVT_COPIED := $(filter-out $(FCMVT_CHANGED),$(patsubst $(BUILD)/fcmvt-%.o,%.c,$(FCMVT_OBJS)))
 VT_HARNESS := $(BUILD)/vterm-t-harness
 produce = sh tools/produce.sh $@
@@ -53,7 +56,7 @@ NOTICES := $(addprefix $(BUILD)/,LICENSE NOTICE.md clay.LICENSE raylib.LICENSE g
 GRID := $(BUILD)/grid.o $(BUILD)/type.o $(NOTICES) \
          $(addprefix $(BUILD)/grid/,globe.fs horizon.fs land.png flynn-logo.png credits.txt) \
          $(addprefix $(BUILD)/fonts/,$(FONTS))
-CONSOLE := $(BUILD)/console.o $(BUILD)/window.o $(BUILD)/smoke.o $(BUILD)/input.o \
+CONSOLE := $(BUILD)/console.o $(BUILD)/window.o $(BUILD)/console_check.o $(BUILD)/input.o \
            $(BUILD)/session.o $(BUILD)/dashboard.o $(GRID)
 
 ifeq ($(shell uname -s),Darwin)
@@ -128,19 +131,39 @@ $(VTERM)/include/vterm.h $(VTERM)/LICENSE $(VTERM)/t/harness.c $(VTERM)/t/run-te
 $(BUILD):
 	mkdir -p $@
 
-OBSERVATORY_OBJECTS := $(addprefix $(BUILD)/,motion.o sky.o catalog.o observer.o locator.o gazetteer.o SGP4.o orbit.o tracking.o scope.o solar_radio.o missions.o)
+# Load the example only for goals that compile it. A descriptor being
+# edited must not block unrelated SDK, terminal or display builds.
+ifneq ($(filter check check-desktop strict test-canvas $(BUILD)/test-canvas $(BUILD)/obs-%.o,$(MAKECMDGOALS)),)
+    OBSERVATORY_SOURCES := $(shell python3 -B tools/studio/project.py)
+    ifeq ($(OBSERVATORY_SOURCES),)
+        $(error Cannot load the bundled Observatory source list from examples/observatory/fcm.json)
+    endif
+    OBSERVATORY_OBJECTS := $(addprefix $(BUILD)/obs-,$(OBSERVATORY_SOURCES:.c=.o))
+    # Removing or reordering sources can leave every prerequisite older
+    # than the executable. Compare with the actual previous link.
+    ifneq ($(wildcard $(BUILD)/test-canvas.inputs),)
+        ifneq ($(OBSERVATORY_OBJECTS),$(filter $(BUILD)/obs-%.o,$(shell cat $(BUILD)/test-canvas.inputs)))
+            .PHONY: $(BUILD)/test-canvas
+        endif
+    endif
+endif
 OBJECTS := $(VTERM_OBJS) $(FCMVT_OBJS) $(RAY_OBJS) $(OBSERVATORY_OBJECTS) $(addprefix $(BUILD)/,clay.o layout.o row.o row-portable.o \
  surface.o display.o display-demo.o test-display.o canvas.o stage.o test-canvas.o observatory.o \
  preview.o test.o benchmark.o terminal.o test-terminal.o test-grid.o \
- session.o btop-host.o input.o grid.o type.o dashboard.o console.o window.o smoke.o render-test.o \
+ session.o live-session.o btop-host.o input.o grid.o type.o dashboard.o console.o window.o failure-window.o console_check.o render-test.o \
   test-consumer.o test-allocation.o test-session.o test-input.o test-files.o \
   test-live.o test-failures.o test-workers.o vt-harness.o fcmvt-terminal.o test-allocation-fcmcpvterm.o)
 PROGRAMS := $(addprefix $(BUILD)/,test test-portable benchmark benchmark-portable \
  preview terminal btop-host display-demo test-display test-canvas render-test test-terminal test-grid test-consumer test-allocation \
  test-session test-input test-files test-live test-clay-host test-failures test-workers \
  vterm-t-harness terminal-fcmcpvterm test-terminal-fcmcpvterm test-input-fcmcpvterm test-allocation-fcmcpvterm)
-OBJECTS += $(addsuffix .o,$(TEXT_TEST))
-LINKS := $(LIB) $(RAY) $(VT_LIB) $(TERM_LIB) $(FCMVT_LIB) $(SDK_LIB) $(PROGRAMS) $(TEXT_TEST)
+OBJECTS += $(addsuffix .o,$(TEXT_TEST)) $(COMPAT_OBJS) $(BUILD)/compat-terminal.o \
+           $(BUILD)/test-allocation-fcmcpvterm-compat.o $(BUILD)/compat-harness.o \
+           $(BUILD)/parity.o $(BUILD)/parity-compat.o
+PROGRAMS += $(addprefix $(BUILD)/,terminal-fcmcpvterm-compat btop-host-fcmcpvterm-compat \
+            test-terminal-fcmcpvterm-compat test-input-fcmcpvterm-compat test-allocation-fcmcpvterm-compat \
+            vterm-t-harness-compat parity parity-compat)
+LINKS := $(LIB) $(RAY) $(VT_LIB) $(TERM_LIB) $(FCMVT_LIB) $(COMPAT_LIB) $(SDK_LIB) $(PROGRAMS) $(TEXT_TEST)
 PRODUCTS := $(OBJECTS) $(LINKS)
 GENERATED := $(addprefix $(VT_DIR)/,vterm.h $(VT_CHANGED) $(VT_COPIED)) \
              $(addprefix $(FCMVT_DIR)/,vterm.h $(FCMVT_CHANGED) $(FCMVT_COPIED)) \
@@ -157,7 +180,8 @@ link = $(produce) link $(inputs) $(CC) $(CFLAGS) $(LDFLAGS) $(filter %.o,$^) $(f
 # switch can otherwise keep an object built in the same second. Force this
 # invocation and retire even unrequested products for future partial builds.
 ifeq ($(wildcard $(CONFIG)),)
-    PREVIOUS := $(wildcard $(PRODUCTS) $(OBJECTS:.o=.d) $(addsuffix .inputs,$(LINKS)) $(BUILD)/.config-*)
+    PREVIOUS := $(sort $(wildcard $(PRODUCTS) $(OBJECTS:.o=.d) $(addsuffix .inputs,$(LINKS)) \
+                                  $(BUILD)/obs-*.o $(BUILD)/obs-*.d $(BUILD)/.config-*))
     .PHONY: $(PRODUCTS) $(GENERATED)
 endif
 $(CONFIG): | $(BUILD)
@@ -231,7 +255,7 @@ $(BUILD)/test-canvas.o: tests/canvas.c | $(BUILD)
 	$(C11) -Iexamples/observatory -c $<
 $(BUILD)/observatory.o: examples/observatory/app.c | $(BUILD)
 	$(C11) -c $<
-$(OBSERVATORY_OBJECTS): $(BUILD)/%.o: examples/observatory/%.c | $(BUILD)
+$(OBSERVATORY_OBJECTS): $(BUILD)/obs-%.o: examples/observatory/%.c | $(BUILD)
 	$(C11) -c $<
 $(BUILD)/test-canvas: $(BUILD)/test-canvas.o $(BUILD)/observatory.o $(OBSERVATORY_OBJECTS) $(BUILD)/stage.o $(BUILD)/canvas.o
 	$(call link,-lm)
@@ -342,11 +366,62 @@ test-fcmcpvterm: $(BUILD)/test-terminal-fcmcpvterm $(BUILD)/test-allocation-fcmc
 	$(BUILD)/test-allocation-fcmcpvterm
 $(BUILD)/terminal-fcmcpvterm: $(CONSOLE) $(FCMVT_LIB) $(LIB) $(RAY)
 	$(call link,$(PLATFORM_LIBS) $(FONT_LIBS))
-$(BUILD)/test-input-fcmcpvterm: $(BUILD)/test-input.o $(BUILD)/input.o $(BUILD)/dashboard.o \
-                               $(BUILD)/session.o $(GRID) $(FCMVT_LIB) $(LIB) $(RAY)
+COPY_OBJS := $(BUILD)/test-input.o $(BUILD)/input.o $(BUILD)/dashboard.o $(BUILD)/session.o $(GRID)
+$(BUILD)/test-input-fcmcpvterm: $(COPY_OBJS) $(FCMVT_LIB) $(LIB) $(RAY)
 	$(call link,$(PLATFORM_LIBS) $(FONT_LIBS))
 fcmcpvterm: test-fcmcpvterm $(BUILD)/terminal-fcmcpvterm $(BUILD)/test-input-fcmcpvterm
 	$(BUILD)/test-input-fcmcpvterm --copy-reflow
+
+# Same verified sources, separate private ABI. Compile every translation unit
+# that sees an engine header with the profile selected by its archive.
+.PHONY: test-fcmcpvterm-compat fcmcpvterm-compat
+$(COMPAT_OBJS): $(BUILD)/compat-%.o: $(FCMVT_DIR)/%.c $(FCMVT_DIR)/vterm_internal.h $(FCMVT_DIR)/vterm.h | $(BUILD)
+	$(compile) -std=c99 $(COMPAT_FLAGS) -c $<
+$(BUILD)/compat-terminal.o: src/terminal.c $(FCMVT_DIR)/vterm.h | $(BUILD)
+	$(C11) $(COMPAT_FLAGS) -c $<
+$(COMPAT_LIB): $(BUILD)/compat-terminal.o $(COMPAT_OBJS) Makefile | $(BUILD)/fcmcpvterm.LICENSE $(BUILD)/unicode.LICENSE
+	$(archive)
+$(BUILD)/test-allocation-fcmcpvterm-compat.o: tests/allocation.c $(FCMVT_DIR)/vterm.h | $(BUILD)
+	$(C11) -I. $(COMPAT_FLAGS) -c $<
+$(BUILD)/test-allocation-fcmcpvterm-compat: $(BUILD)/test-allocation-fcmcpvterm-compat.o $(COMPAT_LIB)
+	$(call link)
+$(BUILD)/test-terminal-fcmcpvterm-compat: $(BUILD)/test-terminal.o $(COMPAT_LIB)
+	$(call link)
+test-fcmcpvterm-compat: $(BUILD)/test-terminal-fcmcpvterm-compat $(BUILD)/test-allocation-fcmcpvterm-compat
+	$<
+	$(BUILD)/test-allocation-fcmcpvterm-compat
+$(BUILD)/test-input-fcmcpvterm-compat: $(COPY_OBJS) $(COMPAT_LIB) $(LIB) $(RAY)
+	$(call link,$(PLATFORM_LIBS) $(FONT_LIBS))
+$(BUILD)/terminal-fcmcpvterm-compat: $(CONSOLE) $(COMPAT_LIB) $(LIB) $(RAY)
+	$(call link,$(PLATFORM_LIBS) $(FONT_LIBS))
+$(BUILD)/btop-host-fcmcpvterm-compat: $(BUILD)/btop-host.o $(BUILD)/session.o $(BUILD)/display.o $(COMPAT_LIB)
+	$(call link)
+fcmcpvterm-compat: test-fcmcpvterm-compat $(BUILD)/terminal-fcmcpvterm-compat \
+                  $(BUILD)/btop-host-fcmcpvterm-compat $(BUILD)/test-input-fcmcpvterm-compat
+	$(BUILD)/test-input-fcmcpvterm-compat --copy-rows
+
+.PHONY: compare-engines check-migration test-vterm-compat
+# Both runs use the same upstream harness and the same shipping expectations.
+$(BUILD)/compat-harness.o: $(BUILD)/vterm-tests/harness.c $(FCMVT_DIR)/vterm.h $(FCMVT_DIR)/vterm_internal.h | $(BUILD)
+	$(compile) -std=c99 $(COMPAT_FLAGS) -Wno-sign-compare -Wno-switch -c $<
+$(BUILD)/vterm-t-harness-compat: $(BUILD)/compat-harness.o $(COMPAT_LIB)
+	$(call link)
+test-vterm-compat: $(BUILD)/vterm-t-harness-compat $(VTERM)/t/run-test.pl
+	python3 -B tests/vterm.py "$(BUILD)" "$(VTERM)" --compat
+$(BUILD)/parity.o: tests/parity.c $(VT_DIR)/vterm_internal.h $(VT_DIR)/vterm.h | $(BUILD)
+	$(C11) $(VT_INCLUDES) -c $<
+$(BUILD)/parity-compat.o: tests/parity.c $(FCMVT_DIR)/vterm_internal.h $(FCMVT_DIR)/vterm.h | $(BUILD)
+	$(C11) $(COMPAT_FLAGS) -c $<
+$(BUILD)/parity: $(BUILD)/parity.o $(TERM_LIB) $(VT_LIB)
+	$(call link)
+$(BUILD)/parity-compat: $(BUILD)/parity-compat.o $(COMPAT_LIB)
+	$(call link)
+check-migration: test-vterm test-vterm-compat test-fcmcpvterm test-fcmcpvterm-compat \
+                 $(BUILD)/parity $(BUILD)/parity-compat
+compare-engines check-migration: $(BUILD)/test-terminal $(BUILD)/test-input \
+                               $(BUILD)/test-terminal-fcmcpvterm $(BUILD)/test-input-fcmcpvterm \
+                               $(BUILD)/test-terminal-fcmcpvterm-compat $(BUILD)/test-input-fcmcpvterm-compat
+	python3 -B tests/compatibility.py $(BUILD) $(if $(filter check-migration,$@),--strict)
 
 # Both examples load the bundled fonts directly with macOS Core Text.
 .PHONY: terminal smoke-terminal smoke-wide smoke-grid
@@ -374,7 +449,7 @@ $(BUILD)/console.o: examples/console.c $(RAYLIB)/raylib.h | $(BUILD)
 	$(COMPILE) -I$(RAYLIB)/external/glfw/include -c $<
 $(BUILD)/window.o: examples/window.c $(RAYLIB)/raylib.h | $(BUILD)
 	$(COMPILE) -I$(RAYLIB)/external/glfw/include -c $<
-$(BUILD)/smoke.o: tests/smoke.c $(RAYLIB)/raylib.h | $(BUILD)
+$(BUILD)/console_check.o: examples/console_check.c $(RAYLIB)/raylib.h | $(BUILD)
 	$(COMPILE) -Iexamples -I$(RAYLIB)/external/glfw/include -c $<
 $(BUILD)/input.o: examples/input.c $(RAYLIB)/raylib.h | $(BUILD)
 	$(COMPILE) -I$(RAYLIB)/external/glfw/include -c $<
@@ -405,7 +480,10 @@ $(BUILD)/terminal: $(CONSOLE) $(TERM_LIB) $(VT_LIB) $(LIB) $(RAY) $(BUILD)/libvt
 # assets. Archive object files directly so ld can select just the APIs in use.
 .PHONY: sdk new update package check-sdk
 ifeq ($(shell uname -s),Darwin)
-$(SDK_LIB): $(CORE_OBJS) $(BUILD)/terminal.o $(VTERM_OBJS) $(RAY_OBJS) Makefile
+.PHONY: sdk-profile
+sdk-profile:
+	@$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 -Iinclude -ffreestanding -fsyntax-only tools/sdk_profile.c
+$(SDK_LIB): $(CORE_OBJS) $(BUILD)/terminal.o $(VTERM_OBJS) $(RAY_OBJS) Makefile | sdk-profile
 	$(archive)
 sdk: $(SDK_LIB) $(NOTICES) $(BUILD)/libvterm.LICENSE $(RAYLIB)/raylib.h
 	@python3 -B tools/sdk.py build $(BUILD) $(SDK_VERSION) "$(PLATFORM_LIBS)" "vterm.h $(VT_CHANGED)" $(CHECKOUTS)
@@ -450,10 +528,15 @@ $(BUILD)/test-workers.o: tests/workers.c $(RAYLIB)/raylib.h
 	$(COMPILE) -I. -Iexamples -I$(RAYLIB)/external/glfw/include -c $<
 $(BUILD)/test-workers: $(BUILD)/test-workers.o $(GRID) $(LIB) $(RAY)
 	$(call link,$(PLATFORM_LIBS) $(FONT_LIBS))
-$(BUILD)/test-live: $(BUILD)/window.o $(BUILD)/smoke.o
+$(BUILD)/live-session.o: examples/session.c | $(BUILD)
+	$(COMPILE) -Dfcntl=live_fcntl -c $<
+$(BUILD)/test-live: $(BUILD)/window.o $(BUILD)/console_check.o $(BUILD)/live-session.o
 $(BUILD)/test-failures.o: tests/failures.c $(RAYLIB)/raylib.h
 	$(COMPILE) -I. -Iexamples -I$(RAYLIB)/external/glfw/include -c $<
-$(BUILD)/test-failures: $(BUILD)/test-failures.o $(BUILD)/session.o $(filter-out %.o,$(GRID)) \
+$(BUILD)/failure-window.o: examples/window.c $(RAYLIB)/raylib.h | $(BUILD)
+	$(COMPILE) -I$(RAYLIB)/external/glfw/include -DGetTime=test_time -DWindowShouldClose=test_closing \
+	    -DglfwWindowShouldClose=test_glfw_closing -DglfwWaitEventsTimeout=test_wake -c $<
+$(BUILD)/test-failures: $(BUILD)/test-failures.o $(BUILD)/failure-window.o $(BUILD)/session.o $(filter-out %.o,$(GRID)) \
                         $(TERM_LIB) $(VT_LIB) $(LIB) $(RAY)
 	$(call link,$(PLATFORM_LIBS) $(FONT_LIBS))
 .PHONY: check check-desktop smoke-input smoke-live desktop-tests test-tools
@@ -500,14 +583,11 @@ strict: $(VT_DIR)/vterm.h $(RAYLIB)/raylib.h $(CLAY)/clay.h
 	    -Wshorten-64-to-32 -Wdouble-promotion -Wfloat-conversion -Iinclude -Iexamples \
 	    -isystem $(CLAY) -isystem $(RAYLIB) -isystem $(RAYLIB)/external/glfw/include \
 	    $(VT_INCLUDES) src/layout.c src/row.c src/terminal.c src/surface.c src/display.c \
-	    -Iexamples/observatory src/canvas.c src/stage.c examples/observatory/app.c examples/observatory/motion.c \
-	    examples/observatory/sky.c examples/observatory/catalog.c examples/observatory/observer.c \
-	    examples/observatory/locator.c examples/observatory/gazetteer.c \
-	    examples/observatory/SGP4.c examples/observatory/orbit.c examples/observatory/tracking.c examples/observatory/scope.c \
-	    examples/observatory/solar_radio.c examples/observatory/missions.c \
+	    -Iexamples/observatory src/canvas.c src/stage.c examples/observatory/app.c \
+	    $(addprefix examples/observatory/,$(OBSERVATORY_SOURCES)) \
 	    tools/studio/worker.c tools/studio/starter.c tests/canvas.c \
 	    examples/*.c -Iexamples/display examples/display/demo.c examples/display/android/btop.c \
-	    tests/display.c tests/smoke.c
+	    tests/display.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only -std=c11 -pedantic-errors \
 	    -isystem $(CLAY) src/clay.c
 
@@ -517,16 +597,14 @@ ifneq ($(wildcard $(CONFIG)),)
     # Recover after interruption between publishing a product and its inputs.
     .PHONY: $(filter-out $(patsubst %.d,%.o,$(wildcard $(OBJECTS:.o=.d))),$(OBJECTS)) \
             $(filter-out $(patsubst %.inputs,%,$(wildcard $(addsuffix .inputs,$(LINKS)))),$(LINKS))
-    ifeq ($(MAKE_VERSION),3.81)
-        # Apple's Make misses same-second edits even with complete depfiles.
-        NEWER := $(shell python3 -B tools/precise.py $(CONFIG) $(CLAY) $(RAYLIB) $(VTERM) $(FCMVT) $(PRODUCTS) || echo ERROR)
-        ifneq ($(filter ERROR,$(NEWER)),)
-            $(error Failed to check subsecond dependencies)
-        endif
-        ifneq ($(strip $(NEWER)),)
-            .PHONY: force-newer
-            $(NEWER): force-newer
-        endif
+    # Backdated patches matter on every Make; 3.81 also misses same-second saves.
+    NEWER := $(shell python3 -B tools/precise.py $(CONFIG) $(CLAY) $(RAYLIB) $(VTERM) $(FCMVT) $(PRODUCTS) || echo ERROR)
+    ifneq ($(filter ERROR,$(NEWER)),)
+        $(error Failed to check build dependencies)
+    endif
+    ifneq ($(strip $(NEWER)),)
+        .PHONY: force-newer
+        $(NEWER): force-newer
     endif
 endif
 endif # ordinary build goals
@@ -555,6 +633,9 @@ help:
 	    '  terminal        Start an interactive Bash session as your user' \
 	    '  test-fcmcpvterm Test the pinned local fcmcpvterm engine without a window or PTY' \
 	    '  fcmcpvterm      Test and build $(BUILD)/terminal-fcmcpvterm without launching it' \
+	    '  fcmcpvterm-compat Test and build the fixed-row fcmcpvterm console and USB host' \
+	    '  compare-engines Compare shipping, modern and compatibility profiles' \
+	    '  check-migration Require the compatibility build to pass shipping tests' \
 	    '  check-desktop   Run serial window and PTY tests on a focused 2x Mac'
 doctor doctor-json:
 	@python3 -B tools/doctor.py $@ $(call quote,$(CC)) $(call quote,$(AR)) $(CHECKOUTS)

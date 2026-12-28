@@ -1,0 +1,34 @@
+--- a/src/encoding.c
++++ b/src/encoding.c
+@@ -72,13 +72,16 @@
+         fprintf(stderr, " UTF-8 raw char U+%04x bytelen=%d ", data->this_cp, data->bytes_total);
+ #endif
+-        /* The first code point that needs as many bytes. One that is below it is
+-         * overlong, and no code point needs 5 bytes or 6. */
+-        static const int first[] = { [2] = 0x80, [3] = 0x800, [4] = 0x10000 };
++        /* Reject overlong encodings. The legacy private decoder exposes
++         * raw values; its state layer checks the Unicode limit instead. */
++        static const int first[] = { [2] = 0x80, [3] = 0x800, [4] = 0x10000,
++                                     [5] = 0x200000, [6] = 0x4000000 };
+
+-        if(data->bytes_total > 4 || data->this_cp < first[data->bytes_total] ||
++        if(data->this_cp < first[data->bytes_total] ||
++#ifndef FCM_VTERM_COMPAT
++           data->this_cp > 0x10FFFF ||
++#endif
+            (data->this_cp >= 0xD800 && data->this_cp <= 0xDFFF) ||
+            data->this_cp == 0xFFFE ||
+-           data->this_cp == 0xFFFF ||
+-           data->this_cp > 0x10FFFF) // no code point is as high
++           data->this_cp == 0xFFFF)
+           data->this_cp = UNICODE_INVALID;
+ #ifdef DEBUG_PRINT_UTF8
+@@ -101,4 +104,8 @@
+
+     else {
++#ifdef FCM_VTERM_COMPAT
++      /* An invalid byte also ends any incomplete sequence. */
++      data->bytes_remaining = 0;
++#endif
+       cp[(*cpi)++] = UNICODE_INVALID;
+     }

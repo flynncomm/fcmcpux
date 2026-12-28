@@ -1,7 +1,7 @@
 # Observatory Sky · catalog and credits
 
-The C code is MIT licensed, © 2026 FLYNNCOMM, LLC. The adapted data table
-`catalog.inc` is distributed separately under
+The C code is MIT licensed, © 2026 FLYNNCOMM, LLC. The adapted data tables
+`catalog.inc` and `sky_v1.inc` are distributed separately under
 [Creative Commons Attribution-ShareAlike 4.0 International](https://creativecommons.org/licenses/by-sa/4.0/).
 Keep these credits and the license link with the data, identify changes,
 and share adaptations of the database under the same terms. The upstream
@@ -181,6 +181,13 @@ The first five fields of each `SkyObject` are byte offsets. Use `sky_id`,
 `sky_name`, `sky_kind`, `sky_subtype` and `sky_constellation` to read the
 corresponding strings. Missing text returns an empty string. The table and
 strings are read-only and require no allocation or decoding at startup.
+
+The Android preference schema 2 saves the selected object's full ASCII ID
+separately from the chart center. `sky_v1.inc` contains only the IDs from
+the 1.0.0 and 1.0.1 catalog, in the original order, so the reader can
+translate each old row number. Keep this table frozen when regenerating
+the catalog. If an ID disappears, the reader keeps the pointing and site
+and returns the selection to the first object.
 
 Use `SkyObject` in `sky.h` as a baseline for a new adapter. Provide a
 stable ID, source, class and J2000 coordinates. Retain the band with

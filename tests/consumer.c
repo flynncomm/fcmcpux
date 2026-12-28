@@ -52,6 +52,12 @@ int main(void)
     fcm_app.frame(&stage,&state,NULL);
     fcm_end(&stage);
     assert(state==1 && rgb==0x07e0 && stage.regions[0].calls==1);
+    uint16_t pixels[20]={0};
+    FcmFrame frame={pixels,20,5,4,4,false};
+    FcmCanvas canvas;
+    assert(fcm_canvas(&canvas,frame));
+    fcm_dot(&canvas,1,1,0x00ff00,1);
+    for(int i=0;i<20;++i) assert(pixels[i]==(i==6 ? 0x07e0 : 0));
     assert(writes==1 && fcm_draw_terminal(remote,(const uint8_t *)"x",1));
     const FcmTermView *v=fcm_terminal_view(t,true);
     assert(v && v->cells[0].chars[0]=='x');

@@ -56,8 +56,9 @@ under the Open Database License. Results are fetched on request. The kit
 does not include Photon results or a street address database.
 
 Observatory's [Sky catalog and credits][sky]
-cover the separately licensed `catalog.inc` in the display kit and
-Observatory APK. The adapted data is [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/):
+cover the separately licensed `catalog.inc` and the `sky_v1.inc` selection
+migration table in the display kit and Observatory release APK.
+The adapted data is [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/):
 David Nash's HYG 4.1, Mattia Verga's OpenNGC, NASA/IPAC CS4G, NASA's
 Hubble Messier Catalog and published galaxy parameters cited in the guide.
 The sky and plane comparison screenshots use that data. The desktop
@@ -104,7 +105,7 @@ MIT-licensed libvterm 0.3.3,
 `libvterm.LICENSE` accompanies the program. This is a **modified build**:
 the downstream diffs in `tools/vterm/` change parser argument bounds, numeric
 saturation and string-fragment bounds, streaming UTF-8 and character-set
-selection, screen reset, selective erase, scrollback and soft-wrap tracking,
+selection, screen reset, selective erase, scrollback, soft wraps and resize padding,
 character width, cell capacity, combining marks, bounded repeat-character
 work, insertion, CSI/DECRQSS arithmetic safety, resize margins and faint text.
 Use the matching private engine and headers together. Bash and the
@@ -121,10 +122,16 @@ apply to the adaptations, with both notices:
 >
 > Copyright (c) 2026 FLYNNCOMM, LLC
 
-The separate `terminal-fcmcpvterm` development executable links that
-release with the `tools/fcmcpvterm/` changes for selective erase,
-scrollback widths and synchronized output reporting. Keep `fcmcpvterm.LICENSE`
-and `unicode.LICENSE` with it.
+The optional fcmcpvterm consoles and compatibility btop host link that
+release with the `tools/fcmcpvterm/` changes for selective erase, wide
+glyph replacement, combining marks, decoder storage, scrollback widths
+and synchronized output reporting. The compatibility profile uses a
+distinct constructor and adapts libvterm's legacy width ranges (Kuhn
+notice below), eight-scalar cells, CSI limits, colors, encoding defaults,
+UTF-8 recovery, bounded REP, cursor and margin handling, mode reports,
+wrap flags, reset and damage callbacks and fixed-row resizing.
+Keep `fcmcpvterm.LICENSE` and
+`unicode.LICENSE` with these binaries.
 The latter covers the generated Unicode 18 tables, © 1991–2026 Unicode,
 Inc., under Unicode License V3. The SDK excludes those tables.
 

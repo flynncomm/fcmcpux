@@ -1,6 +1,7 @@
 /* Android release scene with a writable, padded surface. No Android runtime. */
 #include "require_assert.h"
 #include "preferences.h"
+#include "state.h"
 #include "tracking.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,8 +35,29 @@ static void reset(void)
     memset(state,0,fcm_app.state_size);
 }
 
+static int compare_id(const void *a, const void *b)
+{
+    return strcmp(*(const char *const *)a,*(const char *const *)b);
+}
+
+static void catalog_ids(void)
+{
+    const char **ids=malloc((size_t)sky_count*sizeof *ids);
+    assert(ids);
+    for (int i=0; i<sky_count; ++i) {
+        ids[i]=sky_id(&sky_objects[i]);
+        assert(ids[i][0] && strlen(ids[i])<=ID_BYTES);
+        for (const char *c=ids[i]; *c; ++c) assert(*c>=32 && *c<=126);
+    }
+    qsort(ids,(size_t)sky_count,sizeof *ids,compare_id);
+    for (int i=1; i<sky_count; ++i) assert(strcmp(ids[i-1],ids[i]));
+    free(ids);
+    printf("PASS: %d distinct printable Sky IDs fit the preference record\n",sky_count);
+}
+
 static void preferences(void)
 {
+    catalog_ids();
     double p[PREF_COUNT], q[PREF_COUNT];
     reset();
     assert(!observatory_save(&stage,state,p));
@@ -54,6 +76,42 @@ static void preferences(void)
     tap(357,30);
     tap(916,505);
     assert(observatory_save(&stage,state,p) && p[PAGE]==-1 && p[ZOOM]==1);
+    assert(p[PREF_SCHEMA]==2 && PREF_V1_COUNT==25 && PREF_COUNT==48);
+    /* The old releases saved row zero for NGC224. The current catalog can
+     * have any order. A panned chart cannot infer the ID from its center. */
+    double legacy[PREF_COUNT]={0};
+    memcpy(legacy,p,PREF_V1_COUNT*sizeof *p);
+    legacy[OBJECT]=0;
+    legacy[PREF_SCHEMA]=1;
+    legacy[PANNED]=1;
+    legacy[RA]=123;
+    legacy[DEC]=-30;
+    reset();
+    assert(observatory_restore(&stage,state,legacy));
+    Observatory *scene=state;
+    assert(!strcmp(sky_id(&sky_objects[scene->chart.selected]),"NGC224"));
+    assert(observatory_save(&stage,state,q) && q[PREF_SCHEMA]==2 && q[OBJECT]==6);
+    assert(q[LATITUDE]==p[LATITUDE] && q[LONGITUDE]==p[LONGITUDE] && q[RA]==123 && q[DEC]==-30);
+    for (int i=0; i<6; ++i) assert(q[OBJECT_ID+i]=="NGC224"[i]);
+    reset();
+    assert(observatory_restore(&stage,state,q));
+    assert(!strcmp(sky_id(&sky_objects[scene->chart.selected]),"NGC224"));
+    reset();
+    legacy[OBJECT]=22845;
+    assert(observatory_restore(&stage,state,legacy));
+    assert(!strcmp(sky_id(&sky_objects[scene->chart.selected]),"NGC997 NED01"));
+    reset();
+    legacy[OBJECT]=22846;
+    assert(!observatory_restore(&stage,state,legacy));
+    q[OBJECT_ID+6]=1;
+    assert(!observatory_restore(&stage,state,q));
+    q[OBJECT_ID+6]=0;
+    q[OBJECT_ID]=0;
+    assert(!observatory_restore(&stage,state,q));
+    q[OBJECT_ID]='?';
+    assert(observatory_restore(&stage,state,q));
+    assert(scene->chart.selected==0 && scene->site.active && scene->site.lat==p[LATITUDE]);
+    puts("PASS: schema 1 Sky migration, stable ID, separate pointing and missing object fallback");
     reset();
     for (int i=0; i<PREF_COUNT; ++i) {
         memcpy(q,p,sizeof q);

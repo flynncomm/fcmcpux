@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import platform
 import re
+import shlex
 import struct
 import subprocess
 import sys
@@ -55,7 +56,7 @@ def physics(cc, stage, version, checksum):
     root = box2d(stage, version, checksum)
     # Keep third-party flags and C17 code separate from the portable C11 renderer.
     sources = sorted((root / "src").glob("*.c"))
-    subprocess.run([cc, "-std=gnu17", "-O2", "-DNDEBUG", "-ffp-contract=off", "-fPIC",
+    subprocess.run([*cc, "-std=gnu17", "-O2", "-DNDEBUG", "-ffp-contract=off", "-fPIC",
                     "-fvisibility=hidden", "-I", root.resolve() / "include", "-I", root.resolve() / "src",
                     "-c", *(src.resolve() for src in sources)], cwd=stage, check=True)
     return root, sorted(stage.glob("*.o"))
@@ -65,9 +66,9 @@ def check_physics(version, checksum):
     Path("build").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir="build") as tmp:
         stage = Path(tmp)
-        cc = os.environ.get("CC", "cc")
+        cc = shlex.split(os.environ.get("CC", "cc"))
         root, lib = physics(cc, stage, version, checksum)
-        run(cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-I", root / "include",
+        run(*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-I", root / "include",
             "-I../../../include", "-I..", "physics.c", "check_physics.c", "../../../src/display.c",
             *lib, "-lm", "-o", "build/check-physics")
         run("build/check-physics")
@@ -93,6 +94,98 @@ def version_code(version):
         raise ValueError("Expected release version MAJOR.MINOR.PATCH with minor and patch below 100")
     major, minor, patch = map(int, version.split("."))
     return major * 10000 + minor * 100 + patch
+
+
+def release_history(resources, info, *, candidate=False):
+    published = json.loads((resources / "published.json").read_bytes())
+    if (published["package"] != "com.flynncomm.observatory" or
+            any(info[k] != published[k] for k in ("package", "certificate_sha256"))):
+        raise ValueError("Published Observatory identity changed")
+    history = published["apks"]
+    if not history or any(not re.fullmatch("[0-9a-f]{64}", h) for h in history.values()):
+        raise ValueError("Missing or malformed published APK digest")
+    latest = max(history, key=version_code)
+    if version_code(info["version"]) < version_code(latest) or (candidate and info["version"] == latest):
+        raise ValueError(f"Release must advance past published version {latest}")
+    return history
+
+
+def release_name(version):
+    version_code(version)
+    return f"Observatory-{version}-arm64-v8a.apk"
+
+
+def checksum(name, digest):
+    return f"{digest}  {name}\n".encode("ascii")
+
+
+def publish_pair(source, apk):
+    """Stage complete files on the same volume. Never replace either existing name."""
+    digest = sha256(source.read_bytes()).hexdigest()
+    with tempfile.NamedTemporaryFile(dir=source.parent) as check:
+        check.write(checksum(apk.name, digest))
+        check.flush()
+        os.link(source, apk)
+        try:
+            os.link(check.name, apk.with_suffix(".apk.sha256"))
+        except OSError:
+            if apk.samefile(source):
+                apk.unlink()
+            raise
+    source.unlink()
+    return digest
+
+
+def check_published(history, releases):
+    """Compare both GitHub assets for every previously published version."""
+    found = set()
+    for release in releases:
+        tag = release["tag_name"]
+        if not tag.startswith("observatory-v"):
+            continue
+        version = tag[len("observatory-v"):]
+        if version not in history or version in found or release["draft"] or release["prerelease"]:
+            raise ValueError(f"Review unrecorded or unpublished release: {tag}")
+        name = release_name(version)
+        expected = {name: history[version], name+".sha256": sha256(checksum(name, history[version])).hexdigest()}
+        assets = {a["name"]: a.get("digest") for a in release["assets"] if a["state"] == "uploaded"}
+        if any(assets.get(n) != "sha256:"+h for n, h in expected.items()):
+            raise ValueError(f"Missing or changed rollback artifact: {tag}")
+        found.add(version)
+    if found != set(history):
+        raise ValueError("Published release missing from GitHub")
+
+
+def check_evidence(record, previous, info, digest):
+    expected = dict(previous=previous, version=info["version"], sha256=digest,
+                    certificate_sha256=info["certificate_sha256"])
+    if (any(record.get(k) != value for k, value in expected.items()) or
+            any(record.get(k) is not True for k in ("clean_install", "in_place_upgrade", "preferences_retained"))):
+        raise ValueError("Require clean install and in-place upgrade evidence for this exact APK")
+
+
+def verify_candidate(evidence):
+    """Read-only pre-publication gate. No ADB, signing access, tag or upload."""
+    resources = Path("../../observatory/android")
+    info = json.loads((resources / "release.json").read_bytes())
+    history = release_history(resources, info, candidate=True)
+    apk = Path("build") / release_name(info["version"])
+    digest = sha256(apk.read_bytes()).hexdigest()
+    if apk.with_suffix(".apk.sha256").read_bytes() != checksum(apk.name, digest):
+        raise ValueError("Release checksum mismatch")
+    check_evidence(json.loads(evidence.read_bytes()), max(history, key=version_code), info, digest)
+    sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
+    if not sdk:
+        raise ValueError("Set ANDROID_HOME to the Android SDK directory")
+    tools = Path(sdk) / "build-tools/35.0.0"
+    if "JAVA_HOME" in os.environ:
+        os.environ["PATH"] = str(Path(os.environ["JAVA_HOME"]) / "bin") + os.pathsep + os.environ["PATH"]
+    verify_release(tools, apk, info)
+    run(tools / "zipalign", "-c", "-P", "16", "4", apk)
+    pages = json.loads(subprocess.check_output(["gh", "api", "--paginate", "--slurp",
+                                               "repos/flynncomm-llc/fcmcpux/releases"]))
+    check_published(history, [release for page in pages for release in page])
+    print(f"Verified {apk.name}, {digest}, upgrade record and {len(history)} rollback releases")
 
 
 def release_manifest(resources, stage, info):
@@ -147,6 +240,10 @@ def verify_release(tools, apk, info):
     signed = subprocess.check_output([tools / "apksigner", "verify", "--print-certs", apk], text=True)
     if re.findall(r"certificate SHA-256 digest: (\w+)", signed) != [info["certificate_sha256"]]:
         raise ValueError("Unexpected APK signer")
+    verify_layout(tools, apk, info)
+
+
+def verify_layout(tools, apk, info):
     metadata = subprocess.check_output([tools / "aapt2", "dump", "badging", apk], text=True)
     identity = (f"package: name='{info['package']}' versionCode='{version_code(info['version'])}' "
                 f"versionName='{info['version']}'")
@@ -172,12 +269,27 @@ def verify_release(tools, apk, info):
             raise ValueError("Native library requires 16 KiB alignment")
 
 
-def build(version=None, checksum=None, *, application=None, double_size=False, cpu_only=False, release=False):
+def build(version=None, checksum=None, *, application=None, double_size=False, cpu_only=False,
+          release=False, recovery=False, check_only=False):
+    if (recovery or check_only) and (not release or (recovery and check_only)):
+        raise ValueError("Expected one release verification mode")
     if release and (version or application or cpu_only or double_size):
         raise ValueError("Release is only available for the bundled Observatory")
     if release:
         application = Path("../../observatory/app.c")
         double_size = True
+        resources = application.parent / "android"
+        info = json.loads((resources / "release.json").read_bytes())
+        release_history(resources, info, candidate=not (recovery or check_only))
+        if recovery:
+            restored = os.environ.get("OBSERVATORY_KEYSTORE")
+            primary = Path.home() / "Library/Application Support/Observatory/Signing/observatory.p12"
+            if not restored or (primary.exists() and primary.samefile(Path(restored).expanduser())):
+                raise ValueError("Select a separately restored keystore with OBSERVATORY_KEYSTORE")
+        elif not check_only:
+            dest = Path("build") / release_name(info["version"])
+            if any(os.path.lexists(p) for p in (dest, dest.with_suffix(".apk.sha256"))):
+                raise ValueError(f"Preserve the existing release and checksum at {dest}")
     sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
     if not sdk:
         sys.exit("Set ANDROID_HOME to the Android SDK directory; see the display guide.")
@@ -215,11 +327,7 @@ def build(version=None, checksum=None, *, application=None, double_size=False, c
                    *config.flags(), "-I", scene, resources / "native.c", application, *config.sources,
                    "../../../src/canvas.c", "../../../src/stage.c", "../../../src/display.c"]
         if release:
-            info = json.loads((resources / "release.json").read_text())
-            version_code(info["version"])
-            if info["package"] != "com.flynncomm.observatory":
-                raise ValueError("Unexpected Observatory application ID")
-            apk = out / f"Observatory-{info['version']}-arm64-v8a.apk"
+            apk = out / release_name(info["version"])
             sources += ["-UFCM_APP_USB_BUTTON", "-DFCM_APP_USB_BUTTON=0",
                         f'-DOBSERVATORY_RELEASE="{info["version"]}"',
                         "-DFCM_CANVAS_LOGICAL_WIDTH=1200", "-DFCM_CANVAS_LOGICAL_HEIGHT=540",
@@ -237,7 +345,7 @@ def build(version=None, checksum=None, *, application=None, double_size=False, c
         lib = stage / "libfcmcpux.so"
         extra = []
         if version:
-            root, obj = physics(cc, stage, version, checksum)
+            root, obj = physics([cc], stage, version, checksum)
             extra = ["-DFCM_SHOWCASE", "-I", root / "include", "physics.c", "monitor.c", *obj]
         if application and double_size and not cpu_only:
             globe_shaders(stage, ndk / "shader-tools" / host, resources / "globe.comp")
@@ -275,6 +383,11 @@ def build(version=None, checksum=None, *, application=None, double_size=False, c
                         if notice.is_file() or application.parent == scene.resolve():
                             package.writestr(zipfile.ZipInfo("assets/" + credits), notice.read_bytes())
         run(tools / "zipalign", "-P", "16", "4", stage / "base.apk", stage / "aligned.apk")
+        if check_only:
+            verify_layout(tools, stage / "aligned.apk", info)
+            run(tools / "zipalign", "-c", "-P", "16", "4", stage / "aligned.apk")
+            print("PASS: unsigned Observatory release, manifest, ABI and 16 KiB alignment")
+            return
         if release:
             sign_release(tools, stage, apk, info)
         elif not key.exists():
@@ -293,10 +406,14 @@ def build(version=None, checksum=None, *, application=None, double_size=False, c
                 "--v4-signing-enabled", "false", "--out", stage / apk.name, stage / "aligned.apk")
             run(tools / "apksigner", "verify", stage / apk.name)
         run(tools / "zipalign", "-c", "-P", "16", "4", stage / apk.name)
-        (stage / apk.name).replace(apk)
+        if recovery:
+            print("Restored key signed and verified a temporary APK. No release files published.")
+            return
+        if release:
+            digest = publish_pair(stage / apk.name, apk)
+        else:
+            (stage / apk.name).replace(apk)
     if release:
-        digest = sha256(apk.read_bytes()).hexdigest()
-        apk.with_suffix(".apk.sha256").write_text(f"{digest}  {apk.name}\n")
         print(f"Verified Observatory {info['version']}: {apk.resolve()}\nSHA-256: {digest}")
     else:
         print("Verified ARM64 test APK:", apk)
@@ -306,8 +423,12 @@ if __name__ == "__main__":
     try:
         if len(sys.argv) == 1:
             build()
-        elif sys.argv[1:] == ["release"]:
-            build(release=True)
+        elif sys.argv[1:] in (["release"], ["release", "--verify-recovery"]):
+            build(release=True, recovery=len(sys.argv)==3)
+        elif sys.argv[1:] == ["check-release"]:
+            build(release=True, check_only=True)
+        elif len(sys.argv)==3 and sys.argv[1]=="verify-release":
+            verify_candidate(Path(sys.argv[2]))
         elif len(sys.argv) in (2, 3) and sys.argv[1] in ("observatory", "observatory-2x", "observatory-2x-cpu"):
             build(application=Path(sys.argv[2] if len(sys.argv) == 3 else "../../observatory/app.c"),
                   double_size=sys.argv[1] != "observatory", cpu_only=sys.argv[1] == "observatory-2x-cpu")

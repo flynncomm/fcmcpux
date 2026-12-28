@@ -14,7 +14,10 @@ Make 3.81 and Python's standard library.
 - `make verify-fcmcpvterm` imports or verifies the optional development
   engine. Its first build needs a local `FCMCPVTERM` Git repository
   (default `../fcmcpvterm`). `make -j4 BUILD=build/agent fcmcpvterm` runs
-  the model, allocation and copy tests and builds the development console.
+  the model, allocation and copy tests and builds the modern console.
+  `make -j4 BUILD=build/agent fcmcpvterm-compat compare-engines check-migration`
+  builds the fixed-row console and USB host, validates both profiles and
+  compares the compatibility build with shipping libvterm.
   See [comparing engines](docs/terminal.md) for the separate shipping checks.
 - `make -j4 BUILD=build/agent check strict desktop-tests check-sdk` runs the
   headless suite, compiles the window tests, and tests an offline consumer.

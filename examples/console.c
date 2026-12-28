@@ -1,5 +1,5 @@
 /* Opt-in macOS console. Only the visible window owns a shell. */
-#include "../tests/smoke.h"
+#include "console_check.h"
 #include "window.h"
 #include "composition.h"
 #include <stdio.h>

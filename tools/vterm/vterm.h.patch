@@ -17,24 +17,32 @@
  
    VTERM_N_ATTRS
  } VTermAttr;
-@@ -437,5 +438,6 @@
+@@ -302,4 +303,5 @@
+   unsigned int    doubleheight:2;    /* DECDHL line (1=top 2=bottom) */
+   unsigned int    continuation:1;    /* Line is a flow continuation of the previous */
++  unsigned int    wrapped_early:1;   /* A wide glyph left one column */
+ } VTermLineInfo;
+
+@@ -437,5 +439,6 @@
    int (*resize)(int rows, int cols, VTermStateFields *fields, void *user);
    int (*setlineinfo)(int row, const VTermLineInfo *newinfo, const VTermLineInfo *oldinfo, void *user);
    int (*sb_clear)(void *user);
 +  void (*sb_prepare)(int count, void *user);
  } VTermStateCallbacks;
 
-@@ -498,6 +500,9 @@
+@@ -498,6 +501,11 @@
  
  typedef struct {
      unsigned int bold      : 1;
 +    unsigned int dim       : 1;
 +    unsigned int continuation : 1; /* Scrollback metadata in column zero. */
++    unsigned int wrapped_early : 1;
++    unsigned int resize_padding : 1;
 +    unsigned int protected_cell : 1; /* Preserve DECSCA through scrollback. */
      unsigned int underline : 2;
      unsigned int italic    : 1;
      unsigned int blink     : 1;
-@@ -590,7 +595,8 @@
+@@ -590,7 +598,8 @@
    VTERM_ATTR_SMALL_MASK      = 1 << 10,
    VTERM_ATTR_BASELINE_MASK   = 1 << 11,
  

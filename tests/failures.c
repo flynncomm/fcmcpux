@@ -71,21 +71,16 @@ static Texture2D load_asset(const char *path)
 #undef malloc
 static double frame_time;
 static int wakes, closing;
-static void wake(double timeout)
+/* Compiled into failure-window.o in place of the four platform calls. */
+double test_time(void) { return frame_time; }
+bool test_closing(void) { return closing==1; }
+int test_glfw_closing(GLFWwindow *w) { (void)w; return closing==2; }
+void test_wake(double timeout)
 {
     assert(timeout>0 && timeout<=0.017);
     ++wakes;
     frame_time+=wakes==1 ? .002 : timeout;
 }
-#define GetTime() frame_time
-#define WindowShouldClose() (closing==1)
-#define glfwWindowShouldClose(w) ((void)(w),closing==2)
-#define glfwWaitEventsTimeout(timeout) wake(timeout)
-#include "examples/window.c"
-#undef glfwWaitEventsTimeout
-#undef glfwWindowShouldClose
-#undef WindowShouldClose
-#undef GetTime
 
 static void pacing(void)
 {

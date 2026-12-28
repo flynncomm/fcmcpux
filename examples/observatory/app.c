@@ -1,17 +1,7 @@
 /* FCMCPUx Observatory. Orbit and Scope use SGP4. Signal replays e-CALLISTO.
  * Weather uses timestamped NOAA products and a computed solar position.
  * Sky uses the offline J2000 catalog described in SKY.md. */
-#include "app.h"
-#include "gazetteer.h"
-#include "missions.h"
-#include "motion.h"
-#include "observer.h"
-#ifdef OBSERVATORY_RELEASE
-#include "preferences.h"
-#endif
-#include "scope.h"
-#include "solar_radio.h"
-#include "weather.h"
+#include "state.h"
 #ifdef FCM_GLOBE_VULKAN
 #include "android/globe.h"
 #endif
@@ -26,36 +16,6 @@
 #define TAU ((float)TURN)
 #define WHITE 0xf6fcff
 #define DEG (TAU/360)
-typedef struct {
-    float lon, lat;
-    int layer;
-    bool pinned;
-    GlobeSpin spin;
-} MapView;
-
-typedef struct {
-    SolarRadio signal;
-    Site earth;
-    GlobeSpin spin;
-    int page;
-    Tracking tracking;
-    float orbit_speed;
-    Scope scope;
-    WeatherDetail detail;
-    LaunchView launch;
-    NetworkView network;
-    bool ready, manual;
-    FcmSpring tab;
-    MapView map;
-    SkyView chart;
-    Site site;
-    SiteEditor editor;
-    Motion motion;
-    /* Previous static frame. Never persist a framebuffer or service pointer. */
-    bool settled, remote, studio;
-    unsigned theme, minute, second, generation, failed, request, controls;
-    float scale;
-} Observatory;
 
 static const unsigned char land[] = {
 #include "land.inc"
@@ -442,7 +402,7 @@ static int weather_radius(const FcmStage *s)
     return (int)roundf(177*limit(s->scale,.78f,1.075f));
 }
 
-static void aim_at(MapView *m, Site site)
+void aim_at(MapView *m, Site site)
 {
     m->spin=(GlobeSpin){0};
     m->lat=(float)site.lat*DEG;
@@ -625,7 +585,7 @@ static const struct { const char *name; int x, width, page; } tabs[] = {
 };
 enum { TAB_COUNT=sizeof tabs/sizeof *tabs };
 
-static float tab_position(int page)
+float tab_position(int page)
 {
     return page==LAUNCH_PAGE ? 149 : page==NETWORK_PAGE ? 256 : page<0 ? 357 : 472.f+126*page;
 }
@@ -949,7 +909,7 @@ static Instrument instrument(const Observatory *o, const Weather *w)
     return o->launch.mode==OBJECTS ? FLEET_VIEW : PAD_VIEW;
 }
 
-static void initialize(Observatory *o, float speed)
+void observatory_init(Observatory *o, float speed)
 {
     *o = (Observatory){.ready=true,.earth=initial_earth,.tab={472,0},.orbit_speed=speed,
                        .signal={.target=1,.gain={1,0},.speed=1},.launch={.speed=1},.detail={.window=2},
@@ -957,87 +917,10 @@ static void initialize(Observatory *o, float speed)
     sky_reset(&o->chart);
 }
 
-#ifdef OBSERVATORY_RELEASE
-bool observatory_save(const FcmStage *s, const void *state, double p[PREF_COUNT])
-{
-    const Observatory *o=state;
-    if (!o->ready) return false;
-    const SkyView *v=&o->chart;
-    const Tracking *a=&o->tracking;
-    bool built_in=a->satellite<SPACECRAFT;
-    double values[PREF_COUNT]={
-        [PREF_SCHEMA]=1, [THEME]=s->theme, [PAGE]=o->page, [HAS_SITE]=o->site.active,
-        [LATITUDE]=o->site.active ? o->site.lat : 0, [LONGITUDE]=o->site.active ? o->site.lon : 0,
-        [SATELLITE]=built_in ? a->satellite : ISS, [ORBIT_VIEW]=a->view, [MASK]=a->mask,
-        [REFERENCE]=built_in ? a->frequency : 0, [LAYER]=o->map.layer,
-        [HISTORY_WINDOW]=o->detail.window, [TRACE_MODE]=o->scope.mode, [TRACE_WINDOW]=o->scope.window,
-        [FLAT]=o->signal.flat, [REPLAY_SPEED]=(double)o->signal.speed,
-        [OBJECT]=v->selected, [RA]=(double)v->ra, [DEC]=(double)v->dec, [PANNED]=v->panned,
-        [ZOOM]=v->zoom, [FILTER]=v->filter, [COMPARE]=v->compare, [CATALOG]=v->catalog
-    };
-    for (int i=0; i<SKY_PLANES; ++i) if (v->hidden[i]) values[PLANES]+=1<<i;
-    memcpy(p,values,sizeof values);
-    return true;
-}
-
-bool observatory_restore(FcmStage *s, void *state, const double p[PREF_COUNT])
-{
-    Observatory *o=state;
-    if (o->ready || p[PREF_SCHEMA]!=1) return false;
-    /* Validate before converting to array indices or changing live state. */
-    for (int i=0; i<PREF_COUNT; ++i) {
-        if (!isfinite(p[i])) return false;
-        if (i!=LATITUDE && i!=LONGITUDE && i!=RA && i!=DEC &&
-            (p[i]<(i==PAGE ? -1 : 0) || p[i]>INT32_MAX || p[i]!=trunc(p[i]))) return false;
-    }
-    if (p[THEME]>=FCM_THEME_COUNT || p[PAGE]>NETWORK_PAGE || p[HAS_SITE]>1 ||
-        fabs(p[LATITUDE])>90 || fabs(p[LONGITUDE])>180 || p[SATELLITE]>=SPACECRAFT ||
-        p[ORBIT_VIEW]>=VIEWS || p[MASK]>20 || (int)p[MASK]%10 || p[LAYER]>SURFACE ||
-        p[HISTORY_WINDOW]>2 || p[TRACE_MODE]>=SCOPE_MODES || p[TRACE_WINDOW]>2 ||
-        p[FLAT]>1 || (p[REPLAY_SPEED]!=1 && p[REPLAY_SPEED]!=2 && p[REPLAY_SPEED]!=4) ||
-        p[OBJECT]>=sky_count || fabs(p[RA])>360 || fabs(p[DEC])>90 || p[PANNED]>1 ||
-        p[ZOOM]>=SKY_ZOOMS || p[FILTER]>=SKY_FILTERS || p[PLANES]>=(1<<SKY_PLANES) ||
-        p[COMPARE]>1 || p[CATALOG]>1) return false;
-    Tracking selected={.satellite=(int)p[SATELLITE]};
-    if (!tracking_reference_valid(&selected,(int)p[REFERENCE])) return false;
-    initialize(o,1);
-    s->theme=(unsigned)p[THEME];
-    o->page=(int)p[PAGE];
-    o->tab.value=tab_position(o->page);
-    o->tracking.satellite=selected.satellite;
-    o->tracking.view=(int)p[ORBIT_VIEW];
-    o->tracking.mask=(int)p[MASK];
-    o->tracking.frequency=(int)p[REFERENCE];
-    o->map.layer=(int)p[LAYER];
-    o->detail.window=(int)p[HISTORY_WINDOW];
-    o->scope.mode=(int)p[TRACE_MODE];
-    o->scope.window=(int)p[TRACE_WINDOW];
-    o->signal.flat=p[FLAT]!=0;
-    o->signal.speed=(float)p[REPLAY_SPEED];
-    s->speed=o->page==1 ? o->signal.speed : 1;
-    if (p[HAS_SITE]!=0) {
-        o->site=o->earth=(Site){p[LATITUDE],p[LONGITUDE],true};
-        aim_at(&o->map,o->site);
-        o->manual=true;
-    }
-    SkyView *v=&o->chart;
-    v->selected=(int)p[OBJECT];
-    v->ra=(float)p[RA];
-    v->dec=(float)p[DEC];
-    v->panned=p[PANNED]!=0;
-    v->zoom=(int)p[ZOOM];
-    v->filter=(int)p[FILTER];
-    v->compare=p[COMPARE]!=0;
-    v->catalog=p[CATALOG]!=0;
-    for (int i=0; i<SKY_PLANES; ++i) v->hidden[i]=((int)p[PLANES]>>i)&1;
-    return true;
-}
-#endif
-
 static void observatory(FcmStage *s, void *state, Weather *weather)
 {
     Observatory *o = state;
-    if (!o->ready) initialize(o,s->speed);
+    if (!o->ready) observatory_init(o,s->speed);
     playback_input(s,o);
     bool signal_still=o->page==1 && !o->signal.moving && o->signal.paused==s->paused &&
                       o->signal.speed==s->speed;

@@ -1,5 +1,5 @@
 /* Isolated Bash smoke driver shared with the focused regression tests. */
-#include "smoke.h"
+#include "console_check.h"
 #include "window.h"
 #include <rlgl.h>
 #include <errno.h>

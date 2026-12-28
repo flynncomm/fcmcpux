@@ -156,6 +156,12 @@ final class WeatherFeeds {
         return (int)((next-now+999)/1000);
     }
 
+    static Result cachedOrbit(int kind, byte[] saved, long last, long downloaded, long now, long elapsed) {
+        if (last<=0 || last>now || now-last>=REFRESH*1000L) return null;
+        // Translate the original attempt into the elapsed clock used by complete().
+        return new Result(kind, saved, elapsed-(now-last), saved==null || downloaded<last);
+    }
+
     // Only request the selected object, and throttle attempts across app restarts.
     // A failed refresh leaves the previous validated JSON available offline.
     Result orbit(int kind) throws IOException {
@@ -175,8 +181,8 @@ final class WeatherFeeds {
             saved = null;
         }
         long last = attempt.toFile().lastModified();
-        if (now-last < REFRESH*1000L)
-            return new Result(kind, saved, SystemClock.elapsedRealtime(), path.toFile().lastModified()<last);
+        Result cached = cachedOrbit(kind,saved,last,path.toFile().lastModified(),now,SystemClock.elapsedRealtime());
+        if (cached!=null) return cached;
         try {
             Files.write(attempt, new byte[0]);
             String url = single ? "https://celestrak.org/NORAD/elements/gp.php?CATNR="+name+"&FORMAT=JSON" :

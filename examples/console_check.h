@@ -1,6 +1,6 @@
-#ifndef FCM_SMOKE_H
-#define FCM_SMOKE_H
-#include "../examples/input.h"
+#ifndef FCM_CONSOLE_CHECK_H
+#define FCM_CONSOLE_CHECK_H
+#include "input.h"
 
 enum Stage {
     PROMPT, TTY, RESIZING, CONFIRM_SIZE, STREAM, DISPLAY, INSERTED, ERASED, REDRAW, EXITING

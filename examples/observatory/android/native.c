@@ -114,10 +114,13 @@ JNIEXPORT jboolean METHOD(restore)(JNIEnv *env, jclass cls, jlong handle, jdoubl
 {
     (void)cls;
     View *v=(View *)(uintptr_t)handle;
-    if (!v || !values || (*env)->GetArrayLength(env,values)!=PREF_COUNT) return false;
-    double p[PREF_COUNT];
-    (*env)->GetDoubleArrayRegion(env,values,0,PREF_COUNT,p);
-    return !(*env)->ExceptionCheck(env) && observatory_restore(&v->stage,v->state,p);
+    if (!v || !values) return false;
+    jsize count=(*env)->GetArrayLength(env,values);
+    if (count!=PREF_V1_COUNT && count!=PREF_COUNT) return false;
+    double p[PREF_COUNT]={0};
+    (*env)->GetDoubleArrayRegion(env,values,0,count,p);
+    if ((*env)->ExceptionCheck(env) || p[PREF_SCHEMA]!=(count==PREF_V1_COUNT ? 1 : 2)) return false;
+    return observatory_restore(&v->stage,v->state,p);
 }
 
 JNIEXPORT jdoubleArray METHOD(snapshot)(JNIEnv *env, jclass cls, jlong handle)

@@ -1,6 +1,6 @@
 """End-to-end Studio regression. Localhost only; no browser, adb or Android tools."""
 from http.client import HTTPConnection
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from datetime import datetime, timezone
 import base64
 import gzip
@@ -19,11 +19,13 @@ import threading
 import time
 from types import SimpleNamespace
 from unittest.mock import patch
+from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools/studio"))
 import studio
+import launch_schedule
 import callisto
 import missions
 import runtime as rt
@@ -588,44 +590,45 @@ def weather_packets(java_jar=None):
         assert weather.fetch(weather.WIND) == (utc, packets[weather.WIND])
     with tempfile.TemporaryDirectory() as folder, patch.object(weather, "fetch", return_value=feeds[6].encode()) as fetch:
         path = Path(folder)
-        assert weather.orbital_data(6, path, True) == (None, True)
+        assert weather.orbital_data(6, path, True) == (None, True, weather.REFRESH)
         attempt, snapshot = path / "25544.attempt", path / "25544.json"
         now = utc*60+60
         with patch.object(weather.time, "time", return_value=now) as clock:
-            assert weather.orbital_data(6, path, False) == ((utc, packets[6]), False)
+            assert weather.orbital_data(6, path, False) == ((utc, packets[6]), False, weather.REFRESH)
             # Align filesystem timestamps with the test clock on every host.
             os.utime(attempt, (now, now))
             os.utime(snapshot, (now+1, now+1))
             clock.return_value = now+weather.REFRESH-1
-            assert weather.orbital_data(6, path, False) == ((utc, packets[6]), False)
-            assert weather.orbital_data(6, path, True) == ((utc, packets[6]), False)
+            assert weather.orbital_data(6, path, False) == ((utc, packets[6]), False, 1)
+            assert weather.orbital_data(6, path, True) == ((utc, packets[6]), False, weather.REFRESH)
         fetch.assert_called_once_with(6)
         # A failed refresh returns the validated snapshot even after a restart.
         fetch.return_value = b"[]"
         now += weather.REFRESH
         with patch.object(weather.time, "time", return_value=now), patch("builtins.print"):
-            assert weather.orbital_data(6, path, False) == ((utc, packets[6]), True)
+            assert weather.orbital_data(6, path, False) == ((utc, packets[6]), True, weather.REFRESH)
             os.utime(attempt, (now, now))
-            assert weather.orbital_data(6, path, False) == ((utc, packets[6]), True)
-            assert weather.orbital_data(6, path, True) == ((utc, packets[6]), False)
+            assert weather.orbital_data(6, path, False) == ((utc, packets[6]), True, weather.REFRESH)
+            assert weather.orbital_data(6, path, True) == ((utc, packets[6]), False, weather.REFRESH)
         assert fetch.call_count == 2
     for kind, key in ((weather.LAUNCHES, "launches"), (weather.FLEET, "fleet")):
         with tempfile.TemporaryDirectory() as folder, patch.object(weather.time, "time", return_value=utc*60) as clock, \
                 patch.object(weather, "fetch", return_value=raw[0][kind-weather.LAUNCHES].encode()) as fetch:
             path = Path(folder)
             saved = (utc, packets[kind])
-            assert weather.orbital_data(kind, path, False) == (saved, False)
+            assert weather.orbital_data(kind, path, False) == (saved, False, weather.PERIOD[kind])
             for suffix in ("attempt", "json"):
                 os.utime(path / f"{key}.{suffix}", (utc*60, utc*60))
             clock.return_value += weather.PERIOD[kind]-1
-            assert weather.orbital_data(kind, path, False) == (saved, False)
-            assert weather.orbital_data(kind, path, True) == (saved, True)
+            assert weather.orbital_data(kind, path, False) == (saved, False, 1)
+            assert weather.orbital_data(kind, path, True) == (saved, True, weather.PERIOD[kind])
             fetch.assert_called_once_with(kind)
             clock.return_value += 1
             fetch.return_value = b"{}"
             with patch("builtins.print"):
-                assert weather.orbital_data(kind, path, False) == (saved, True)
+                assert weather.orbital_data(kind, path, False) == (saved, True, weather.PERIOD[kind])
             assert fetch.call_count == 2
+    check_schedule(utc, raw[0][0].encode(), packets[weather.LAUNCHES])
     for kind, bad in enumerate(invalid):
         try:
             weather.decode(kind, bad.encode(), utc)
@@ -637,12 +640,86 @@ def weather_packets(java_jar=None):
     return utc, packets[:6], packets[weather.WIND:weather.SPECTRUM], radio
 
 
+RETRIES = [("Fri, 25 Dec 2026 02:38:21 GMT", 201), ("48", 60), ("3600", 3600),
+           ("25 Dec 2026 02:38:21 +0000", 201), ("25 Dec 2026 02:38 -0000", 180),
+           ("25 Dec 2026 03:38 +01", 180), ("25 Dec 2026 02:38 -1800", 64980),
+           ("25 Dec 2026 02:38 -1801", 1200), ("25 Dec 2026 02:38 +1260", 1200),
+           ("25 Dec 26 02:38 GMT", 1200), ("25 Dec 2026 24:00 GMT", 1200),
+           ("31 Feb 2027 02:38 GMT", 1200), ("25 Dec 2026 02:38:60 GMT", 1200),
+           ("Sat, 25 Dec 2026 02:38:21 GMT", 1200), ("Fri, 25 Dec 2026 02:38:21 EST", 1200),
+           ("Fri, 25 Dec 2026 02:38:21 GMT invalid", 1200),
+           ("86401", 86400), ("0", 60), ("-1", 1200), ("later", 1200),
+           ("9223372036854775807", 1200), ("", 1200)]
+
+
+def check_schedule(utc, data, packet):
+    start, kind = utc*60, weather.LAUNCHES
+    for value, expected in RETRIES:
+        assert launch_schedule.retry_after(value, start) == expected
+    assert launch_schedule.retry_after(None, start) == 1200
+    with tempfile.TemporaryDirectory() as tmp, patch.object(Path, "home", return_value=Path(tmp)), \
+            patch.object(time, "time", return_value=start) as clock, \
+            patch.object(time, "monotonic", return_value=0) as ticks, \
+            patch.object(weather, "background", side_effect=lambda job, args: job(*args)), \
+            patch.object(weather, "fetch", return_value=data) as fetch:
+        cache = Path(tmp)/".cache/fcmcpux/orbits"
+        def step(client, elapsed):
+            clock.return_value = start + elapsed
+            ticks.return_value = elapsed
+            client.inputs(1 << kind)
+            return client.inputs(1 << kind)
+        assert base64.b64decode(step(weather.Client(), 0)[2]) == packet
+        resumed = weather.Client()
+        assert base64.b64decode(step(resumed, 1199)[2]) == packet
+        assert resumed.due[kind] == 1200 and fetch.call_count == 1
+        fetch.side_effect = HTTPError(missions.LIBRARY, 429, "limited", {"Retry-After": "3600"}, io.BytesIO())
+        assert step(resumed, 1200)[1] == 1 << kind and resumed.due[kind] == 4800
+        resumed = weather.Client()
+        assert base64.b64decode(step(resumed, 2400)[2]) == packet
+        assert resumed.due[kind] == 4800
+        step(resumed, 4799)
+        assert fetch.call_count == 2
+        fetch.side_effect = None
+        assert step(resumed, 4800)[1] == 0 and fetch.call_count == 3
+        clock.return_value += 1200
+        assert weather.orbital_data(kind, cache, False, True)[1:] == (False, 0)
+        fetch.side_effect = OSError("offline fixture")
+        assert weather.orbital_data(kind, cache, False)[1:] == (True, 300)
+        clock.return_value += 299
+        assert weather.orbital_data(kind, cache, False)[1:] == (True, 1)
+        clock.return_value = start + 4800 + 86401
+        assert weather.orbital_data(kind, cache, True) == (None, True, 1200)
+        assert fetch.call_count == 4
+        marker, snapshot = cache/"launches.attempt", cache/"launches.json"
+        interrupted = clock.return_value
+        for contents in (b"", b"partial", struct.pack(">q?", 86400001, True)):
+            marker.write_bytes(contents)
+            os.utime(marker, (interrupted, interrupted))
+            clock.return_value = interrupted + 299
+            assert weather.orbital_data(kind, cache, False) == (None, True, 1)
+        snapshot.write_bytes(b'{"results":[{"id":13}]}')
+        os.utime(snapshot, (interrupted, interrupted))
+        assert weather.orbital_data(kind, cache, True) == (None, True, 1200)
+        assert fetch.call_count == 4
+        clock.return_value += 1
+        fetch.side_effect = None
+        assert weather.orbital_data(kind, cache, False)[1:] == (False, 1200)
+        assert snapshot.read_bytes() == data and fetch.call_count == 5
+        # A wall clock correction can put both files in the future.
+        clock.return_value -= 60
+        assert weather.orbital_data(kind, cache, True) == (None, True, 1200)
+        assert weather.orbital_data(kind, cache, False)[1:] == (False, 1200)
+        assert fetch.call_count == 6
+    print("PASS: Studio cache age, 429 across restarts, network retry, expiry and interrupted or damaged downloads")
+
+
 def check_android(jar, feeds, invalid, packets, utc, samples, raw):
     """Run the native Android adapter's Java parser on the same offline samples."""
     sdk = Path(os.environ["ANDROID_HOME"]) / "platforms/android-35/android.jar"
     java = Path(os.environ["JAVA_HOME"]) / "bin"
     with tempfile.TemporaryDirectory(prefix="Weather test ") as folder:
         work = Path(folder)
+        (work / "retries").write_text("".join(f"{n}\t{v}\n" for v, n in RETRIES))
         (work / "places.json").write_text(place_fixture())
         for kind, text in enumerate(feeds):
             (work / f"{kind}.txt").write_text(text)
@@ -1256,10 +1333,86 @@ def weather_session(root):
     print("PASS: NOAA, GP, solar FITS, Signal, Scope, Launch, DSN, pass preview, sky, maps, places, reload and replay")
 
 
+def reload_saves(root, app):
+    """Exercise the interval between dependency discovery and showing a new scene."""
+    source = app.read_text()
+    header = app.parent / "parts/title.h"
+    header.parent.mkdir()
+    frame = rt.frame_input(.05, studio.IDLE, False, False, rt.DEFAULTS)
+    with ExitStack() as stack:
+        stack.callback(app.write_text, source)
+        builds = studio.Builds(app, root / "scene", stack)
+        assert builds.draw(frame)
+
+        def compile_save():
+            if not builds.due:
+                builds.watch(builds.check + 1)
+            assert builds.due
+            builds.watch(builds.due + 1)
+            builds.future.result(timeout=rt.COMPILER_TIMEOUT)
+
+        header.write_text('#define TITLE "First"\n')
+        app.write_text('#include "parts/title.h"\n' + source.replace('"Meter"', 'TITLE'))
+        compile_save()
+        # The old watch list has never seen this new include. Its timestamp
+        # is deliberately older than the object file.
+        header.write_text('#define TITLE "Latest"\n')
+        os.utime(header, (1, 1))
+        assert builds.draw(frame) and builds.number == 1 and builds.due and header in builds.dependencies
+        compile_save()
+        assert builds.draw(frame) and builds.number == 2 and builds.worker.app["name"] == "Latest"
+        # A save can also arrive after the compiler finishes while the new
+        # process is drawing its first frame. Keep serving the old worker.
+        previous, draw = builds.worker, rt.Worker.frame
+        def save_again(worker, values):
+            if worker is not previous:
+                header.write_text('#define TITLE "Final"\n')
+            return draw(worker, values)
+        header.write_text('#define TITLE "Transient"\n')
+        compile_save()
+        with patch.object(rt.Worker, "frame", save_again):
+            assert builds.draw(frame) and builds.worker is previous and builds.due
+        compile_save()
+        assert builds.draw(frame) and builds.number == 3 and builds.worker.app["name"] == "Final"
+        app.write_text(source)
+        compile_save()
+        assert builds.draw(frame) and header not in builds.dependencies
+        header.unlink()
+        builds.watch(builds.check + 1)
+        assert not builds.due and not builds.future
+        moved = app.parent.rename(root / "moved")
+        try:
+            builds.watch(builds.check + 1)
+            assert builds.due and builds.draw(frame)
+        finally:
+            moved.rename(app.parent)
+    print("PASS: superseded builds skipped, removed includes forgotten and directory replacement tolerated")
+
+
+def stop_session(proc, reader, failed):
+    # Only the process group created below belongs to this test. A compiler
+    # or worker can keep the output pipe open after the launcher exits.
+    try:
+        if not failed:
+            proc.send_signal(signal.SIGINT)
+            proc.wait(timeout=10)
+    finally:
+        if failed or proc.returncode is None:
+            with suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait(timeout=5)
+        reader.join(timeout=5)
+        if reader.is_alive():
+            raise AssertionError("Studio output pipe remained open after shutdown")
+        proc.stdout.close()
+
+
 def session(app, trace):
     source = app.read_text()
+    start = time.monotonic()
     proc = subprocess.Popen([*FCM, "dev", "--no-open", "--offline", "--app", app, "--record", trace],
-                            env=ENV, stdout=subprocess.PIPE, text=True)
+                            env=dict(ENV, FCM_STUDIO_TRACE="1"), stdout=subprocess.PIPE, text=True,
+                            start_new_session=True)
     lines = []
     started = threading.Event()
 
@@ -1274,7 +1427,12 @@ def session(app, trace):
     reader.start()
     http = None
     try:
-        assert started.wait(20) and len(lines) >= 2 and "Studio" in lines[0], lines
+        # A live build preprocesses, compiles and links. Allow the compiler
+        # its own deadline; retain startup diagnostics on early exit or hangs.
+        if not started.wait(rt.COMPILER_TIMEOUT + 5) or len(lines) < 2 or "Studio" not in lines[0]:
+            raise AssertionError(f"Studio readiness after {time.monotonic()-start:.3f}s: "
+                                 f"pid={proc.pid} status={proc.poll()} stdout={lines!r}")
+        print(f"Studio ready in {time.monotonic()-start:.3f}s: {lines[0].strip()}", flush=True)
         url = urlsplit(lines[1].strip())
         assert url.hostname == "127.0.0.1" and url.port
         http = HTTPConnection(url.hostname, url.port, timeout=5)
@@ -1373,21 +1531,28 @@ def session(app, trace):
         until(lambda f: any(r["id"] == "From header" for r in f["regions"]))
         header.write_text('#define LABEL "Changed include"\n')
         until(lambda f: any(r["id"] == "Changed include" for r in f["regions"]))
+        nested = app.parent / "User's parts #1 $test" / "title.h"
+        nested.parent.mkdir()
+        header.write_text(f'#include "{nested.relative_to(app.parent)}"\n')
+        until(lambda f: "title.h" in f["error"])
+        nested.write_text('#error new nested header\n')
+        until(lambda f: "new nested header" in f["error"])
+        nested.write_text('#define LABEL "Nested"\n')
+        until(lambda f: any(r["id"] == "Nested" for r in f["regions"]))
+        nested.write_text('#define LABEL "Replacement"\n')
+        until(lambda f: any(r["id"] == "Replacement" for r in f["regions"]))
+        nested.unlink()
+        until(lambda f: "title.h" in f["error"])
+        nested.write_text('#define LABEL "Restored"\n')
+        until(lambda f: not f["error"] and any(r["id"] == "Restored" for r in f["regions"]))
         descriptor.write_text(json.dumps(dict(schema=1, services=[])))
     finally:
         if http:
             http.close()
         try:
-            proc.send_signal(signal.SIGINT)
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(timeout=5)
-            raise
+            stop_session(proc, reader, sys.exc_info()[0] is not None)
         finally:
             app.write_text(source)
-            reader.join(timeout=5)
-            proc.stdout.close()
     output = "".join(lines)
     assert proc.returncode == 0 and "state preserved" in output and "state reset" in output, output
 
@@ -1416,6 +1581,7 @@ with tempfile.TemporaryDirectory(prefix="Studio test ") as tmp:
         (folder / "fcm.json").write_text(json.dumps(dict(schema=1, sources=bad)))
         assert "fcm.json" in run("test", "--app", path, fails=True)
     project.new(folder)
+    reload_saves(Path(tmp), path)
     session(path, recording)
     assert "PASS: Meter" in run("test", "--app", path, "--replay", recording)
     first = json.loads(recording.read_text().splitlines()[0])

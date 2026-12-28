@@ -13,24 +13,177 @@
 +    .protected_cell = protected_cell,
      .dwl = state->lineinfo[pos.row].doublewidth,
      .dhl = state->lineinfo[pos.row].doubleheight,
-@@ -63,6 +63,7 @@
+@@ -63,7 +63,8 @@
  static void erase(VTermState *state, VTermRect rect, int selective)
  {
 -  forget_glyph_in(state, rect);
+-
+-  if(rect.end_col == state->cols) {
 +  /* The screen updates metadata for the cells a selective erase reaches. */
 +  if(!selective) forget_glyph_in(state, rect);
-
--  if(rect.end_col == state->cols) {
++
 +  if(!selective && rect.end_col == state->cols) {
      /* If we're erasing the final cells of any lines, cancel the continuation
-@@ -535,5 +536,5 @@
+      * marker on the subsequent line
+@@ -192,4 +193,8 @@
+    * about them, so before that moves */
+   if(downward > 0 && rect.start_row == 0 && rect.start_col == 0 && rect.end_col == state->cols &&
++#ifdef FCM_VTERM_COMPAT
++     /* The SDK treats a whole-region displacement as an erase. */
++     downward < rows &&
++#endif
+      state_has_screen(state))
+     vterm_screen_rows_leave(state->vt->screen, downward);
+@@ -214,5 +219,6 @@
+   }
+
+-  // Update lineinfo if full line
++  /* Fixed rows carry their original wrap flags through region moves.
++   * Reflow also breaks joins where neighboring rows have changed. */
+   if(rect.start_col == 0 && rect.end_col == state->cols && rightward == 0) {
+     int height = rect.end_row - rect.start_row - abs(downward);
+@@ -225,4 +231,5 @@
+         state->lineinfo[row] = (VTermLineInfo){ 0 };
+
++#ifndef FCM_VTERM_COMPAT
+       /* The row that is first now does not go on with the line above it, which
+        * is another than before. At the top of the screen it still does: that
+@@ -230,4 +237,5 @@
+       if(rect.start_row > 0)
+         state->lineinfo[rect.start_row].continuation = 0;
++#endif
+     }
+     else {
+@@ -238,12 +246,16 @@
+         state->lineinfo[row] = (VTermLineInfo){ 0 };
+
++#ifndef FCM_VTERM_COMPAT
+       /* There are empty rows before this one now */
+       if(height > 0)
+         state->lineinfo[rect.start_row - downward].continuation = 0;
+-    }
+-
++#endif
++    }
++
++#ifndef FCM_VTERM_COMPAT
+     /* The row below has another one above it as well */
+     if(rect.end_row < state->rows)
+       state->lineinfo[rect.end_row].continuation = 0;
++#endif
+   }
+
+@@ -261,9 +273,12 @@
+ static int text_end(const VTermState *state, VTermPos pos)
+ {
++#ifndef FCM_VTERM_COMPAT
+   if(state->mode.leftrightmargin && pos.col < SCROLLREGION_RIGHT(state))
+     return SCROLLREGION_RIGHT(state);
++#endif
+   return ROWWIDTH(state, pos.row);
+ }
+
++#ifndef FCM_VTERM_COMPAT
+ /* The same on either of the two screens, for a position that may be from when
+  * they were larger. That is brought onto the screen first. */
+@@ -277,4 +292,5 @@
+   return state->lineinfos[bufidx][pos->row].doublewidth && state->cols > 1 ? state->cols / 2 : state->cols;
+ }
++#endif
+
+ /* How many cells a glyph at a position can have at the most: as many as there
+@@ -283,5 +299,9 @@
+ {
+   int end = text_end(state, pos);
++#ifdef FCM_VTERM_COMPAT
++  return end;
++#else
+   return pos.col < end && pos.col >= SCROLLREGION_LEFT(state) ? end - SCROLLREGION_LEFT(state) : end;
++#endif
+ }
+
+@@ -290,5 +310,10 @@
+ static int leftmost_col(const VTermState *state)
+ {
++#ifdef FCM_VTERM_COMPAT
++  (void)state;
++  return 0;
++#else
+   return state->pos.col >= SCROLLREGION_LEFT(state) ? SCROLLREGION_LEFT(state) : 0;
++#endif
+ }
+
+@@ -298,5 +323,11 @@
+ static void cursor_up(VTermState *state, int count)
+ {
++#ifdef FCM_VTERM_COMPAT
++  /* The SDK clamps relative movement to the screen. The common
++   * origin-mode check at the end of on_csi enforces DECOM. */
++  int top = 0;
++#else
+   int top = state->pos.row >= state->scrollregion_top ? state->scrollregion_top : 0;
++#endif
+   state->pos.row -= count;
+   if(state->pos.row < top)
+@@ -306,5 +337,9 @@
+ static void cursor_down(VTermState *state, int count)
+ {
++#ifdef FCM_VTERM_COMPAT
++  int bottom = state->rows;
++#else
+   int bottom = state->pos.row < SCROLLREGION_BOTTOM(state) ? SCROLLREGION_BOTTOM(state) : state->rows;
++#endif
+   state->pos.row += count;
+   if(state->pos.row >= bottom)
+@@ -332,5 +367,5 @@
+  * below the scrolling region the last row is as far as it goes, and a region of
+  * one row loses that row, unless the scrollback takes it. */
+-static bool linefeed(VTermState *state)
++static bool advance_line(VTermState *state)
+ {
+   /* In the last row it does not move, and all the same what comes next goes
+@@ -357,8 +392,26 @@
+ }
+
++static void linefeed(VTermState *state)
++{
++  advance_line(state);
++#ifdef FCM_VTERM_COMPAT
++  /* An explicit line break can revisit a previously wrapped row. */
++  state->lineinfo[state->pos.row].continuation = 0;
++#endif
++}
++
+ /* Text has filled the row it is on, and goes on at the start of the next */
+ static void wrap_line(VTermState *state)
+ {
+-  bool follows = linefeed(state);
++#ifdef FCM_VTERM_COMPAT
++  /* The SDK uses the margins for scrolling, but prints across the
++   * physical row and marks a wrap even below the scrolling region. */
++  bool early = !state->at_phantom && state->pos.col == state->cols - 1;
++  advance_line(state);
++  state->pos.col = 0;
++  state->lineinfo[state->pos.row].continuation = 1;
++  state->lineinfo[state->pos.row].wrapped_early = early;
++#else
++  bool follows = advance_line(state);
+   state->pos.col = SCROLLREGION_LEFT(state);
+
+@@ -367,4 +420,5 @@
+   if(SCROLLREGION_LEFT(state) == 0 && SCROLLREGION_RIGHT(state) == state->cols)
+     state->lineinfo[state->pos.row].continuation = follows;
++#endif
+ }
+
+@@ -535,5 +589,5 @@
  static void put_cells(VTermState *state, const uint32_t chars[], int cells, VTermPos pos)
  {
 -  putglyph(state, chars, cells, pos);
 +  putglyph(state, chars, cells, pos, state->combine_protected);
 
    remember_glyph(state, chars, cells, pos);
-@@ -762,6 +763,8 @@
+@@ -762,6 +816,8 @@
      return;
 
 -  if(!state->cluster.cells)
@@ -40,37 +193,297 @@
 +  }
    else
      put_cluster_again(state, width);
-@@ -1002,5 +1005,5 @@
+@@ -851,4 +907,10 @@
+ static VTermEncodingInstance *text_encoding(VTermState *state, unsigned char byte)
+ {
++#ifdef FCM_VTERM_COMPAT
++  /* A single shift selects the mapping for ASCII only. A multibyte
++   * character consumes the shift after the last byte has arrived. */
++  if(state->vt->mode.utf8 && (byte & 0x80))
++    return &state->encoding_utf8;
++#endif
+   VTermEncodingInstance *encoding =
+     state->gsingle_set   ? &state->encoding[state->gsingle_set] :
+@@ -892,4 +954,12 @@
+       codepoints, npoints, (int)maxpoints, bytes, eaten, len);
+
++#ifdef FCM_VTERM_COMPAT
++  /* The legacy decoder reports raw values. As in the shipping state layer,
++   * replace out-of-range values before any glyph or REP can see them. */
++  for(int i = before; i < *npoints; ++i)
++    if(codepoints[i] > 0x10ffff)
++      codepoints[i] = UNICODE_INVALID;
++#endif
++
+   /* UTF-8 can hold U+0080 to U+009F. They are control characters, with no
+    * width, and are not acted on in this form or shown. The first byte of one is
+@@ -945,4 +1015,43 @@
+   }
+   return count;
++}
++
++/* Normal text and a repeated glyph share placement. A REP glyph is already
++ * assembled: in particular its final U+FFFD can be a truncation marker. */
++static inline void place_glyph(VTermState *state, const uint32_t chars[], int width, bool remember)
++{
++  int end = text_end(state, state->pos);
++  stay_on_line(state, end);
++
++  if(state->pos.col + width > end) {
++    int room = text_room(state, state->pos);
++    if(width > room)
++      width = room;
++  }
++  if(!state->mode.autowrap && state->pos.col + width > end) {
++    leave_out_glyph(state);
++    return;
++  }
++  if(state->at_phantom || state->pos.col + width > end) {
++    wrap_line(state);
++    end = text_end(state, state->pos);
++    if(width > end - state->pos.col)
++      width = end - state->pos.col;
++  }
++  if(state->mode.insert && width > 0) {
++    VTermRect rect = {
++      .start_row = state->pos.row,
++      .end_row   = state->pos.row + 1,
++      .start_col = state->pos.col,
++      .end_col   = end,
++    };
++    scroll(state, rect, 0, -width);
++  }
++
++  state->combine_protected = state->protected_cell;
++  putglyph(state, chars, width, state->pos, state->combine_protected);
++  if(remember)
++    remember_glyph(state, chars, width, state->pos);
++  advance_cursor(state, width, end);
+ }
+
+@@ -984,10 +1093,13 @@
+         saved_i++;
+
+-      /* Add extra ones. Any that there is no room for are left out, as they
+-       * are below when all of a glyph comes in one write. */
+-      bool changed = saved_i < VTERM_MAX_CHARS_PER_CELL;
++      /* The public limit is independent of the inline cell capacity.
++       * A longer cluster can precede a change of mode. */
++      if(saved_i > VTERM_MAX_COMBINED_CHARS)
++        saved_i = VTERM_MAX_COMBINED_CHARS;
+       while(i < npoints && vterm_unicode_is_combining(codepoints[i])) {
+-        if(saved_i < VTERM_MAX_CHARS_PER_CELL)
++        if(saved_i < VTERM_MAX_COMBINED_CHARS)
+           state->combine_chars[saved_i++] = codepoints[i];
++        else
++          state->combine_chars[saved_i - 1] = UNICODE_INVALID;
+         i++;
+       }
+@@ -1001,6 +1113,5 @@
+
        /* Now render it */
-       if(changed)
+-      if(changed)
 -        putglyph(state, state->combine_chars, state->combine_width, state->combine_pos);
-+        putglyph(state, state->combine_chars, state->combine_width, state->combine_pos, state->combine_protected);
++      putglyph(state, state->combine_chars, state->combine_width, state->combine_pos, state->combine_protected);
      }
      else {
-@@ -1102,5 +1105,6 @@
+@@ -1013,5 +1124,5 @@
+     int glyph_ends = i + 1;
+     int width = 0;
+-    uint32_t chars[VTERM_MAX_CHARS_PER_CELL + 1];
++    uint32_t chars[VTERM_MAX_COMBINED_CHARS + 1];
+
+     if(is_printable_ascii(codepoints[i]) && i + 1 < npoints && is_printable_ascii(codepoints[i + 1])) {
+@@ -1028,5 +1139,5 @@
+       // Try to find combining characters following this
+       for(;
+-          (glyph_ends < npoints) && (glyph_ends < glyph_starts + VTERM_MAX_CHARS_PER_CELL);
++          (glyph_ends < npoints) && (glyph_ends < glyph_starts + VTERM_MAX_COMBINED_CHARS);
+           glyph_ends++)
+         if(!vterm_unicode_is_combining(codepoints[glyph_ends]))
+@@ -1045,6 +1156,8 @@
+       }
+
+-      while(i < npoints && vterm_unicode_is_combining(codepoints[i]))
++      while(i < npoints && vterm_unicode_is_combining(codepoints[i])) {
++        chars[VTERM_MAX_COMBINED_CHARS - 1] = UNICODE_INVALID;
+         i++;
++      }
      }
 
--    putglyph(state, chars, width, state->pos);
-+    state->combine_protected = state->protected_cell;
-+    putglyph(state, chars, width, state->pos, state->combine_protected);
+@@ -1060,61 +1173,10 @@
+ #endif
 
-     if(i == npoints - 1) {
-@@ -1394,5 +1398,5 @@
+-    int end = text_end(state, state->pos);
+-    stay_on_line(state, end);
+-
+-    /* On a row of one column a wide glyph gets the one cell there is, and so
+-     * it does between margins that are that close. Another row would have no
+-     * more room for it. */
+-    if(state->pos.col + width > end) {
+-      int room = text_room(state, state->pos);
+-      if(width > room)
+-        width = room;
+-    }
+-
+-    if(!state->mode.autowrap && state->pos.col + width > end) {
+-      leave_out_glyph(state);
++#ifdef FCM_VTERM_COMPAT
++    /* A detached accent must not replace a cell or become a REP target. */
++    if(width < 1)
+       continue;
+-    }
+-
+-    if(state->at_phantom || state->pos.col + width > end) {
+-      wrap_line(state);
+-      end = text_end(state, state->pos);
+-
+-      /* The margins can be closer together than a wide glyph is wide, and a
+-       * double-width row can have one cell */
+-      if(width > end - state->pos.col)
+-        width = end - state->pos.col;
+-    }
+-
+-    /* A combining character with nothing to join takes no room */
+-    if(state->mode.insert && width > 0) {
+-      /* TODO: This will be a little inefficient for large bodies of text, as
+-       * it'll have to 'ICH' effectively before every glyph. We should scan
+-       * ahead and ICH as many times as required
+-       */
+-      VTermRect rect = {
+-        .start_row = state->pos.row,
+-        .end_row   = state->pos.row + 1,
+-        .start_col = state->pos.col,
+-        .end_col   = end,
+-      };
+-      scroll(state, rect, 0, -width);
+-    }
+-
+-    putglyph(state, chars, width, state->pos);
+-
+-    if(i == npoints - 1) {
+-      /* End of the buffer. Save the chars in case we have to combine with
+-       * more on the next call */
+-      remember_glyph(state, chars, width, state->pos);
+-    }
+-
+-    if(state->pos.col + width >= end) {
+-      if(state->mode.autowrap)
+-        state->at_phantom = 1;
+-    }
+-    else {
+-      state->pos.col += width;
+-    }
++#endif
++    place_glyph(state, chars, width, i == npoints - 1);
+   }
+
+@@ -1174,7 +1236,10 @@
+     return;
+
++  /* The SDK discards the incomplete character at a control boundary. */
++#ifndef FCM_VTERM_COMPAT
+   const uint32_t replacement[] = { UNICODE_INVALID };
+   state->gsingle_set = 0;
+   put_text(state, replacement, 1);
++#endif
+ }
+
+@@ -1184,4 +1249,7 @@
+
+   VTermPos oldpos = state->pos;
++#ifdef FCM_VTERM_COMPAT
++  const int pending = state->at_phantom;
++#endif
+
+   close_cluster(state);
+@@ -1271,4 +1339,9 @@
+   }
+
++#ifdef FCM_VTERM_COMPAT
++  /* libvterm cancels a pending wrap for these controls only when
++   * updatecursor sees a position change. A scroll can leave it still. */
++  state->at_phantom = pending;
++#endif
+   updatecursor(state, &oldpos, 1);
+
+@@ -1307,9 +1380,12 @@
+   if(save) {
+     SAVED_CURSOR(state).pos = state->pos;
++#ifndef FCM_VTERM_COMPAT
+     SAVED_CURSOR(state).at_phantom = state->at_phantom;
+     SAVED_CURSOR(state).protected_cell = state->protected_cell;
++#endif
+     SAVED_CURSOR(state).mode.cursor_visible = state->mode.cursor_visible;
+     SAVED_CURSOR(state).mode.cursor_blink   = state->mode.cursor_blink;
+     SAVED_CURSOR(state).mode.cursor_shape   = state->mode.cursor_shape;
++#ifndef FCM_VTERM_COMPAT
+     SAVED_CURSOR(state).mode.origin         = state->mode.origin;
+
+@@ -1317,4 +1393,5 @@
+     SAVED_CURSOR(state).gl_set = state->gl_set;
+     SAVED_CURSOR(state).gr_set = state->gr_set;
++#endif
+
+     vterm_state_savepen(state, 1);
+@@ -1330,4 +1407,5 @@
+       state->pos.col = state->cols - 1;
+
++#ifndef FCM_VTERM_COMPAT
+     /* In origin mode the cursor stays in the region, which may not be the one
+      * there was */
+@@ -1345,4 +1423,5 @@
+     state->gl_set = SAVED_CURSOR(state).gl_set;
+     state->gr_set = SAVED_CURSOR(state).gr_set;
++#endif
+
+     settermprop_bool(state, VTERM_PROP_CURSORVISIBLE, SAVED_CURSOR(state).mode.cursor_visible);
+@@ -1354,7 +1433,9 @@
+     updatecursor(state, &oldpos, 1);
+
++#ifndef FCM_VTERM_COMPAT
+     /* The wrap that was still to come then is still to come, unless wrapping
+      * has been turned off */
+     state->at_phantom = SAVED_CURSOR(state).at_phantom && state->mode.autowrap;
++#endif
+   }
+ }
+@@ -1394,5 +1475,5 @@
        int count = state->cols - pos.col < run ? state->cols - pos.col : run;
        if(!state->putrun || !(*state->putrun)(&info, count, pos, state->cbdata)) {
 -        putglyph(state, chars, 1, pos);
 +        putglyph(state, chars, 1, pos, state->protected_cell);
          count = 1;
        }
-@@ -1682,5 +1686,6 @@
-   case 2026: // Synchronized output
+@@ -1665,4 +1746,9 @@
+   case 1047:
+   case 1049: // 1047 and 1048 together
++#ifdef FCM_VTERM_COMPAT
++    /* 1049 is an action in the SDK. Only 1047 reports the active buffer. */
++    if(num == 1049 && !set)
++      return MODE_UNKNOWN;
++#endif
+     /* The cursor is that of the main screen both times, so it is saved before
+      * that is left and restored after it is back */
+@@ -1683,10 +1769,16 @@
      if(set)
        settermprop_bool(state, VTERM_PROP_SYNCOUTPUT, val);
 -    return state->mode.sync_output;
 +    /* FCMCPUx declines this property. Do not advertise it as settable. */
 +    return MODE_UNKNOWN;
 
-@@ -1792,6 +1797,11 @@
+   case 2027: // Grapheme cluster mode
++#ifdef FCM_VTERM_COMPAT
++    /* The application selects the width profile at link time. */
++    return MODE_UNKNOWN;
++#else
+     if(set)
+       state->mode.grapheme_clusters = val;
+     return state->mode.grapheme_clusters;
++#endif
+
+   default:
+@@ -1792,6 +1884,11 @@
    int cancel_phantom = 1;
 
 -  if(command == 0x6d && !(leader && leader[0]) && !(intermed && intermed[0]))
@@ -84,10 +497,214 @@
 +    close_cluster_keep_cell(state);
    else
      close_cluster(state);
-@@ -2050,5 +2060,5 @@
+@@ -2035,4 +2132,28 @@
+
+   case 0x62: { // REP - ECMA-48 8.3.103
++#ifdef FCM_VTERM_COMPAT
++    /* Charge per glyph, insertion shift and bottom scroll. Drop the
++     * remainder in constant time when the input budget is exhausted. */
++    if(!state->combine_chars[0] || state->combine_width < 1)
++      break;
++    count = CSI_ARG_COUNT(args[0]);
++    while(count-- > 0 && state->combine_width > 0) {
++      int end = text_end(state, state->pos);
++      size_t cost = (size_t)state->combine_width;
++      if(state->mode.insert && state->pos.col < end)
++        cost += (size_t)(end - state->pos.col);
++      if(state->mode.autowrap && state->pos.row == SCROLLREGION_BOTTOM(state) - 1 &&
++         (state->at_phantom || state->pos.col + state->combine_width > end)) {
++        size_t w = SCROLLREGION_RIGHT(state) - SCROLLREGION_LEFT(state);
++        size_t h = SCROLLREGION_BOTTOM(state) - state->scrollregion_top;
++        cost += 2 * w * h;
++      }
++      if(cost > VTERM_REPEAT_CREDIT_BURST - state->vt->repeat_spent)
++        break;
++      state->vt->repeat_spent += cost;
++      place_glyph(state, state->combine_chars, state->combine_width, true);
++    }
++    cancel_phantom = 0;
++#else
+     const int row_width = text_end(state, state->pos);
+     count = csi_count(state, args[0]);
+@@ -2050,5 +2171,5 @@
          scroll(state, rest, 0, -state->combine_width);
        }
 -      putglyph(state, state->combine_chars, state->combine_width, state->pos);
 +      putglyph(state, state->combine_chars, state->combine_width, state->pos, state->protected_cell);
        state->pos.col += state->combine_width;
      }
+@@ -2061,4 +2182,5 @@
+       }
+     }
++#endif
+     break;
+   }
+@@ -2115,4 +2237,9 @@
+   case LEADER('?', 0x68): // DEC private mode set
+   case LEADER('?', 0x6c): // DEC private mode reset
++#ifdef FCM_VTERM_COMPAT
++    /* Only DEC private modes accept a list in libvterm. */
++    if(leader_byte != '?' && argcount > 1)
++      argcount = 1;
++#endif
+     for(int i = 0; i < argcount; i++) {
+       if(CSI_ARG_IS_MISSING(args[i]))
+@@ -2121,6 +2248,8 @@
+         DEBUG_LOG("libvterm: Mode %ld is not one that stays on\n", CSI_ARG(args[i]));
+     }
++#ifndef FCM_VTERM_COMPAT
+     /* A mode that moves the cursor sees to this itself */
+     cancel_phantom = 0;
++#endif
+     break;
+
+@@ -2171,4 +2300,9 @@
+         break;
+       case 6: // CPR - cursor position report
++#ifdef FCM_VTERM_COMPAT
++        /* The SDK reports physical coordinates even in origin mode. */
++        row = state->pos.row;
++        col = state->pos.col;
++#else
+         /* Counted from the origin, as the position that CUP is given is. A
+          * change of size can have left the cursor before that. */
+@@ -2177,4 +2311,5 @@
+         LBOUND(row, 0);
+         LBOUND(col, 0);
++#endif
+         vterm_push_output_sprintf_ctrl(state->vt, C1_CSI, "%s%d;%dR", qmark, row + 1, col + 1);
+         break;
+@@ -2188,5 +2323,7 @@
+     break;
+
++#ifndef FCM_VTERM_COMPAT
+   case INTERMED('$', 0x70): // DECRQM - DEC request mode
++#endif
+   case LEADER('?', INTERMED('$', 0x70)):
+     val = CSI_ARG_OR(args[0], 0);
+@@ -2234,4 +2371,5 @@
+
+   case 0x73: // DECSLRM - DEC custom
++#ifndef FCM_VTERM_COMPAT
+     /* SCOSC has the same letter. It takes no arguments, and is what this is
+      * while there are no left and right margins. */
+@@ -2240,4 +2378,5 @@
+       break;
+     }
++#endif
+
+     // Always allow setting these margins, just they won't take effect without DECVSSM
+@@ -2256,4 +2395,5 @@
+     break;
+
++#ifndef FCM_VTERM_COMPAT
+   case 0x75: // SCORC
+     if(argcount == 1 && CSI_ARG_IS_MISSING(args[0])) {
+@@ -2264,4 +2404,5 @@
+
+     /* fallthrough */
++#endif
+   default:
+     if(state->fallbacks && state->fallbacks->csi)
+@@ -2693,4 +2834,5 @@
+   close_cluster(state);
+
++#ifndef FCM_VTERM_COMPAT
+   /* Where a wrap can be still to come: at the cursor, and at each that is saved.
+    * There the cursor is on the last glyph of its row, which has the cells from
+@@ -2712,4 +2854,5 @@
+       wraps[i].cells = text_end_on(state, wraps[i].bufidx, &pos) - pos.col;
+     }
++#endif
+
+   /* All the memory that this takes comes first. If there is not enough, the
+@@ -2803,9 +2946,17 @@
+    * back to the whole screen, as it does when DECSTBM is given one with
+    * nothing in it. */
+-  if(state->scrollregion_top >= SCROLLREGION_BOTTOM(state)) {
++#ifdef FCM_VTERM_COMPAT
++  /* A resize that leaves only one row or column resets that margin. */
++  const int minimum = 2;
++  const int right = SCROLLREGION_RIGHT(state);
++#else
++  const int minimum = 1;
++  const int right = state->scrollregion_right > -1 ? state->scrollregion_right : state->cols;
++#endif
++  if(SCROLLREGION_BOTTOM(state) - state->scrollregion_top < minimum) {
+     state->scrollregion_top    = 0;
+     state->scrollregion_bottom = -1;
+   }
+-  if(state->scrollregion_left >= (state->scrollregion_right > -1 ? state->scrollregion_right : state->cols)) {
++  if(right - state->scrollregion_left < minimum) {
+     state->scrollregion_left  = 0;
+     state->scrollregion_right = -1;
+@@ -2827,4 +2978,15 @@
+     state->pos.col = cols - 1;
+
++#ifdef FCM_VTERM_COMPAT
++  UBOUND(SAVED_CURSOR(state).pos.row, rows - 1);
++  UBOUND(SAVED_CURSOR(state).pos.col, cols - 1);
++  if(state->at_phantom && state->pos.col + state->combine_width < cols) {
++    state->at_phantom = 0;
++    state->pos.col += state->combine_width;
++  }
++  /* A resize invalidates the accent target. REP retains the last glyph. */
++  state->combine_pos.row = -1;
++  updatecursor(state, &oldpos, 1);
++#else
+   /* If there is room after the glyph now, what comes next goes there. If there
+    * is none the wrap is still to come. A wrap that waits somewhere else in a
+@@ -2848,4 +3010,5 @@
+
+   updatecursor(state, &oldpos, 0);
++#endif
+
+   return 1;
+@@ -2889,6 +3052,9 @@
+   if(hard && state->mode.screen)
+     settermprop_bool(state, VTERM_PROP_REVERSE, 0);
++#ifndef FCM_VTERM_COMPAT
++  /* The shipping reset clears mouse_flags below without a property event. */
+   if(state->mouse_flags)
+     settermprop_int(state, VTERM_PROP_MOUSE, VTERM_PROP_MOUSE_NONE);
++#endif
+   if(state->mode.report_focus)
+     settermprop_bool(state, VTERM_PROP_FOCUSREPORT, 0);
+@@ -2915,12 +3081,15 @@
+   memset(&state->cluster, 0, sizeof(state->cluster));
+
+-  /* The last glyph that was put is forgotten, so that REP has nothing to
+-   * repeat and a combining character does not join what is no longer there.
+-   * What is left is what a new terminal has: a glyph of no code points and no
+-   * width at the top left. */
+-  state->combine_chars[0] = 0;
+-  state->combine_width = 0;
+-  state->combine_pos.row = 0;
+-  state->combine_pos.col = 0;
++  /* DECSTR in libvterm leaves the last glyph and saved cursor intact. */
++#ifdef FCM_VTERM_COMPAT
++  const bool reset_saved = hard;
++#else
++  const bool reset_saved = true;
++#endif
++  if(reset_saved) {
++    state->combine_chars[0] = 0;
++    state->combine_width = 0;
++    state->combine_pos = (VTermPos){ 0, 0 };
++  }
+
+   state->mouse_flags = 0;
+@@ -2968,8 +3137,9 @@
+    * after a reset, at the top left. A soft reset leaves the other screen its
+    * own: it can be the cursor of the program that is waiting there. */
+-  savecursor(state, 1);
+-  SAVED_CURSOR(state).pos.row = 0;
+-  SAVED_CURSOR(state).pos.col = 0;
+-  SAVED_CURSOR(state).at_phantom = 0;
++  if(reset_saved) {
++    savecursor(state, 1);
++    SAVED_CURSOR(state).pos = (VTermPos){ 0, 0 };
++    SAVED_CURSOR(state).at_phantom = 0;
++  }
+
+   if(hard) {

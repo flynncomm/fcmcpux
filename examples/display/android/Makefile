@@ -7,7 +7,7 @@ ENGINE_REV := e257a09527062bfb986b6e5e0780839b6cbd5b71
 ENGINE_SHA := 69e3355b11741cdfde5bcbb5bc1af45f115648010baa3c4af06e1fb3ef218f7b
 
 .DELETE_ON_ERROR:
-.PHONY: apk showcase observatory host check check-physics freedoom-host
+.PHONY: apk showcase observatory host check check-physics check-release freedoom-host
 apk:
 	python3 -B apk.py
 
@@ -16,6 +16,9 @@ showcase:
 
 observatory:
 	python3 -B apk.py observatory
+
+check-release:
+	python3 -B apk.py check-release
 
 check-physics:
 	python3 -B apk.py check-physics $(BOX2D) $(BOX2D_SHA)

@@ -103,7 +103,8 @@ the example bundle identifier before shipping. The local ad hoc signature
 is for testing; public distribution needs your own signing and notarization.
 
 Keep `fcmcpux/` together. `fcmcpux/manifest.json` lists the target
-architectures and minimum macOS version. From SDK 0.3.2 onward, `terminal`
+architectures and minimum macOS version. `canvas.pixels_per_unit` records
+the SDK's 1:1 drawing grid. From SDK 0.3.2 onward, `terminal`
 identifies the engine and patch digests. The static library already
 contains the terminal engine. Link the SDK once.
 

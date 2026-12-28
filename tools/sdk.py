@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from studio.project import observatory_sources
 
 
 HEADERS = ("fcmcpux.h", "fcmcpux_terminal.h", "fcmcpux_raylib.h", "fcmcpux_display.h",
@@ -18,21 +19,21 @@ HEADERS = ("fcmcpux.h", "fcmcpux_terminal.h", "fcmcpux_raylib.h", "fcmcpux_displ
 STUDIO = ("fcm", "include/fcmcpux_canvas.h", "include/fcmcpux_stage.h", "include/fcmcpux_app.h", "src/canvas.c",
           "src/stage.c", "tools/studio/worker.c", "tools/studio/starter.c",
           "tools/studio/runtime.py", "tools/studio/studio.py", "tools/studio/weather.py", "tools/studio/download.py",
-          "tools/studio/callisto.py", "tools/studio/missions.py",
+          "tools/studio/callisto.py", "tools/studio/missions.py", "tools/studio/launch_schedule.py",
           "tools/studio/index.html", "tools/studio/project.py", "tools/studio/places.py", "tools/sky.py", "tools/gazetteer.py",
           "tools/string_pool.py", "tools/studio/wrs.py", "tests/canvas.c", "tests/studio.py", "tests/WeatherTest.java",
           "tests/require_assert.h", "tests/release.c", "tests/release.py")
 OBSERVATORY = ("README.md", "app.c", "app.h", "fcm.json", "land.inc", "tiles.h", "weather.h",
-               "motion.c", "motion.h", "preferences.h", "sky.h", "sky.c", "catalog.c", "catalog.inc", "SKY.md", "observer.c", "observer.h",
-               "locator.c", "gazetteer.h", "gazetteer.c", "gazetteer.inc", "PLACES.md",
-               "elements.h", "SGP4.c", "SGP4.h", "orbit.c", "orbit.h", "tracking.c", "tracking.h",
-               "scope.c", "scope.h", "solar_radio.c", "solar_radio.h", "RADIO.md", "wrs.inc", "ORBIT.md",
-               "missions.c", "missions.h", "mission_data.h", "MISSIONS.md",
+               "motion.h", "preferences.h", "state.h", "sky.h", "sky_v1.inc",
+               "catalog.inc", "SKY.md", "observer.h",
+               "gazetteer.h", "gazetteer.inc", "PLACES.md", "elements.h", "SGP4.h", "orbit.h", "tracking.h",
+               "scope.h", "solar_radio.h", "RADIO.md", "wrs.inc", "ORBIT.md",
+               "missions.h", "mission_data.h", "MISSIONS.md",
                "android/AndroidManifest.xml", "android/native.c", "android/MissionFeeds.java", "android/LaunchSchedule.java",
                "android/globe.h", "android/globe.c", "android/globe.comp",
                "android/ObservatoryActivity.java", "android/WeatherFeeds.java", "android/Callisto.java", "android/Contacts.java",
                "android/FrameClock.java", "android/Places.java", "android/res/drawable/orbit.xml",
-               "android/Viewport.java", "android/release.json", "android/res/xml/extraction_rules.xml",
+               "android/Viewport.java", "android/release.json", "android/published.json", "android/res/xml/extraction_rules.xml",
                "android/res/mipmap-anydpi-v26/observatory.xml", "android/res/mipmap-anydpi-v33/observatory.xml",
                "android/res/drawable/armillary.xml", "android/res/drawable/night.xml", "android/res/drawable/silhouette.xml")
 DISPLAY = ("demo.c", "pattern.h", "nucleo/.gitignore", "nucleo/Makefile",
@@ -69,7 +70,13 @@ def sums(files):
 
 def assemble(build, version, flags, patched, *checkouts):
     roots = {path.name.rsplit("-", 1)[0]: path for path in map(Path, checkouts)}
-    patches = [Path("tools/vterm") / (name + ".patch") for name in patched.split()]
+    digests = {}
+    for name in patched.split():
+        patch = Path("tools/vterm") / (name + ".patch")
+        applied = (build / "vterm" / (name + ".applied")).read_bytes()
+        if patch.read_bytes() != applied:
+            raise ValueError(f"{patch} changed during the build; rerun make")
+        digests[patch.name] = sha256(applied).hexdigest()
     library = build / "libfcmcpux_sdk.a"
     arch = subprocess.check_output(["lipo", "-archs", library], text=True).split()
     commands = subprocess.check_output(["otool", "-l", library], text=True)
@@ -79,13 +86,14 @@ def assemble(build, version, flags, patched, *checkouts):
     manifest = {
         "schema": 1, "name": "FCMCPUx", "version": version, "project_license": "MIT",
         "platform": "macOS", "architectures": arch,
+        "canvas": {"pixels_per_unit": 1},
         "minimum_macos": max(versions, key=lambda v: tuple(map(int, v.split(".")))),
         "dependencies": {key: root.name.rsplit("-", 1)[1] for key, root in roots.items()},
         # The upstream revision alone does not identify the private cell ABI
         # or the terminal behavior. Record only the patches used by this SDK.
         "terminal": {
             "engine": "libvterm",
-            "patches_sha256": {p.name: sha256(p.read_bytes()).hexdigest() for p in patches},
+            "patches_sha256": digests,
         },
         "include": "include", "archive": ARCHIVE, "graphics_ldflags": shlex.split(flags),
     }
@@ -182,7 +190,7 @@ def display_kit(version):
     for item in DISPLAY:
         path = Path("examples/display") / item
         files[path.as_posix()] = path.read_bytes()
-    for item in OBSERVATORY:
+    for item in (*OBSERVATORY, *observatory_sources()):
         path = Path("examples/observatory") / item
         files[path.as_posix()] = path.read_bytes()
     manifest = {"schema": 1, "name": "FCMCPUx Display", "version": version,

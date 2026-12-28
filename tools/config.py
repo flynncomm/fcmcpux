@@ -33,12 +33,7 @@ def identity():
         add(subprocess.check_output(["xcrun", "--show-sdk-build-version"]))
     for source in ("Makefile", "tools/config.py", "tools/precise.py", "tools/produce.sh"):
         add(Path(source).read_bytes())
-    # A checkout or restore can change a patch without advancing its mtime.
-    # Invalidate the generated sources and their consumers together.
-    for directory in ("vterm", "fcmcpvterm", "glfw"):
-        for patch in sorted((Path("tools") / directory).glob("*.patch")):
-            add(os.fsencode(patch))
-            add(patch.read_bytes())
+    # precise.py checks each applied patch against its own build copy.
     return digest.hexdigest()
 
 

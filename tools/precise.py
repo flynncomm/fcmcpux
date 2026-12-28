@@ -1,4 +1,4 @@
-"""Supplement GNU Make 3.81's second-resolution timestamps on macOS.
+"""Track applied patch contents and supplement Make 3.81 timestamps.
 
 Only existing build products matter. Normal Make rules handle missing
 files, new checkouts and edits crossing a second boundary. All project
@@ -23,17 +23,29 @@ def check(target, inputs):
             break
 
 
+def patched(target, source, patch):
+    check(target, [config, source, patch])
+    if target.is_file() and target not in stale:
+        applied = target.with_name(target.name + ".applied")
+        if not applied.is_file() or applied.read_bytes() != patch.read_bytes():
+            stale.add(target)
+
+
 glfw = build / "glfw"
 cocoa = Path("external/glfw/src/cocoa_window.m")
 check(glfw / "rglfw.c", [config, raylib / "rglfw.c"])
-check(glfw / cocoa, [config, raylib / cocoa, Path("tools/glfw/cocoa_window.m.patch")])
+patched(glfw / cocoa, raylib / cocoa, Path("tools/glfw/cocoa_window.m.patch"))
 for name, checkout in (("vterm", engine), ("fcmcpvterm", fcmcpvterm)):
     for path in (build / name).glob("*"):
         if path.suffix not in (".c", ".h"):
             continue
         parent = "include" if path.name == "vterm.h" else "src"
         patch = Path("tools") / name / (path.name + ".patch")
-        check(path, [config, checkout / parent / path.name] + ([patch] if patch.exists() else []))
+        source = checkout / parent / path.name
+        if patch.exists():
+            patched(path, source, patch)
+        else:
+            check(path, [config, source])
 check(build / "vterm-tests/harness.c", [config, engine / "t/harness.c",
                                       build / "vterm/vterm.h", build / "vterm/vterm_internal.h"])
 check(build / "raylib-third-party.txt", [config, Path("tools/notices.py"), raylib / "raylib.h"])

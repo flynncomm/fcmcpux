@@ -1,5 +1,6 @@
 """FCMCPUx Studio: edit a C scene, preview it locally and optionally on USB."""
 import argparse
+import faulthandler
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, ExitStack
@@ -416,13 +417,17 @@ class Builds:
     def __init__(self, app, program, stack):
         self.app, self.program = app, program
         self.pool = stack.enter_context(ThreadPoolExecutor(max_workers=1))
-        self.stamp = rt.signature(app)
         self.objects = {}
-        self.ms = rt.compile_app(app, program, self.objects)
+        self.dependencies = set()
+        self.build_start = time.time_ns()
+        self.ms = rt.compile_app(app, program, self.objects, self.dependencies)
+        if os.environ.get("FCM_STUDIO_TRACE"):
+            print(f"Studio: compiled and linked in {self.ms} ms; starting worker", file=sys.stderr, flush=True)
         self.worker = rt.Worker(program)
         stack.callback(self.close)
         self.number = 1
         self.check = self.due = 0
+        self.track(self.dependencies)
         self.future = None
         self.error = ""
         self.stalled = False
@@ -435,40 +440,69 @@ class Builds:
     def close(self):
         self.worker.close()
 
+    def track(self, dependencies, compiled=True):
+        self.dependencies = dependencies
+        self.stamp = rt.signature(self.app, dependencies)
+        # A newly discovered header can change before the watch loop has
+        # its first signature. Recheck it even when the build just failed.
+        if any((stamp[-1] > self.build_start if stamp[-1] is not None else compiled)
+               for stamp in self.stamp):
+            self.due = time.monotonic() + .08
+
+    def observe(self, now):
+        self.check = now + .075
+        stamp = rt.signature(self.app, self.dependencies)
+        if stamp != self.stamp:
+            self.stamp, self.due = stamp, now + .08
+
     def watch(self, now):
-        if now >= self.check or (self.future and self.future.done()):
-            self.check = now + .075
-            stamp = rt.signature(self.app)
-            if stamp != self.stamp:
-                self.stamp, self.due = stamp, now + .08
+        if now >= self.check:
+            self.observe(now)
         if self.due and self.future and self.future.done():
             # A newer save superseded this compile. Do not run the stale program.
             self.future = None
         if self.future is None and self.due and now >= self.due:
             self.due = 0
-            self.future = self.pool.submit(rt.compile_app, self.app, self.program, self.objects)
+            # Only publish new dependencies on the render thread.
+            self.pending = self.dependencies.copy()
+            self.build_start = time.time_ns()
+            self.future = self.pool.submit(rt.compile_app, self.app, self.program, self.objects, self.pending)
+
+    def ready(self):
+        if not self.future or not self.future.done():
+            return False
+        self.observe(time.monotonic())
+        self.track(self.pending, self.future.exception() is None)
+        if self.due:
+            self.future = None  # a save during dependency discovery superseded this build
+            return False
+        return True
 
     def draw(self, values):
-        if self.future and self.future.done():
+        if self.ready():
             candidate = None
             try:
                 ms = self.future.result()
                 candidate = rt.Worker(self.program, self.worker)
                 result = candidate.frame(values)
                 lines = self.source_lines()
+                self.observe(time.monotonic())
             except FAILURES as error:
                 if candidate:
                     candidate.close()
                 self.error = str(error)[:6000]
                 print("Reload failed; keeping the previous build.\n" + self.error, flush=True)
             else:
-                self.worker.close()
-                self.worker, self.ms, self.lines = candidate, ms, lines
-                self.number += 1
-                self.error, self.stalled = "", False
-                print(f"Build {self.number} · {ms} ms · state "
-                      f"{'preserved' if candidate.restored else 'reset'}", flush=True)
-                return result
+                if self.due:
+                    candidate.close()  # edited while the new scene drew its first frame
+                else:
+                    self.worker.close()
+                    self.worker, self.ms, self.lines = candidate, ms, lines
+                    self.number += 1
+                    self.error, self.stalled = "", False
+                    print(f"Build {self.number} · {ms} ms · state "
+                          f"{'preserved' if candidate.restored else 'reset'}", flush=True)
+                    return result
             finally:
                 self.future = None
         if not self.stalled:
@@ -497,7 +531,12 @@ def dev(args, program):
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: stop.set())
     with ExitStack() as stack:
+        if os.environ.get("FCM_STUDIO_TRACE"):
+            faulthandler.dump_traceback_later(rt.COMPILER_TIMEOUT)
+            print("Studio: starting initial build", file=sys.stderr, flush=True)
         builds = Builds(args.app, program, stack)
+        if os.environ.get("FCM_STUDIO_TRACE"):
+            print("Studio: worker ready; binding preview server", file=sys.stderr, flush=True)
         trace = stack.enter_context(args.record.open("x")) if args.record else None
         server = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", args.port), Handler))
         server.preview = preview = Preview()
@@ -507,6 +546,8 @@ def dev(args, program):
         device = Device(stack, args)
         feeds = None
         url = f"http://{authority(server.server_port)}/"
+        if os.environ.get("FCM_STUDIO_TRACE"):
+            faulthandler.cancel_dump_traceback_later()
         print(f"FCMCPUx Studio · {builds.worker.app['name']} · {builds.ms} ms\n{url}", flush=True)
         if not args.no_open:
             webbrowser.open(url)
@@ -577,7 +618,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("devices", help="list ADB devices and transport IDs")
-    commands.add_parser("release", help="sign the adaptive Observatory APK with its pinned release key")
+    release = commands.add_parser("release", help="sign the adaptive Observatory APK with its pinned release key")
+    release.add_argument("--verify-recovery", action="store_true", help="test a separately restored key without publishing")
+    verify = commands.add_parser("verify-release", help="check a candidate and existing GitHub rollback releases")
+    verify.add_argument("evidence", type=Path, help="JSON record of install and upgrade checks")
     new = commands.add_parser("new", help="create an editable C scene in a new folder")
     new.add_argument("directory", type=Path)
     for name, help_text in (("dev", "watch C sources and start Studio"), ("inspect", "start in inspection mode"),
@@ -621,7 +665,11 @@ def main():
         elif args.command == "devices":
             subprocess.run([*adb(args), "devices", "-l"], check=True)
         elif args.command == "release":
-            subprocess.run([sys.executable, "-B", "apk.py", "release"], check=True, cwd=rt.ANDROID)
+            flags = ["--verify-recovery"] if args.verify_recovery else []
+            subprocess.run([sys.executable, "-B", "apk.py", "release", *flags], check=True, cwd=rt.ANDROID)
+        elif args.command == "verify-release":
+            subprocess.run([sys.executable, "-B", "apk.py", "verify-release", args.evidence.resolve(strict=True)],
+                           check=True, cwd=rt.ANDROID)
         elif args.command == "build":
             mode = "observatory-2x" if args.render_scale == 2 else "observatory"
             if args.cpu_only and args.render_scale == 2:

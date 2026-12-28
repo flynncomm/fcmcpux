@@ -109,18 +109,47 @@ preflight = json.loads(run("make", "doctor-json"))
 assert preflight["ok"] and not (work / ".deps").exists()
 assert sum(c.get("cached") is False for c in preflight["checks"]) == 3
 assert not json.loads(run("make", "CC=false", "doctor-json", fails=True).splitlines()[0])["ok"]
+assert json.loads(run("make", "CC=xcrun clang", "doctor-json"))["ok"]
+run("./fcm", "new", "Wrapped CC")
+assert "PASS: Meter" in run("./fcm", "test", "--app", "Wrapped CC", settings=dict(env, CC="xcrun clang"))
 run("make", "-j4", "test-display", "test-canvas", "demo-display", "display-kit",
     settings=dict(env, GIT_ALLOW_PROTOCOL="none"))
 assert not (work / ".deps").exists()
 for name in ("remote", "capture", "overlay"):
     assert (build / f"{name}.ppm").stat().st_size == 800 * 480 * 3 + 15
 assert (build / "s3.ppm").stat().st_size == 368 * 448 * 3 + 15
+# Make must track the list itself, including backdated removals and restores.
+descriptor = work / "examples/observatory/fcm.json"
+original = descriptor.read_bytes()
+project = json.loads(original)
+inputs = build / "test-canvas.inputs"
+linked = inputs.read_bytes()
+assert b"build/obs-preferences.o\n" in linked
+project["sources"].remove("preferences.c")
+restore(descriptor, json.dumps(project).encode())
+run("make", "build/test-canvas")
+assert inputs.read_bytes() == linked.replace(b"build/obs-preferences.o\n", b"")
+restore(descriptor, b"{")
+run("make", "test-display")
+for goal in ("build/test-canvas", "strict"):
+    assert "Cannot load the bundled Observatory" in run("make", "-j4", goal, fails=True)
+restore(descriptor, original)
+run("make", "test-canvas")
+assert inputs.read_bytes() == linked and not (work / ".deps").exists()
+print("PASS: backdated Observatory source removal, invalid descriptor isolation and restoration")
 (work / clay).mkdir(parents=True)
 run("make", "verify-clay", settings=dict(env, GIT_ALLOW_PROTOCOL="none"), fails=True)
 attempt, = (work / ".deps").glob("clay-*.attempt.*")
 assert attempt.is_dir() and not (work / clay).exists()
 default = trial("normal", "-O2")
 assert not list((work / ".deps").glob("fcmcpvterm-*"))
+for flag in ("CPPFLAGS=-DFCM_CANVAS_2X", "CFLAGS=-O2 -DFCM_CANVAS_LOGICAL_HEIGHT=540 -DFCM_CANVAS_LOGICAL_WIDTH=1200"):
+    assert "standard 1:1 canvas" in run("make", "BUILD=variant", flag, "sdk-profile", fails=True)
+    assert not (work / "variant/sdk").exists()
+assert "standard 1:1 canvas" in run("make", "-j4", "BUILD=variant", "CPPFLAGS=-DFCM_CANVAS_2X",
+                                    "package", fails=True)
+assert not (work / "variant/fcmcpux-sdk.tar.gz").exists()
+print("PASS: variant builds cannot publish a desktop SDK")
 # Exercise the private engine's local-only import without requiring its source.
 # A dirty worktree must stay untouched and ignored; a dirty cache must fail.
 source = work / "Local engine"
@@ -129,7 +158,8 @@ run("git", "init", "-q", "--object-format=sha256", source)
 (source / "include").mkdir()
 (source / "include/vterm.h").write_text("#define BASE 0\n")
 (source / "src").mkdir()
-fixture = '#include "vterm_internal.h"\nint fixture = BASE + EXTRA + 0;\n'
+fixture = ('#include "vterm_internal.h"\nint fixture = BASE + EXTRA + 0;\n'
+           '#ifdef FCM_VTERM_COMPAT\nint fixed_rows = 1;\n#endif\n')
 (source / "src/state.c").write_text(fixture)
 internal = '#include "vterm.h"\n#define EXTRA 0\n'
 (source / "src/vterm_internal.h").write_text(internal)
@@ -158,17 +188,36 @@ for value, extra, base in ((1, 10, 100), (2, 10, 100), (2, 20, 100), (2, 20, 200
                      f"-#define EXTRA 0\n+#define EXTRA {extra}\n").encode())
     restore(public, (f"--- a/include/vterm.h\n+++ b/include/vterm.h\n@@ -1 +1 @@\n"
                      f"-#define BASE 0\n+#define BASE {base}\n").encode())
-    run("make", "BUILD=dev", "FCMCPVTERM_REV=" + pin, missing, "dev/fcmvt-state.o")
+    run("make", "-j4", "BUILD=dev", "FCMCPVTERM_REV=" + pin, missing, "dev/fcmvt-state.o", "dev/compat-state.o")
     assert (work / "dev/fcmcpvterm/state.c").read_text() == fixture.replace("+ 0", f"+ {value}")
     assert (work / "dev/fcmcpvterm/vterm_internal.h").read_text() == internal.replace("EXTRA 0", f"EXTRA {extra}")
     assert (work / "dev/fcmcpvterm/vterm.h").read_text() == f"#define BASE {base}\n"
     assert (cached / "src/state.c").read_text() == fixture
     assert (cached / "src/vterm_internal.h").read_text() == internal
     assert (cached / "include/vterm.h").read_text() == "#define BASE 0\n"
-    objects.append(sha(work / "dev/fcmvt-state.o"))
-assert objects[0] == objects[-1] and len(set(objects)) == 4
+    objects.append((sha(work / "dev/fcmvt-state.o"), sha(work / "dev/compat-state.o")))
+assert objects[0] == objects[-1] and len({digest for pair in objects for digest in pair}) == 8
 for path, data in originals.items():
     restore(path, data)
+run("make", "-j4", "package")
+protected = [build / name for name in (*artifacts, "libfcmcpux_sdk.a")]
+protected.extend(build.glob("*.o"))
+before = {p: p.stat().st_mtime_ns for p in protected}
+retired = set(build.glob("previous.*"))
+for suffix in (b"\n", b""):
+    restore(patch, originals[patch] + suffix)
+    assert " -c " not in run("make", "-j4", "package")
+    assert before == {p: p.stat().st_mtime_ns for p in protected}
+    assert set(build.glob("previous.*")) == retired
+print("PASS: development patch edit and restore left shipping objects and binaries in place")
+# Edit after compilation, before SDK assembly. No new digest can describe
+# the existing library until Make has rebuilt its consumers.
+shipping = work / "tools/vterm/pen.c.patch"
+old = shipping.read_bytes()
+restore(shipping, old + b"\n")
+assert "changed during the build" in run("python3", "-B", "tools/sdk.py", "build", "build",
+                                        "fixture", "", "pen.c", *paths, fails=True)
+restore(shipping, old)
 run("git", "-C", cached, "update-index", "--skip-worktree", "LICENSE")
 (cached / "LICENSE").write_text("edited\n")
 assert "Unverified dependency" in run(*verify_local, missing, fails=True)
@@ -207,6 +256,18 @@ for initial, changed, restored in zip(*packages):
 run("make", "-j4", "desktop-tests", *("build/" + name for name in artifacts))
 assert {f: sha(build / f) for f in artifacts} == default
 print("PASS: backdated terminal, development and Cocoa patches invalidate generated sources and packages")
+# Run the same preference bytes against a different catalog order. Keep
+# this change confined to the matrix so the ordinary release test exercises
+# exactly the catalog included in the APK.
+catalog = work / "examples/observatory/catalog.inc"
+old = catalog.read_bytes()
+rows = old.splitlines(keepends=True)
+first = rows.index(b"const SkyObject sky_objects[] = {\n") + 1
+rows[first:first+2] = reversed(rows[first:first+2])
+catalog.write_bytes(b"".join(rows))
+assert "schema 1 Sky migration" in run(sys.executable, "-B", "tests/release.py")
+catalog.write_bytes(old)
+print("PASS: published Sky selection survives catalog reorder")
 run("make", "-j4", "new", "APP=My console")
 run("make", "-C", "My console", "check")
 run("make", "update", "APP=My console")
@@ -249,11 +310,11 @@ print("PASS: hidden index edits, ignored extras and linked checkouts rejected; c
 marker, = build.glob(".config-*")
 run("make", "CC=false", "build/row.o", fails=True)
 assert marker.exists() and sha(build / "row.o") == default["row.o"]
-# An invalid patch changes the configuration. Isolate it so the tool
-# failure tests below still have their original binaries to compare.
+# Exercise patch failure in a separate tree; it should preserve both
+# the previous generated file and its applied input.
 run("make", "BUILD=invalid", "invalid/vterm/pen.c")
 for folder, src, result in (("build", "src/row.c", ("row.o", "row.d")),
-                            ("invalid", "tools/vterm/pen.c.patch", ("vterm/pen.c",))):
+                             ("invalid", "tools/vterm/pen.c.patch", ("vterm/pen.c", "vterm/pen.c.applied"))):
     source = work / src
     old = source.read_bytes()
     before = [sha(work / folder / name) for name in result]
@@ -274,7 +335,7 @@ run("ar", "rcs", "build/libfcmcpux.a", "build/obsolete.o")
 assert "obsolete.o" in run("ar", "t", "build/libfcmcpux.a")
 run("make", "-j4", "desktop-tests")
 assert "obsolete.o" not in run("ar", "t", "build/libfcmcpux.a")
-for sidecar in ("row.d", "libfcmcpux.a.inputs", "preview.inputs"):
+for sidecar in ("row.d", "libfcmcpux.a.inputs", "preview.inputs", "glfw/external/glfw/src/cocoa_window.m.applied"):
     (build / sidecar).unlink()
     run("make", "-j4", "build/preview")
     assert (build / sidecar).stat().st_size

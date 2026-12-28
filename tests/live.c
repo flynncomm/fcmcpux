@@ -1,13 +1,14 @@
 /* Drive the original console helpers with a different visible test script.
  * No keyboard callbacks registered. Only our isolated Bash and its own
  * synchronous foreground cat or sleep use the single terminal device. */
-#include "smoke.h"
+#include "console_check.h"
 #include "window.h"
 #include <rlgl.h>
 #include <errno.h>
 #include <libproc.h>
 #include <limits.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
@@ -20,7 +21,7 @@
 /* Fail just the parent's post-fork setup in a separate visible launch.
  * All other test sessions take the normal fcntl path. */
 static bool fail_setup;
-static int setup(int fd, int cmd, ...)
+int live_fcntl(int fd, int cmd, ...)
 {
     if (cmd == F_GETFL) return fcntl(fd,cmd);
     if (fail_setup && cmd == F_SETFD) { errno=EIO; return -1; }
@@ -30,9 +31,6 @@ static int setup(int fd, int cmd, ...)
     va_end(args);
     return fcntl(fd,cmd,flags);
 }
-#define fcntl setup
-#include "examples/session.c"
-#undef fcntl
 
 enum Phase { OPEN, READY, ENTER_DIR, LEAVE_DIR, FILLED, SMALL, BACK, EARLY, COPY_JOB, COPY_DONE, PASTED, INTERRUPT, STATUS, CLOSING, CLOSED };
 static char private_text[32];

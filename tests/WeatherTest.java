@@ -31,9 +31,11 @@ public final class WeatherTest {
             WeatherFeeds.checkStatus(url,429,"201");
             throw new AssertionError("Accepted a throttled response");
         };
-        if (LaunchSchedule.retryAfter("Fri, 25 Dec 2026 02:38:21 GMT",start)!=201000 ||
-                LaunchSchedule.retryAfter("48",start)!=60000 || LaunchSchedule.retryAfter("3600",start)!=3600000)
-            throw new AssertionError("Retry-After units, HTTP date or minimum");
+        for (String line : Files.readAllLines(root.resolve("retries"))) {
+            String[] fields = line.split("\t", -1);
+            if (LaunchSchedule.retryAfter(fields[1],start)!=Long.parseLong(fields[0])*1000)
+                throw new AssertionError("Retry-After mismatch: "+line);
+        }
         for (String bad : new String[]{null,"","-1","later","9223372036854775807"})
             if (LaunchSchedule.retryAfter(bad,start)!=period) throw new AssertionError("Invalid retry header");
         try {
@@ -90,6 +92,18 @@ public final class WeatherTest {
                                     () -> start+86400001);
         if (saved.packet!=null || saved.limited || !saved.failed || saved.delay!=300000)
             throw new AssertionError("Expired schedule or wrong network retry");
+        for (byte[] record : new byte[][]{new byte[0], new byte[7],
+                ByteBuffer.allocate(9).putLong(86400001).put((byte)1).array()}) {
+            Files.write(marker,record);
+            Files.setLastModifiedTime(marker,FileTime.fromMillis(start+86400001));
+            saved = LaunchSchedule.load(cache,true,unexpected,() -> start+86400001+299000);
+            if (saved.packet!=null || saved.limited || !saved.failed || saved.delay!=1000)
+                throw new AssertionError("Interrupted download lost the remaining retry delay");
+        }
+        Files.setLastModifiedTime(file,FileTime.fromMillis(start+60000));
+        saved = LaunchSchedule.load(cache,true,(url,limit) -> json,() -> start);
+        if (saved.failed || saved.delay!=period || !Arrays.equals(saved.packet,packet))
+            throw new AssertionError("Future schedule or marker blocked recovery after a clock change");
 
         // Simulate closing and reopening four phones just before every refresh.
         int[] requests = {0};
@@ -344,6 +358,15 @@ public final class WeatherTest {
             w.complete(new WeatherFeeds.Result(kind, new byte[73], 1000, true), true);
             if ((w.failed&mask)==0 || w.begin(mask, 21600999)!=0 || w.begin(mask, 21601000)!=mask)
                 throw new AssertionError("Failed GP refresh must preserve the retry interval");
+            for (int product : new int[]{kind, WeatherFeeds.FLEET}) {
+                int bit = 1<<product;
+                WeatherFeeds.Result cached = WeatherFeeds.cachedOrbit(product,new byte[73],50,51,21600049,1000);
+                w.complete(cached,true);
+                if (w.begin(bit,1000)!=0 || w.begin(bit,1001)!=bit || (w.failed&bit)!=0 ||
+                        WeatherFeeds.cachedOrbit(product,null,50,0,21600050,1000)!=null ||
+                        WeatherFeeds.cachedOrbit(product,null,51,0,50,1000)!=null)
+                    throw new AssertionError("Orbit cache restart changed the remaining delay");
+            }
             int wind = 1<<WeatherFeeds.WIND, mag = 1<<WeatherFeeds.IMF, flares = 1<<WeatherFeeds.FLARES;
             int scope = wind | mag | flares;
             if ((WeatherFeeds.ORBIT_MASK&scope)!=0 || (WeatherFeeds.ORBIT_MASK&mask)==0 ||

@@ -4,7 +4,7 @@ On an ARM64 Android phone, [install the signed APK](#install-the-signed-apk)
 to run Observatory without Studio or USB.
 
 Run these commands at the repository or display kit root. The preview
-requires a C11 compiler (`cc`, or set `CC` to the executable), Python
+requires a C11 compiler (`cc`, or set `CC` to a command such as `xcrun clang`), Python
 3.9+ and a browser. It runs offline on macOS with Command Line Tools.
 
 ```sh
@@ -578,18 +578,37 @@ publication. Use `major.minor.patch` with a major version from 1 to 99,999
 and minor and patch versions from 0 to 99. Omit leading zeroes. The Android
 version code is `major × 10000 + minor × 100 + patch` (1.0.1 → 10001).
 Increase it for every update, including a rollback built from older sources.
+The offline tests check [published versions and digests](android/published.json).
+Signing requires a higher version than every entry and refuses to overwrite
+either a versioned APK or its checksum.
 
 Use the JDK, SDK and NDK listed above. Run `python3 -B tests/release.py`
-for the offline checks, then `./fcm release` on the signing Mac. The build
+for the offline checks. `make -C examples/display/android check-release`
+compiles and inspects an unsigned release in temporary storage without
+accessing a keystore. Run `./fcm release` on the signing Mac. The build
 verifies the certificate fingerprint before signing and on the signed APK,
 checks the manifest and 16 KiB alignment, and writes the versioned APK and
 its `.apk.sha256` file in `examples/display/android/build/`. Use a fresh
 test device or profile for the clean install. On a device with the previous
 release, install the update in place and verify that settings survive.
 
+Before tagging, run `./fcm verify-release /path/to/verification.json` with
+the Android tools and GitHub CLI access to this repository. Record the
+actual install results in that local JSON object:
+
+| Fields | Values |
+| --- | --- |
+| `previous`, `version` | Latest published version and candidate version strings |
+| `sha256`, `certificate_sha256` | Candidate APK and signing certificate SHA-256, lowercase hex |
+| `clean_install`, `in_place_upgrade`, `preferences_retained` | Boolean `true` for each check that passed |
+
+The command validates this record against the signed APK, checks alignment
+and the manifest, and verifies both GitHub asset digests for every recorded
+rollback version. It performs no device operations or uploads.
 Tag the tested commit `observatory-v<version>` and publish the APK and
 checksum in GitHub Releases. Download both assets and verify the checksum
-and signer again. Keep previous releases available.
+and signer again. Append the version and verified APK digest to
+`android/published.json`. Keep previous releases available.
 
 The encrypted PKCS12 keystore lives outside the checkout at
 `~/Library/Application Support/Observatory/Signing/observatory.p12`
@@ -597,9 +616,10 @@ The encrypted PKCS12 keystore lives outside the checkout at
 `com.flynncomm.observatory.release` and account `observatory`. Back up the
 encrypted file to a private offline volume and store its password separately
 in a recovery vault. Verify the backup on a trusted machine by pointing
-`OBSERVATORY_KEYSTORE` to the restored file and running `./fcm release` in
-an interactive terminal. The tool prompts for its password and checks the
-pinned certificate. Never put either secret in Git, a release, a command
+`OBSERVATORY_KEYSTORE` to the restored file and running
+`./fcm release --verify-recovery` in an interactive terminal. The tool
+prompts for its password, checks the pinned certificate and signs and
+verifies a temporary APK. Never put either secret in Git, a release, a command
 argument or a CI log. Losing either can prevent future in-place updates.
 
 ## Your first instrument
@@ -636,7 +656,8 @@ Android; use `./fcm dev -s "$phone" --app ../meter` to connect and stop
 the host to disconnect. Remove the corresponding label from your scene.
 
 Studio watches the descriptor, the listed sources, sibling `.h` and `.inc`
-files, the shared application headers and the framework sources. The initial
+files, the shared application headers and the framework sources. It also
+tracks compiler-reported project includes, including nested headers. The initial
 build must compile successfully. During a session Studio compiles up to
 four files at once. It reuses object files when compiler options and
 preprocessed C match, so editing the UI skips rebuilding the catalog.

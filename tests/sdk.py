@@ -95,6 +95,8 @@ def display_kit(work, version):
                  "tools/gazetteer.py", "tools/string_pool.py", meta["gazetteer"]["notice"],
                  "tools/studio/wrs.py", "examples/observatory/wrs.inc", meta["orbit"]["notice"],
                  "examples/observatory/fcm.json", "tests/WeatherTest.java", "include/fcmcpux_app.h",
+                 "examples/observatory/android/published.json", "tools/studio/launch_schedule.py",
+                 "examples/observatory/sky_v1.inc", "examples/observatory/preferences.c", "examples/observatory/state.h",
                  "examples/observatory/catalog.inc", "tools/sky.py", meta["catalog"]["notice"]):
         assert (kit / item).is_file()
     assert meta["catalog"]["license"] == "CC-BY-SA-4.0"
@@ -149,12 +151,13 @@ def test(work):
     info = json.loads((sdk / "manifest.json").read_text())
     assert info["schema"] == 1 and info["project_license"] == "MIT"
     assert info["platform"] == "macOS" and info["minimum_macos"] and info["architectures"]
+    assert info["canvas"] == {"pixels_per_unit": 1}
     assert set(info["dependencies"]) == {"clay", "raylib", "libvterm"}
     assert info["terminal"]["engine"] == "libvterm"
     assert info["terminal"]["patches_sha256"] == {
         p.name: sha256(p.read_bytes()).hexdigest() for p in (root / "tools/vterm").glob("*.patch")}
     assert (sdk / info["archive"]).read_bytes() == (build / "libfcmcpux_sdk.a").read_bytes()
-    assert not any(p.name.startswith("fcmvt-") for p in
+    assert not any(p.name.startswith(("fcmvt-", "compat-")) for p in
                    map(Path, run("ar", "t", sdk / info["archive"]).splitlines()))
     assert set(p.name for p in sdk.iterdir()) == {
         "include", "lib", "licenses", "manifest.json", "fcmcpux.mk", "SHA256SUMS"}
