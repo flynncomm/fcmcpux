@@ -18,15 +18,16 @@ FcmSurface *fcm_surface_create(int columns, int rows, int cell_width, int cell_h
     if (columns < 1 || rows < 1 || cell_width < 1 || cell_height < 1 ||
         columns > FCM_SURFACE_MAX / cell_width || rows > FCM_SURFACE_MAX / cell_height ||
         !IsWindowReady()) return NULL;
+    RenderTexture2D target = fcm_target(columns * cell_width, rows * cell_height);
+    if (!target.id) return NULL;
     size_t cells = (size_t)columns * rows;
     FcmSurface *s = malloc(sizeof(*s) + cells * sizeof(*s->previous));
-    if (!s) return NULL;
-    s->layer = false;
-    s->target = fcm_target(columns * cell_width, rows * cell_height);
-    if (!s->target.id) {
-        fcm_surface_destroy(s);
+    if (!s) {
+        UnloadRenderTexture(target);
         return NULL;
     }
+    s->layer = false;
+    s->target = target;
     s->columns = columns;
     s->rows = rows;
     s->cell_width = cell_width;

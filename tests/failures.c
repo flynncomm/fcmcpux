@@ -5,6 +5,7 @@
 #include <CoreText/CoreText.h>
 #include "require_assert.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "window.h"
 #include <rlgl.h>
@@ -15,7 +16,10 @@ enum Fault { OK, FONT_DATA, DESCRIPTOR, FONT, CONTEXT, ATLAS, LABELS, STRING,
 static enum Fault fault;
 static unsigned int framebuffer, texture, map_id, logo_id;
 static int loads;
-static bool fail_surface;
+static bool fail_surface, fail_surface_target;
+static int surface_targets, surface_allocs;
+static size_t surface_bytes;
+static RenderTexture2D last_surface_target;
 static unsigned panel_array, panel_buffer;
 static int panel_uploads, panel_draws;
 
@@ -66,9 +70,24 @@ static Texture2D load_asset(const char *path)
 #undef rlLoadVertexBuffer
 #undef rlLoadVertexArray
 #undef malloc
-#define malloc(n) (fail_surface ? NULL : malloc(n))
+static void *surface_malloc(size_t size)
+{
+    ++surface_allocs;
+    surface_bytes=size;
+    return fail_surface ? NULL : malloc(size);
+}
+static RenderTexture2D surface_target(int width, int height)
+{
+    ++surface_targets;
+    if (fail_surface_target) return (RenderTexture2D){0};
+    last_surface_target=fcm_target(width,height);
+    return last_surface_target;
+}
+#define fcm_target surface_target
+#define malloc(n) surface_malloc(n)
 #include "src/surface.c"
 #undef malloc
+#undef fcm_target
 static double frame_time;
 static int wakes, closing;
 /* Compiled into failure-window.o in place of the four platform calls. */
@@ -266,6 +285,27 @@ static void alpha_mode(void)
     glGetIntegerv(GL_BLEND_SRC_RGB,&src);
     glGetIntegerv(GL_BLEND_DST_RGB,&dst);
     assert(glIsEnabled(GL_BLEND) && src==GL_SRC_ALPHA && dst==GL_ONE_MINUS_SRC_ALPHA);
+}
+
+static void surface_order(void)
+{
+    surface_targets=surface_allocs=0;
+    surface_bytes=0;
+    fail_surface_target=true;
+    assert(!fcm_surface_create(16384,16384,1,1));
+    fail_surface_target=false;
+    assert(surface_targets==1 && surface_allocs==0 && surface_bytes==0);
+
+    surface_targets=surface_allocs=0;
+    last_surface_target=(RenderTexture2D){0};
+    fail_surface=true;
+    assert(!fcm_surface_create(4,3,2,2));
+    fail_surface=false;
+    assert(surface_targets==1 && surface_allocs==1 && surface_bytes);
+    assert(last_surface_target.id && last_surface_target.texture.id);
+    assert(!glIsFramebuffer(last_surface_target.id));
+    assert(!glIsTexture(last_surface_target.texture.id));
+    printf("PASS: target rejection allocates 0 surface bytes; allocation failure releases target\n");
 }
 
 static void surface_state(void)
@@ -513,6 +553,7 @@ int main(void)
     fcm_surface_destroy(s);
     fcm_terminal_destroy(c.term);
     styles(t);
+    surface_order();
     surface_state();
     layers(t);
     panel_cache(t);

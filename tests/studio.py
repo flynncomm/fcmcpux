@@ -191,7 +191,14 @@ def browser_http():
             assert response.status == status
             response.read()
         assert http.sock.recv(1) == b""  # Idle HTTP/1.1 connection was released.
-    print("PASS: Studio default port, explicit port and idle connection timeout")
+        with socket.create_connection(server.server_address, timeout=3) as raw:
+            raw.sendall(b"GET /frame/\xb2 HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                        b"X-FCM: studio\r\nConnection: close\r\n\r\n")
+            response = b""
+            while chunk := raw.recv(4096):
+                response += chunk
+        assert response.startswith(b"HTTP/1.1 404 "), response
+    print("PASS: Studio default port, explicit port, idle timeout and malformed frame path")
 
 
 def place_fixture():

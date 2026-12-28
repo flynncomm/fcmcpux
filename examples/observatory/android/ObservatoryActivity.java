@@ -213,7 +213,7 @@ public final class ObservatoryActivity extends Activity implements
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         connect = !RELEASE && intent.getBooleanExtra("studio", false);
-        if (connect) { stopLink(); schedule(); }
+        if (connect || link != null) { stopLink(); schedule(); }
     }
 
     @SuppressWarnings("deprecation")

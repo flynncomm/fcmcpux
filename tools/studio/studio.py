@@ -374,9 +374,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/" and self.allowed(page=True):
             self.reply((rt.HERE / "index.html").read_bytes(), "text/html; charset=utf-8")
-        elif self.path.startswith("/frame/") and self.allowed() and self.path[7:].isdigit() and len(self.path) < 24:
-            data = self.server.preview.snapshot(int(self.path[7:]))
-            self.reply(data, status=200 if data else 204)
+        elif self.path.startswith("/frame/") and self.allowed() and len(self.path) < 24:
+            frame = self.path[7:]
+            if frame.isascii() and frame.isdigit():
+                data = self.server.preview.snapshot(int(frame))
+                self.reply(data, status=200 if data else 204)
+            else:
+                self.reply(status=404)
         else:
             self.reply(status=404)
 
