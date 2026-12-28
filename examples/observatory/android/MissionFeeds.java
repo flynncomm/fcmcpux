@@ -97,6 +97,11 @@ final class MissionFeeds {
         Pattern.compile("https://weibo\\.com/l/wblive/p/show/1022:([0-9]{1,39})(?:\\?.*)?")
     };
 
+    static String youtubeId(String url) {
+        Matcher match = VIDEO[0].matcher(url);
+        return match.matches() ? match.group(1) : null;
+    }
+
     private static byte[] line(String text, int limit) {
         String s = ascii(text);
         if (s.length()>limit) s = s.substring(0,limit-3)+"...";

@@ -338,7 +338,8 @@ def build(version=None, checksum=None, *, application=None, double_size=False, c
                 raise ValueError("2x rendering requires the bundled Observatory scene")
             sources.insert(0, "-DFCM_CANVAS_2X")
         java = [resources / name for name in
-                ("ObservatoryActivity.java", "WeatherFeeds.java", "Callisto.java", "MissionFeeds.java", "LaunchSchedule.java",
+                ("ObservatoryActivity.java", "YouTubeDialog.java", "WeatherFeeds.java", "Callisto.java",
+                 "MissionFeeds.java", "LaunchSchedule.java",
                  "Contacts.java", "FrameClock.java", "Viewport.java", "Places.java")]
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         stage = Path(tmp)

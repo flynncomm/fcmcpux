@@ -4,6 +4,7 @@ import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.ActivityNotFoundException;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -18,6 +19,10 @@ import android.os.PowerManager;
 import android.os.SystemClock;
 import android.text.InputFilter;
 import android.text.InputType;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.RelativeSizeSpan;
 import android.view.Choreographer;
 import android.view.Display;
 import android.view.DisplayCutout;
@@ -89,7 +94,7 @@ public final class ObservatoryActivity extends Activity implements
     private final WeatherFeeds weather = (OPTIONS & 1) != 0
             ? new WeatherFeeds(() -> runOnUiThread(this::schedule)) : null;
     private final boolean usbButton = (OPTIONS & 2) != 0;
-    private AlertDialog picker;
+    private Dialog picker;
     private long nextSearch;
     private boolean searching;
 
@@ -361,23 +366,37 @@ public final class ObservatoryActivity extends Activity implements
         String[] pairs = videos(handle);
         if (picker != null || pairs == null || pairs.length == 0) return;
         cancelGesture();
-        String[] labels = new String[pairs.length/2];
+        CharSequence[] labels = new CharSequence[pairs.length/2];
         for (int i=0; i<labels.length; ++i) {
-            String title = pairs[2*i];
-            labels[i] = (title.isEmpty() ? "Webcast" : title)+"\n"+Uri.parse(pairs[2*i+1]).getHost();
+            String title = pairs[2*i].isEmpty() ? "Webcast" : pairs[2*i];
+            String url = pairs[2*i+1];
+            boolean youtube = MissionFeeds.youtubeId(url) != null;
+            String hint = youtube ? "YouTube · Watch here" : Uri.parse(url).getHost()+" · Opens externally";
+            SpannableString label = new SpannableString(title+"\n"+hint);
+            label.setSpan(new RelativeSizeSpan(.8f), title.length()+1, label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            label.setSpan(new ForegroundColorSpan(youtube ? 0xff75e4da : 0xffc1ccd8),
+                    title.length()+1, label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            labels[i] = label;
         }
-        showPicker(new AlertDialog.Builder(this).setTitle("Open video in another app")
-                .setItems(labels, (dialog,index) -> {
-                    try {
-                        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(pairs[2*index+1]))
-                                .addCategory(Intent.CATEGORY_BROWSABLE));
-                    } catch (ActivityNotFoundException | SecurityException unavailable) {
-                        Toast.makeText(this,"No app could open this link",Toast.LENGTH_SHORT).show();
-                    }
+        ArrayAdapter<CharSequence> rows = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, labels);
+        showPicker(new AlertDialog.Builder(this).setTitle("Mission videos")
+                .setAdapter(rows, (dialog,index) -> {
+                    if (picker != dialog || !running) return;
+                    String url = pairs[2*index+1], id = MissionFeeds.youtubeId(url);
+                    if (id == null) openVideo(url);
+                    else showPicker(new YouTubeDialog(this, panel, pairs[2*index], id, () -> openVideo(url)), 0);
                 }).setNegativeButton("Cancel",null).create(), 0);
     }
 
-    private void showPicker(AlertDialog dialog, int ticket) {
+    private void openVideo(String url) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE));
+        } catch (ActivityNotFoundException | SecurityException unavailable) {
+            Toast.makeText(this,"No app could open this link",Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void showPicker(Dialog dialog, int ticket) {
         picker = dialog;
         dialog.setOnDismissListener(d -> {
             if (picker == d) {

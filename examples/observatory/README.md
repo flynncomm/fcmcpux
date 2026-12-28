@@ -47,9 +47,11 @@ up to 24 hours. Check its UTC timestamp before relying on a launch time.
 - Tap **Brief** for the mission description, or **History** for dated
   reports. Choose a report to read it, **Overview** to see the description
   again, or **Back** to return to the previous view.
-- **Videos** opens a list of supported webcasts. Select a title to open
-  it in another app on Android or a new browser tab in Studio. The chooser
-  shows the host before you leave. **Cancel** keeps you in Observatory.
+- Tap **Videos** or **Live video** and choose a YouTube title. In Studio
+  and Android builds from this source, tap **Play** to watch alongside
+  the mission. **Close** returns to the full launch view. If a stream
+  won't play here, choose **Open on YouTube**. X and Weibo Live open
+  externally, as do all video links in the published Android 1.0.1 app.
 - **Plan** shows scheduled milestones. Tap a step or drag across the
   diagram or lower bar to inspect the planned offset from T-0.
 - **Objects** looks up recently catalogued objects by launch designator.
@@ -492,6 +494,9 @@ a held clock and downloaded observations are excluded from preferences.
 The [address search](#observer-location) is optional. The existing offline
 cache for public orbital elements and launch schedules is separate.
 Preferences and files are excluded from Android backup and device transfer.
+Selecting a YouTube video loads the YouTube player in Android WebView or
+the Studio browser. YouTube may use cookies and web storage. Opening the
+list alone makes no request to YouTube.
 
 ### Building for Studio
 

@@ -22,6 +22,16 @@ public final class WeatherTest {
     }
 
     private static void checkLaunches(Path root, int minute) throws IOException {
+        String id = "aBCD_67-901";
+        for (String url : new String[]{"https://www.youtube.com/watch?v="+id,
+                "https://youtube.com/live/"+id+"?feature=share", "https://youtu.be/"+id+"?t=5"})
+            if (!id.equals(MissionFeeds.youtubeId(url))) throw new AssertionError("Lost YouTube ID");
+        for (String other : new String[]{"https://x.com/i/broadcasts/test123",
+                "https://weibo.com/l/wblive/p/show/1022:12345", "http://www.youtube.com/watch?v="+id,
+                "https://www.youtube.com.example.org/watch?v="+id, "https://youtu.be/short",
+                "https://youtu.be/"+id+"1", "https://youtu.be/"+id+"/other", "https://youtu.be/aBCD_67-90'"})
+            if (MissionFeeds.youtubeId(other)!=null) throw new AssertionError("Unexpected embedded video");
+        System.out.println("PASS: Android YouTube selection and external webcast links");
         final int kind = WeatherFeeds.LAUNCHES, mask = 1<<kind;
         final long start = minute*60000L, period = 20*60_000L;
         String json = read(root.resolve(kind+".txt"));

@@ -30,6 +30,7 @@ svg {flex-shrink:0;vertical-align:middle}
 .layout {display:grid;grid-template-columns:minmax(0,1fr) 292px;gap:20px}
 section,aside {border:1px solid var(--line);border-radius:13px;background:var(--panel);overflow:hidden}
 article {min-width:0}
+#stage {position:relative;container-type:inline-size;background:#030b18}
 #view {width:100%;height:auto;display:block;background:#030b18;touch-action:none;cursor:grab}
 #view:active {cursor:grabbing}
 #view.pick {cursor:crosshair}
@@ -70,8 +71,26 @@ dialog input {padding:12px;font:inherit;color:var(--ink);background:#09121d;bord
 dialog p {margin-top:12px;font-size:13px}
 dialog a {color:var(--accent)}
 button:disabled,input:disabled {opacity:.48;cursor:default}
-#videos a {display:block;padding:12px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+#videos :is(a,button) {display:block;width:100%;text-align:left;padding:13px 12px;margin-top:10px;border:1px solid var(--line);border-radius:8px;background:#0c151f;color:var(--ink);font:inherit;text-decoration:none;overflow-wrap:anywhere}
+#videos :is(a,button):hover {background:#192b37;border-color:#527082}
 #videos small {display:block;margin-top:4px;color:var(--dim)}
+#videos button small,#watch a {color:var(--accent)}
+#watch:not([hidden]) {display:flex;flex-direction:column;background:#080f17}
+#watch .row {padding:8px 12px 8px 16px;background:var(--panel);border-bottom:1px solid var(--line)}
+#watch h2 {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#watch a {flex:none;font-size:13px;text-underline-offset:3px}
+#watch iframe {display:block;border:0;width:100%;aspect-ratio:16/9;min-height:200px;max-height:100%}
+#player {flex:1;min-height:0;display:grid;place-items:center;background:#000}
+@container (min-width:720px) {
+  /* Hide the two inactive toolbars and leave the launch card visible. */
+  #view[inert] {clip-path:inset(12% 0 13%)}
+  #watch:not([hidden]) {position:absolute;inset:0 0 0 34%;border-left:1px solid var(--line)}
+}
+@container (max-width:460px) {
+  #watch .row {flex-wrap:wrap}
+  #watch h2 {flex-basis:100%}
+  #watch a {margin-right:auto;margin-left:0}
+}
 dialog .row {flex-wrap:wrap}
 #place-results button {display:block;width:100%;margin-top:8px;text-align:left;overflow-wrap:anywhere}
 #place-results small {display:block;color:var(--accent);margin-top:3px}
@@ -96,7 +115,17 @@ footer {padding-top:18px}
   <div class="layout">
     <article>
       <section>
-        <canvas id="view" width="1200" height="540" aria-label="Interactive RGB565 preview"></canvas>
+        <div id="stage">
+          <canvas id="view" width="1200" height="540" tabindex="-1" aria-label="Interactive RGB565 preview"></canvas>
+          <div id="watch" role="region" aria-labelledby="watch-title" hidden>
+            <div class="row">
+              <h2 id="watch-title"></h2>
+              <a id="watch-external" class="push" target="_blank" rel="noopener noreferrer">Open on YouTube ↗</a>
+              <button id="watch-close">Close</button>
+            </div>
+            <div id="player"></div>
+          </div>
+        </div>
         <div class="metrics">
           <div><small>Preview FPS</small><b id="fps" class="cyan">—</b></div>
           <div><small>C draw time</small><b id="draw">—</b></div>
@@ -133,7 +162,7 @@ footer {padding-top:18px}
   <footer class="row"><small>1200 × 540 · RGB565</small><small id="host"></small><small class="push" id="frames"></small></footer>
 </main>
 <dialog id="webcast" aria-labelledby="video-title">
-  <div class="row"><h2 id="video-title">Open video in a new tab</h2><button class="push" id="video-close">Cancel</button></div>
+  <div class="row"><h2 id="video-title">Mission videos</h2><button class="push" id="video-close">Cancel</button></div>
   <div id="videos"></div>
 </dialog>
 <dialog id="place" aria-labelledby="place-title">
@@ -164,23 +193,58 @@ function send(changes){
 }
 const place=$("place"), query=$("place-input"), results=$("place-results"), statusLine=$("place-status");
 let videoSeq=0;
-const webcast=$("webcast");
+const webcast=$("webcast"), watch=$("watch"), player=$("player");
 $("video-close").onclick=()=>webcast.close();
+function closeVideo(){
+  if(watch.hidden)return;
+  player.replaceChildren();
+  watch.hidden=true;
+  view.inert=false;
+}
+$("watch-close").onclick=()=>{closeVideo();view.focus()};
+$("watch-external").onclick=closeVideo;
+window.addEventListener("pagehide",closeVideo);
+window.addEventListener("keydown",e=>{if(e.key==="Escape"&&!watch.hidden)$("watch-close").click()});
+function watchVideo(title,id){
+  webcast.close();
+  $("watch-title").textContent=title;
+  $("watch-external").href="https://www.youtube.com/watch?v="+id;
+  view.inert=true;
+  watch.hidden=false;
+  const frame=document.createElement("iframe");
+  frame.title=title;
+  frame.allow="encrypted-media; fullscreen; picture-in-picture";
+  frame.referrerPolicy="strict-origin-when-cross-origin";
+  frame.src="https://www.youtube.com/embed/"+id+"?playsinline=1";
+  player.replaceChildren(frame);
+  $("watch-close").focus({preventScroll:true});
+  watch.scrollIntoView({block:"nearest"});
+}
 function videoPrompt(m){
-  if(m.offline||m.place_prompt){if(webcast.open)webcast.close();return}
+  if(m.offline||m.place_prompt){if(webcast.open)webcast.close();closeVideo();return}
   if(!m.videos?.length||videoSeq===m.video_seq)return;
   videoSeq=m.video_seq;
+  closeVideo();
   $("videos").replaceChildren();
   for(const [title,url] of m.videos){
-    const link=document.createElement("a"),host=document.createElement("small");
-    link.href=url;
-    if(link.protocol!=="https:"||!["www.youtube.com","x.com","weibo.com"].includes(link.hostname))continue;
-    link.rel="noopener noreferrer";link.target="_blank";
-    link.textContent=title||"Webcast";host.textContent=link.hostname;
-    link.append(host);link.onclick=()=>webcast.close();
-    $("videos").append(link);
+    // Only embed the canonical URL produced by webcast_url() after a selection.
+    const youtube=/^https:\/\/www\.youtube\.com\/watch\?v=([A-Za-z0-9_-]{11})$/.exec(url);
+    const external=/^https:\/\/(?:x\.com\/i\/broadcasts\/[a-zA-Z0-9]{1,39}|weibo\.com\/l\/wblive\/p\/show\/1022:[0-9]{1,39})$/.test(url);
+    if(!youtube&&!external)continue;
+    const item=document.createElement(youtube?"button":"a"),host=document.createElement("small");
+    item.textContent=title||"Webcast";
+    if(youtube){
+      host.textContent="YouTube · Watch here";
+      item.onclick=()=>watchVideo(title||"Webcast",youtube[1]);
+    }else{
+      item.href=url;item.rel="noopener noreferrer";item.target="_blank";
+      host.textContent=item.hostname+" · Opens in a new tab";
+      item.onclick=()=>webcast.close();
+    }
+    item.append(host);
+    $("videos").append(item);
   }
-  if($("videos").childElementCount&&!webcast.open)webcast.showModal();
+  if($("videos").childElementCount&&!webcast.open){cancel();webcast.showModal()}
 }
 let ticket=0, request=null;
 function resetLookup(){

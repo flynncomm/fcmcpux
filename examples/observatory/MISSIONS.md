@@ -53,10 +53,12 @@ when available.
 
 **Videos** offers up to three distinct YouTube, X broadcast or Weibo Live
 links. The adapters keep only recognized video identifiers and titles.
-Observatory builds the HTTPS addresses from fixed hosts and shows a
-chooser. Only the user's selection opens an external app or tab. Headless
-replay and offline Studio never open a link. **Video listed** and **Webcast
-live** are provider flags and can appear without a supported link.
+Observatory builds HTTPS addresses from fixed hosts. Selecting a YouTube
+title loads the standard YouTube player. Tap **Play** to start or **Open
+on YouTube** to leave the app. X and Weibo links open externally. Headless
+replay and offline Studio never load a player or open a link. **Video
+listed** and **Webcast live** are provider flags and can appear without
+a supported link.
 
 **Plan** displays the first 40 named whole-second offsets within a week
 of T-0, sorted chronologically. Markers are spaced by sequence. Their

@@ -88,7 +88,7 @@ def display_kit(work, version):
                  "examples/observatory/android/Callisto.java", "tools/studio/callisto.py", meta["radio"]["notice"],
                  "examples/observatory/missions.c", "examples/observatory/missions.h",
                  "examples/observatory/mission_data.h", "examples/observatory/android/MissionFeeds.java",
-                 "examples/observatory/android/LaunchSchedule.java",
+                 "examples/observatory/android/LaunchSchedule.java", "examples/observatory/android/YouTubeDialog.java",
                  "tools/studio/missions.py", meta["missions"]["notice"],
                  "examples/observatory/locator.c", "examples/observatory/gazetteer.c",
                  "examples/observatory/gazetteer.h", "examples/observatory/gazetteer.inc",

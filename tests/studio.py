@@ -227,6 +227,14 @@ def place_controls():
     assert json.loads(view.info)["videos"] == videos and json.loads(view.info)["video_seq"] == 1
     view.update({"videos": videos, "offline": True}, bytes(rt.MAP))
     assert not json.loads(view.info)["videos"]
+    view.update({"videos": videos}, bytes(rt.MAP))
+    assert json.loads(view.info)["video_seq"] == 4  # Selecting the same video again is a new offer.
+    view.update({"place_prompt": 1}, bytes(rt.MAP))
+    assert not json.loads(view.info)["videos"]
+    view.update({"videos": videos}, bytes(rt.MAP))
+    for _ in range(view.history.maxlen):
+        view.update({}, bytes(rt.MAP))
+    assert not json.loads(view.info)["videos"]
     query = {"ticket": 4, "query": "Griffith Observatory"}
 
     def reject(action, data):
@@ -422,7 +430,8 @@ def mission_packets(utc):
                timeline=[dict(type=dict(abbrev=n), relative_time=d) for n, d in
                          (("Liftoff","P0D"), ("Start","-PT3M5S"), ("SECO","PT8M9S"))])
     future = dict(row, id="00000000-0000-0000-0000-000000000002", status=dict(id=1),
-                  net="2026-12-26T02:35:00Z", name="Rocket | Upcoming", launch_designator=None)
+                  net="2026-12-26T02:35:00Z", name="Rocket | Upcoming", launch_designator=None,
+                  vid_urls=[dict(url="https://www.youtube.com/live/aBCD_67-901?feature=share", title="Briefing")])
     launches = json.dumps(dict(results=[row, future]))
     dsn = ('<dsn><station name="gdscc"/><dish name="DSS26" azimuthAngle="234" elevationAngle="47" '
            'activity="Tracking" windSpeed="2.35">'
@@ -1241,6 +1250,9 @@ def weather_session(root):
             ["","https://weibo.com/l/wblive/p/show/1022:12345"]]
         assert not frame(309,298,0,[utc,0])[0]["videos"]
         orbit_tap(918,194)  # Upcoming flight has no international designator yet.
+        assert frame(309,298,1,[utc,0])[0]["videos"] == [
+            ["Briefing","https://www.youtube.com/watch?v=aBCD_67-901"]]
+        assert not frame(309,298,0,[utc,0])[0]["videos"]
         assert "Latest matched launch" in regions(orbit_tap(762,505))
         assert "Track in Orbit" in regions(orbit_tap(955,320))
         orbit_tap(530,505)
