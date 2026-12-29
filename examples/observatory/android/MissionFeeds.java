@@ -342,7 +342,8 @@ final class MissionFeeds {
 
     private static double number(Element e, String key, double missing) {
         String value = e.getAttribute(key);
-        return value.isEmpty() ? missing : Double.parseDouble(value);
+        // DSN Now can report a missing reading as "NaN" on an active link.
+        return value.isEmpty() || value.equals("NaN") ? missing : Double.parseDouble(value);
     }
 
     private static int network(ByteBuffer b, String text, Ranges ranges) throws IOException {

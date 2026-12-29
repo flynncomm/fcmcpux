@@ -438,6 +438,9 @@ def mission_packets(utc):
            '<downSignal active="false" dataRate="80000000" spacecraft="OLD"/>'
            '<downSignal active="true" dataRate="472.9" spacecraft="NHPC" spacecraftID="-98" power="-150" band="X"/>'
            '<upSignal active="true" dataRate="0" spacecraft="NHPC" spacecraftID="-98" power="18" band="X"/>'
+           '</dish><dish name="DSS23" windSpeed="28">'
+           '<downSignal active="true" dataRate="NaN" spacecraft="SOHO" spacecraftID="-21" power="-120" band="S"/>'
+           '<upSignal active="true" dataRate="0" spacecraft="SOHO" spacecraftID="-21" power="NaN" band="X"/>'
            '</dish><station name="mdscc"/><dish name="DSS63" azimuthAngle="45" elevationAngle="30" '
            'activity="Engineering Upgrades" windSpeed=""/>'
            f'<station name="cdscc"/><dish name="DSS43" windSpeed="0"/><timestamp>{utc*60000}</timestamp></dsn>')
@@ -471,9 +474,18 @@ def mission_packets(utc):
     rows = [dict(full, id=f"00000000-0000-0000-0000-{i:012d}") for i in range(32)]
     large = weather.decode(weather.LAUNCHES, json.dumps(dict(results=rows)).encode(), utc)[1]
     assert len(large)<=weather.MAX_PACKET and large.count(b"X"*1277+b"...\0")==32
-    assert len(packets[1]) == 10+4*114 and b"OLD" not in packets[1]
-    assert struct.unpack_from(">d", packets[1], 34)[0] == 472.9
-    assert [struct.unpack_from(">H", packets[1], 58+114*i)[0] for i in range(4)] == [24,24,65535,0]
+    assert len(packets[1]) == 10+6*114 and b"OLD" not in packets[1]
+    # DSN Now reports NaN for individual readings even on active links.
+    assert weather.decode(weather.DSN, dsn.replace('"NaN"', '""').encode(), utc)[1] == packets[1]
+    assert [struct.unpack_from(">dd", packets[1], 34+114*i) for i in range(4)] == [
+        (472.9, -150), (0, 18), (-1, -120), (0, -1000)]
+    assert [struct.unpack_from(">H", packets[1], 58+114*i)[0] for i in range(6)] == [24,24,280,280,65535,0]
+    for value in ("Infinity", "-2", "1e13", "bad"):
+        try:
+            weather.decode(weather.DSN, dsn.replace('dataRate="NaN"', f'dataRate="{value}"').encode(), utc)
+        except ValueError:
+            continue
+        raise AssertionError(f"Invalid DSN rate accepted: {value}")
     assert b"Engineering Upgrades" in packets[1]
     assert len(packets[2]) == 114 and packets[2][73:82] == b"2026-293A"
     assert struct.unpack_from(">HH", packets[3], 5) == (113,3503) and packets[3][-8:-4] == b"\xff"*4

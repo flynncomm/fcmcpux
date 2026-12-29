@@ -82,8 +82,12 @@ Sky shows where to look, the next rise, peak and set in UTC, and a
 
 Open [**Launch**](examples/observatory/README.md#launch) for worldwide
 launch reports, planned milestones, recent orbits and a Falcon 9 webcast
-replay. [**DSN**](examples/observatory/README.md#deep-space-network) shows
-NASA antenna activity, pointing angles and calculated one-way light times.
+replay.
+
+In [**DSN**](examples/observatory/README.md#deep-space-network), choose
+Goldstone, Madrid or Canberra and select a signal to see the antenna's
+pointing angles, data rate and power. A missing rate or power reading
+leaves the other measurements visible. [NASA reports and calculated light times](examples/observatory/MISSIONS.md#nasa-deep-space-network)
 
 Open [**Signal**](examples/observatory/README.md#signal) to explore solar
 radio observations from e-CALLISTO in a 3D waterfall or 2D spectrogram.
@@ -501,7 +505,7 @@ the same path for a fresh comparison.
 `make -j4 package` creates `build/fcmcpux-sdk.tar.gz` and its `.sha256`
 file. `make -j4 check-sdk` also unpacks it outside the checkout, compiles
 C and C++ consumers, moves the signed app and tests upgrades. Share the files
-from that `BUILD`. Older copies under `dist/` are independent of this build.
+from that `BUILD`. The packages in `dist/` are separate snapshots.
 The SDK requires a 1:1 canvas. Use a separate `BUILD` for
 `FCM_CANVAS_2X` and adaptive Observatory builds. Successful
 main-branch CI builds save the pair as a workflow artifact. From a directory

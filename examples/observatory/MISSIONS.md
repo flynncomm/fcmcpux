@@ -123,8 +123,9 @@ The status alone cannot establish spacecraft health.
   directions and simultaneous receivers. A dish with no active signals
   can still report pointing angles, activity and wind in km/h. A blank
   wind field is unavailable; a reported zero is displayed as zero.
-  Rates are bits per second with decimal
-  prefixes. A dash means no positive rate or no reported measurement.
+  Rates are bits per second with decimal prefixes. A dash means no
+  positive rate or no reported measurement. If NASA marks a rate or
+  power reading as `NaN`, the link and its other readings remain visible.
   [DSN Now's units](https://eyes.nasa.gov/apps/dsn-now/javascripts/main.js)
   are kW for transmitted power and dBm for received power.
 - The DSN feed often omits valid ranging data. For supported negative

@@ -71,10 +71,20 @@ up to 24 hours. Check its UTC timestamp before relying on a launch time.
 **Canberra**, then select a dish and signal. A pulsing beam shows the
 direction of the selected transmission. **Dish** switches to the reflector
 view. Drag to rotate the camera and use **Reset** to face north. **Freeze**
-stops the pulses and continuous spin while reports keep updating. The
-card includes antenna activity and wind in km/h when reported. The distance and one-way
-light time use a separate Earth-centered JPL Horizons calculation when
-available. See [sources, refresh intervals and limits](MISSIONS.md).
+stops the pulses and continuous spin while reports keep updating.
+
+In Studio and Android builds from this source, `--` marks a missing
+measurement or a zero data rate. An active downlink can still show
+received power when its rate is missing. **No active link** means the
+dish has no active signals in that report. You can still see its
+pointing angles, activity and wind in km/h when reported.
+
+Check the report age in the upper right. **Unavailable** means the first
+report failed to load. Leave **DSN** open to retry after one minute.
+Observatory marks a report **Stale** and hides its readings if the
+timestamp is over 45 seconds old or more than 5 seconds ahead of the
+device clock. Distance and one-way light time come from a separate
+JPL Horizons calculation. [Sources and limits](MISSIONS.md#nasa-deep-space-network)
 
 ## Satellite tracking
 

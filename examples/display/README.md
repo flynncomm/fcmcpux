@@ -56,8 +56,10 @@ and includes USGS WRS-2 scenes for Landsat. See the
 Its **Sky** tab includes an offline chart and a rotatable comparison of
 galactic and solar planes. See `examples/observatory/SKY.md` for catalog
 credits and the separate CC BY-SA 4.0 data license.
-[Launch and DSN](../observatory/MISSIONS.md) show launch schedules, recent
-orbits, an archived Falcon 9 flight and NASA antenna reports.
+[Launch](../observatory/MISSIONS.md) shows launch schedules, recent
+orbits and an archived Falcon 9 flight.
+[DSN](../observatory/README.md#deep-space-network) shows NASA antenna
+reports and keeps active signals visible when a rate or power reading is missing.
 [Signal](../observatory/README.md#signal) replays e-CALLISTO solar radio
 observations, including a catalogued Type III burst from Birr, Ireland.
 The [Scope charts](../observatory/README.md#scope) show predicted satellite

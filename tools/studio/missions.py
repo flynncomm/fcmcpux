@@ -281,6 +281,11 @@ def angle(s, limit):
     return math.floor(value*10+.5)
 
 
+def signal_reading(value, missing):
+    # DSN Now can report a missing reading as "NaN" on an active link.
+    return missing if not value or value == "NaN" else float(value)
+
+
 def network(data, resolve=None):
     text = data.decode("utf-8")
     if "<!" in text or len(text) > 65536:
@@ -320,8 +325,8 @@ def network(data, resolve=None):
             direction = 1 if signal.tag == "downSignal" else 2
             code = field(signal.get("spacecraft"), 12)
             band = field(signal.get("band"), 5)
-            rate = float(signal.get("dataRate") or -1)
-            power = float(signal.get("power") or -1000)
+            rate = signal_reading(signal.get("dataRate"), -1)
+            power = signal_reading(signal.get("power"), -1000)
             target = -int(signal.get("spacecraftID") or 0)
             if not (code[0] and -1 <= rate <= 1e12 and -1000 <= power <= 10000):
                 raise ValueError("Invalid DSN link")

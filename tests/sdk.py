@@ -43,7 +43,9 @@ def display_kit(work, version):
     run("tar", "-xzf", name, cwd=work)
     kit = work / "fcmcpux-display"
     run("shasum", "-a", "256", "-c", "SHA256SUMS", cwd=kit)
-    assert "](examples/observatory/README.md#observer-location)" in (kit / "README.md").read_text()
+    guide = (kit / "README.md").read_text()
+    for section in ("observer-location", "deep-space-network"):
+        assert f"](examples/observatory/README.md#{section})" in guide
     meta = json.loads((kit / "manifest.json").read_text())
     assert meta["version"] == version and meta["protocol"] == 1 and meta["packet_bytes"] == 64
     for path in ("nucleo/main.c", "nucleo/Makefile", "nucleo/memory.ld", "p4/main/panel.c", "p4/main/batch.h",
