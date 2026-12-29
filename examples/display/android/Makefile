@@ -15,7 +15,7 @@ showcase:
 	python3 -B apk.py showcase $(BOX2D) $(BOX2D_SHA)
 
 observatory:
-	python3 -B apk.py observatory
+	$(ROOT)/fcm build
 
 check-release:
 	python3 -B apk.py check-release

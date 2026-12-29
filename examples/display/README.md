@@ -43,13 +43,13 @@ For the standalone Android app, follow the
 The Studio test builds below use their own application ID and signing key.
 
 Run `./fcm dev` in the repository or the extracted kit to edit a C scene
-with live preview. [Observatory](../observatory/README.md) defaults to a
-1200 × 540 RGB565 canvas, antialiased geometry, stroke lettering, five
-themes and an optional USB link. Build the default APK with
-`make -C examples/display/android observatory` using the Android tools
-below. For 2400 × 1080 with [Vulkan globe acceleration](../observatory/README.md#on-an-android-phone),
-run `./fcm build --render-scale 2`. Observatory has its own app ID and can
-coexist with Showcase.
+with live preview. [Observatory](../observatory/README.md) uses a
+1200 × 540 RGB565 canvas in Studio, antialiased geometry, stroke lettering,
+five themes and an optional USB link. With the Android tools below,
+`./fcm build` and `make -C examples/display/android observatory` build
+the 2400 × 1080 test APK with [Vulkan globe acceleration](../observatory/README.md#on-an-android-phone).
+Use `./fcm build --render-scale 1` for 1200 × 540. Observatory has its own
+app ID and can coexist with Showcase.
 Its **Orbit** tab tracks selected spacecraft using CelesTrak elements
 and includes USGS WRS-2 scenes for Landsat. See the
 [Orbit calculations and credits](../observatory/ORBIT.md).

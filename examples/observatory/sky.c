@@ -868,7 +868,7 @@ static void search(Buttons *buttons, SkyView *v, const FcmTheme *t, const Horizo
             }
             uint32_t bg=hit?t->secondary:t->panel;
             fcm_box(c,x+3,y+3,55,72,7,bg,bg,.78f);
-            center(c,x+30,y+31,16,row?t->text:t->accent,key);
+            obs_caption(c,x+30,y+39,55,16,row?t->text:t->accent,ICON_NONE,key);
         }
     }
     fit(c,546,92,372,18,t->accent,*v->query?v->query:"NAME OR ID");
@@ -1033,7 +1033,8 @@ static void overlay(FcmStage *s, SkyView *v, const FcmTheme *t, const Horizon *l
         uint32_t ink=v->hidden[i] ? t->muted : colors[i];
         sky_panel(c,t,x,72,181,37,7,t->panel);
         fcm_circle(c,x+18,90,5,v->hidden[i]?1.5f:10,ink,1);
-        label(c,x+33,85,11,ink,planes[i]);
+        float height=obs_caption_height(11);
+        label(c,x+33,90-height/2,height,ink,planes[i]);
     }
     sky_panel(c,t,949,72,206,37,8,t->panel);
     obs_caption(c,1052,90,206,12,t->text,v->compare?ICON_STARS:ICON_LAYERS,
@@ -1041,7 +1042,7 @@ static void overlay(FcmStage *s, SkyView *v, const FcmTheme *t, const Horizon *l
     for (int i=0; i<SKY_FILTERS; ++i) {
         int x=LEFT+i*129;
         sky_panel(c,t,x,429,123,36,7,v->filter==i ? t->accent : t->panel);
-        center(c,x+61,442,11,v->filter==i ? t->background : t->text,filters[i]);
+        obs_caption(c,x+61,447,123,11,v->filter==i ? t->background : t->text,ICON_NONE,filters[i]);
     }
     if (v->compare) {
         fcm_profile(s,"Disk comparison");

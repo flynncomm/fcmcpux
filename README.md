@@ -107,7 +107,7 @@ disable network requests.
 The [Studio guide](examples/observatory/README.md) covers the optional
 Motorola USB preview, standalone ARM64 app, creating your own scene,
 recording gestures and comparing rendered frames. The native app and the
-preview share the C scene. On Android, `./fcm build --render-scale 2` draws
+preview share the C scene. On Android, `./fcm build` now draws Observatory
 at 2400 × 1080 and uses [Vulkan for the globe and weather grids](examples/observatory/README.md#on-an-android-phone)
 on supported devices. Studio is included in the display source kit.
 

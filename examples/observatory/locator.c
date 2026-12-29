@@ -294,7 +294,7 @@ static void filters(FcmStage *s, SiteEditor *edit)
         bool on=edit->filter==i;
         uint32_t bg=on?t->accent:t->panel;
         fcm_box(c,x,78,62,42,7,bg,bg,1);
-        text(c,x+31-fcm_text_width(names[i],10,1)/2,94,10,on?t->background:t->text,names[i]);
+        obs_caption(c,x+31,99,62,10,on?t->background:t->text,ICON_NONE,names[i]);
     }
     if (fcm_region(s,"US ZIP",750,405,230,50)&FCM_PRESS) {
         edit->zip[0]=0;
@@ -302,7 +302,8 @@ static void filters(FcmStage *s, SiteEditor *edit)
         edit->pending=false;
     }
     fcm_box(c,750,405,230,50,8,t->panel,t->panel,1);
-    text(c,765,424,12,t->text,"US ZIP");
+    float h=obs_caption_height(12);
+    text(c,765,430-h/2,h,t->text,"US ZIP");
     text(c,857,422,15,t->accent,"-----  >");
 }
 

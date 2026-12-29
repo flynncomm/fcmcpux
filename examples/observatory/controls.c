@@ -198,15 +198,16 @@ void obs_caption(FcmCanvas *c, float cx, float cy, int width, int size, uint32_t
     /* Limit the gap on compact buttons such as Dish. Leave six units on
      * each side and keep the symbol at full size when fitting long labels. */
     float gap=fminf(7*k,width*.07f), space=icon==ICON_NONE ? 0 : symbol*k+gap;
-    float room=width-space-12, h=size, tracking=size==12 ? 1.6f : 1;
-    float text=fcm_text_width(label,h,tracking);
-    while (text>room) {
+    float room=width-space-12, h=size;
+    float tracking=icon!=ICON_NONE && size==12 ? 1.6f : 1;
+    while (fcm_text_width(label,h,tracking)>room) {
         if (tracking>1) tracking=1;
         else if (h>10) h-=.5f;
         else if (tracking>.5f) tracking=.5f;
         else break;
-        text=fcm_text_width(label,h,tracking);
     }
+    h=obs_caption_height(h);
+    float text=fcm_text_width(label,h,tracking);
     int side=icon==ICON_NEXT ? 1 : -1;
     if (icon!=ICON_NONE) draw((Pen){c,cx+side*(text+gap)/2,cy,k,ink},icon);
     fcm_label(c,cx-(text+side*space)/2,cy-h/2,h,fmaxf(1.35f,h*.125f),tracking,ink,label);

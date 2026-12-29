@@ -48,12 +48,12 @@ up to 24 hours. Check its UTC timestamp before relying on a launch time.
   reports. Choose a report to read it, **Overview** to see the description
   again, or **Back** to return to the previous view.
 - Tap **Videos** or **Live video** and choose a YouTube title. In Studio
-  and Android builds from this source, tap **Play** when it appears to watch
+  and Observatory 1.1.0 or later, tap **Play** when it appears to watch
   alongside the mission. **Close** returns to the full launch view.
   If Android can't reach YouTube, check your connection and tap **Retry**
   to reload the same video. **Open on YouTube** is available while the
-  player loads. X and Weibo Live open externally, as do all video links
-  in the published Android 1.0.1 app.
+  player loads. X and Weibo Live open externally. Android versions 1.0.0
+  and 1.0.1 of Observatory open all video links externally.
 - **Plan** shows scheduled milestones. Tap a step or drag across the
   diagram or lower bar to inspect the planned offset from T-0.
 - **Objects** looks up recently catalogued objects by launch designator.
@@ -451,6 +451,11 @@ The three package IDs have separate storage and can coexist. All Studio
 scenes share one test installation. Display and Showcase replace each
 other. The standalone release has its own version and signing identity.
 
+Observatory 1.1.0 (version code `10100`) adds [in-app mission videos](#launch)
+and pairs line icons with smaller labels on the tabs and controls. Tap
+anywhere on a button, including its icon or label. Updating from 1.0.x
+keeps your settings and converts saved Sky selections to catalog IDs.
+
 ### Install the signed APK
 
 1. On the phone, sign in to GitHub with an account that can read this
@@ -458,8 +463,8 @@ other. The standalone release has its own version and signing identity.
    and choose the latest **Observatory** release.
 2. Under **Assets**, download `Observatory-<version>-arm64-v8a.apk`.
    To verify the download on a Mac, put the APK and its `.sha256` file
-   in the same folder. Run `shasum -a 256 -c Observatory-1.0.1-arm64-v8a.apk.sha256`
-   there, replacing `1.0.1` with the version you downloaded. Look for `OK`.
+   in the same folder. Run `shasum -a 256 -c Observatory-1.1.0-arm64-v8a.apk.sha256`
+   there, replacing `1.1.0` with the version you downloaded. Look for `OK`.
 3. Open the APK from Downloads. Android may ask you to allow installs
    from the app that opened the file. Review the source, tap **Install**
    and revoke that app's installation permission afterward.
@@ -518,11 +523,11 @@ phone=REPLACE_WITH_SERIAL
 ./fcm dev -s "$phone"
 ```
 
-For the Moto G Power's full landscape resolution, run `./fcm build --render-scale 2`
-before deploying. This draws the bundled Observatory scene at 2400 × 1080,
-including the globe and text. The default `./fcm build` uses 1200 × 540.
-Both builds use the same app ID and touch coordinates. USB preview still
-receives 1200 × 540 frames from Studio.
+`./fcm build` draws the bundled Observatory scene at 2400 × 1080 by
+default, the Moto G Power's full landscape resolution. This is the same
+as `./fcm build --render-scale 2`. Use `./fcm build --render-scale 1` for
+1200 × 540. Both builds use the same app ID and touch coordinates.
+Custom scenes and the USB preview stay at 1200 × 540.
 
 The release and 2× build use Vulkan compute for the Launch, DSN, Orbit, Weather and location globes.
 The GPU projects the land mask, shades the disk and blends the aurora or
@@ -549,7 +554,7 @@ fails, the app renders the globe in C for the rest of that activity.
 Check the `Observatory` log tag for the selected path. GPU floating-point
 rounding can change individual pixels, especially along coastlines. For
 CPU reference pixels or a build without Vulkan, use
-`./fcm build --render-scale 2 --cpu-only`.
+`./fcm build --cpu-only`.
 
 `-t TRANSPORT_ID` also works. The transport ID can change on reconnect.
 `deploy` installs the last built `examples/display/android/build/Observatory.apk`
@@ -584,7 +589,7 @@ Keep `com.flynncomm.observatory` and its signing certificate stable. Change
 `version` in [android/release.json](android/release.json) before each new
 publication. Use `major.minor.patch` with a major version from 1 to 99,999
 and minor and patch versions from 0 to 99. Omit leading zeroes. The Android
-version code is `major × 10000 + minor × 100 + patch` (1.0.1 → 10001).
+version code is `major × 10000 + minor × 100 + patch` (1.1.0 → 10100).
 Increase it for every update, including a rollback built from older sources.
 The offline tests check [published versions and digests](android/published.json).
 Signing requires a higher version than every entry and refuses to overwrite

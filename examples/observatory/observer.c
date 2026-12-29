@@ -179,7 +179,8 @@ static void keypad(FcmStage *s, SiteEditor *edit)
         if (ev&FCM_PRESS) key(edit,keys[i]);
         uint32_t bg=ev&FCM_HIT ? t->secondary : t->panel;
         fcm_box(c,x,y,93,71,9,bg,bg,1);
-        text(c,x+46-fcm_text_width(names[i],21,1)/2,y+25,21,i==9?t->accent:t->text,names[i]);
+        float h=obs_caption_height(21);
+        text(c,x+46-fcm_text_width(names[i],h,1)/2,y+35.5f-h/2,h,i==9?t->accent:t->text,names[i]);
     }
     if (obs_action(s,ICON_BACKSPACE,"Delete",1050,81,100,71)) key(edit,'D');
     if (obs_action(s,ICON_CLOSE,"Clear",1050,159,100,71)) key(edit,'C');
@@ -198,7 +199,7 @@ static void keypad(FcmStage *s, SiteEditor *edit)
         }
         return;
     }
-    if (fcm_button(s,edit->field?"Lat":"Lon",1050,237,100,71)) {
+    if (obs_action(s,ICON_NONE,edit->field?"Lat":"Lon",1050,237,100,71)) {
         edit->field^=1;
         edit->replace=true;
     }

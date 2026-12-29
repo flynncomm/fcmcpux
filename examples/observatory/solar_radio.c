@@ -391,7 +391,7 @@ void radio_view(FcmStage *s, SolarRadio *v, Weather *w, const FcmTheme *t)
     char speed[32];
     snprintf(speed,sizeof speed,"REPLAY %.0fX",15*(double)s->speed);
     fcm_box(c,917,11,113,40,7,t->panel,t->panel,1);
-    center(c,974,26,10,t->accent,speed);
+    obs_caption(c,974,31,113,10,t->accent,ICON_NONE,speed);
     obs_button(c,t,1041,11,108,40,s->paused?ICON_PLAY:ICON_PAUSE,s->paused?"Play":"Hold",s->paused);
     panel(s,v,loaded?r:NULL,t);
     if (loaded) plot(s,v,r,w,t);

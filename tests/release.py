@@ -93,7 +93,11 @@ with tempfile.TemporaryDirectory(prefix="release-test-") as tmp:
     attr = "{http://schemas.android.com/apk/res/android}"
     doc = ET.parse(apk.release_manifest(android, work, info))
     assert doc.getroot().get("package") == "com.flynncomm.observatory"
+    assert doc.getroot().get(attr+"versionName") == version
     assert doc.getroot().get(attr+"versionCode") == str(apk.version_code(version))
+    assert doc.find("uses-sdk").get(attr+"minSdkVersion") == "26"
+    assert doc.find("uses-sdk").get(attr+"targetSdkVersion") == "35"
+    assert doc.find("application").get(attr+"label") == "Observatory"
     assert doc.find("application").get(attr+"allowBackup") == "false"
     assert doc.find("application").get(attr+"icon") == "@mipmap/observatory"
     assert doc.find("application").get(attr+"fullBackupContent") == "false"

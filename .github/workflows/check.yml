@@ -39,8 +39,9 @@ jobs:
           make -C examples/display/android check-release
           make -j4 BUILD=build/observatory-2x CPPFLAGS=-DFCM_CANVAS_2X test-canvas
           make -j4 BUILD=build/globe CPPFLAGS="-DFCM_CANVAS_2X -DFCM_GLOBE_VULKAN" test-canvas
-          ./fcm build --render-scale 2 --cpu-only
-          ./fcm build --render-scale 2
+          ./fcm build --render-scale 1
+          ./fcm build --cpu-only
+          ./fcm build
           ./fcm new "$RUNNER_TEMP/Meter"
           ./fcm build --app "$RUNNER_TEMP/Meter"
   build:

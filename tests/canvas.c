@@ -243,7 +243,20 @@ static void control_icons(void)
         int inset=(W-cases[i].width*RASTER_SCALE)/2;
         assert(left>=inset+4*RASTER_SCALE && right<W-inset-4*RASTER_SCALE);
         assert(abs(left+right-W)<=3*RASTER_SCALE);
-        assert(right-left>=(fcm_text_width(cases[i].label,10,.5f)+12)*RASTER_SCALE);
+        assert(right-left>=(fcm_text_width(cases[i].label,8,.5f)+12)*RASTER_SCALE);
+    }
+    /* Compare a labeled control to its full-size standalone icon and smaller
+     * lettering. "Play" fits at 11 normally and 10 with tight spacing. */
+    for (int tight=0; tight<=1; ++tight) {
+        int width=tight?60:90;
+        float h=tight?8:9, tracking=tight?.5f:1;
+        float text=fcm_text_width("Play",h,tracking), gap=width*.07f;
+        memset(pixels,0,sizeof pixels);
+        obs_caption(&s.canvas,48,20,width,11,0xffffff,ICON_PLAY,"Play");
+        obs_caption(&s.canvas,144-(text+gap)/2,20,width,11,0xffffff,ICON_PLAY,"");
+        fcm_label(&s.canvas,144+(12+gap-text)/2,20-h/2,h,1.35f,tracking,0xffffff,"Play");
+        for (int y=0; y<H; ++y)
+            assert(!memcmp(pixels+y*W,pixels+y*W+W/2,W/2*sizeof *pixels));
     }
     /* The icon and text are one hit target, inspected at the original call. */
     for (int inspect=0; inspect<=1; ++inspect) {

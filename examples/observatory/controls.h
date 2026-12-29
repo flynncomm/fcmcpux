@@ -17,6 +17,9 @@ typedef struct {
     ObsIcon icon;
 } ObsChoice;
 
+/* Apply after fitting the label. Icons and button geometry use the design size. */
+static inline float obs_caption_height(float size) { return size-2; }
+
 /* Center the symbol and label as one unit. The caller owns the background
  * and hit region, including the translucent panels on the star chart. */
 void obs_caption(FcmCanvas *c, float cx, float cy, int width, int size, uint32_t ink,

@@ -67,7 +67,7 @@ def display_kit(work, version):
     assert "engine.py" in run("make", "-n", "freedoom-host", cwd=android)
     assert "--serial" in run(sys.executable, "-B", "usb.py", "--help", cwd=android)
     assert "PASS: Android" in run("make", "check", cwd=android)
-    assert "apk.py observatory" in run("make", "-n", "observatory", cwd=android)
+    assert "/fcm build" in run("make", "-n", "observatory", cwd=android)
     assert "release" in run("./fcm", "--help", cwd=kit)
     for item in ("examples/observatory/android/WeatherFeeds.java", "examples/observatory/android/Contacts.java",
                  "examples/observatory/preferences.h", "examples/observatory/android/Viewport.java",

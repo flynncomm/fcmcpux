@@ -635,8 +635,8 @@ def main():
         if name != "deploy":
             p.add_argument("--app", type=Path, default=rt.DEFAULT_APP, help="C source or project directory (default: Observatory)")
         if name == "build":
-            p.add_argument("--render-scale", type=int, default=1, choices=(1, 2),
-                           help="standalone Observatory: 1 = 1200x540 (default), 2 = 2400x1080")
+            p.add_argument("--render-scale", type=int, choices=(1, 2),
+                           help="1 = 1200x540 (custom scenes), 2 = 2400x1080 (Observatory default)")
             p.add_argument("--cpu-only", action="store_true",
                            help="omit Vulkan globe acceleration from a 2x Observatory build")
         if name in ("dev", "inspect", "deploy"):
@@ -675,9 +675,11 @@ def main():
             subprocess.run([sys.executable, "-B", "apk.py", "verify-release", args.evidence.resolve(strict=True)],
                            check=True, cwd=rt.ANDROID)
         elif args.command == "build":
-            mode = "observatory-2x" if args.render_scale == 2 else "observatory"
-            if args.cpu_only and args.render_scale == 2:
-                mode = "observatory-2x-cpu"
+            # Custom scenes can write raw pixels with a fixed 1200-pixel stride.
+            scale = args.render_scale or (2 if args.app == rt.DEFAULT_APP else 1)
+            mode = "observatory"
+            if scale == 2:
+                mode = "observatory-2x-cpu" if args.cpu_only else "observatory-2x"
             subprocess.run([sys.executable, "-B", "apk.py", mode, args.app],
                            check=True, cwd=rt.ANDROID)
         elif args.command == "deploy":

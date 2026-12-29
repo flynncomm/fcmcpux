@@ -275,7 +275,7 @@ static void doppler(FcmStage *s, Scope *v, Tracking *o, Weather *w, Site site, c
     obs_button(c,t,44,411,153,44,ICON_NEXT,buf,false);
     snprintf(buf,sizeof buf,"%.3f MHZ",tracking_mhz(o));
     fcm_box(c,202,411,167,44,7,t->panel,t->panel,1);
-    center(c,285,417,9,t->accent,tracking_reference(o));
+    obs_caption(c,285,421.5f,167,9,t->accent,ICON_NONE,tracking_reference(o));
     obs_caption(c,285,440,167,11,t->text,ICON_NEXT,buf);
     tracking_prepare(o,w,site,s->paused);
     double age=(o->now-o->model.elements.epoch)/3600;

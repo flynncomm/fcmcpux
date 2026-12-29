@@ -1595,6 +1595,17 @@ with tempfile.TemporaryDirectory(prefix="Studio test ") as tmp:
     run("new", folder, fails=True)
     assert "required" in run("deploy", fails=True)
     path, recording = folder / "app.c", folder / "touch.jsonl"
+    for flags, mode, scene in [
+            ([], "observatory-2x", rt.DEFAULT_APP),
+            (["--app", str(rt.SCENE)], "observatory-2x", rt.DEFAULT_APP),
+            (["--render-scale", "1"], "observatory", rt.DEFAULT_APP),
+            (["--render-scale", "2"], "observatory-2x", rt.DEFAULT_APP),
+            (["--cpu-only"], "observatory-2x-cpu", rt.DEFAULT_APP),
+            (["--app", str(folder)], "observatory", path.resolve())]:
+        with patch.object(sys, "argv", ["fcm", "build", *flags]), patch.object(subprocess, "run") as build:
+            studio.main()
+            build.assert_called_once_with([sys.executable, "-B", "apk.py", mode, scene],
+                                          check=True, cwd=rt.ANDROID)
     assert project.load(path) == project.Project((), (), True)
     assert "PASS: Meter" in run("test", "--app", folder)
     for bad in (["../other.c"], ["app.c"], ["x.c", "x.c"], ["bad.h"], "x.c"):

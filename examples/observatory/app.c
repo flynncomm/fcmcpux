@@ -530,7 +530,8 @@ static void weather_view(FcmStage *s, MapView *m, const FcmTheme *t, Weather *w,
         int x = 57+109*i;
         uint32_t bg = layer==i ? t->accent : t->panel;
         fcm_box(c,x,116,101,37,7,bg,bg,1);
-        type(c,x+51-fcm_text_width(layers[i],10,1.6f)/2,130,10,
+        float h=obs_caption_height(10);
+        type(c,x+51-fcm_text_width(layers[i],h,1.6f)/2,134.5f-h/2,h,
              layer==i ? t->background : t->text,layers[i]);
     }
     type(c,62,178,24,t->text,titles[layer]);
@@ -809,7 +810,8 @@ static void footer(FcmStage *s, const FcmTheme *t, Observatory *o, unsigned now)
     if (sky) sky_panel(c,t,959,485,190,40,9,t->panel);
     else fcm_box(c,959,485,190,40,9,t->panel,t->panel,1);
     disc(c,979,505,4,usb ? t->accent : t->muted,1);
-    fcm_label(c,993,500,11,1.45f,1,usb ? t->accent : t->text,
+    float h=obs_caption_height(11);
+    fcm_label(c,993,505-h/2,h,1.45f,1,usb ? t->accent : t->text,
               usb ? "USB / DISCONNECT" : s->input.studio ? "STUDIO / LOCAL" : "USB / STUDIO");
 #elif defined(OBSERVATORY_RELEASE)
     if (sky) sky_panel(c,t,959,485,190,40,9,t->panel);
@@ -817,7 +819,8 @@ static void footer(FcmStage *s, const FcmTheme *t, Observatory *o, unsigned now)
     fcm_box(c,981,498,19,13,2,t->accent,t->accent,1);
     fcm_box(c,983,500,15,9,1,t->panel,t->panel,1);
     hair(c,985,513,11,t->accent,1);
-    type(c,1014,500,11,t->text,"Display");
+    float h=obs_caption_height(11);
+    type(c,1014,505-h/2,h,t->text,"Display");
     type(c,1090,501,9,t->muted,OBSERVATORY_RELEASE);
 #endif
 }
