@@ -3,6 +3,9 @@
 
 #include "fcmcpux_stage.h"
 
+/* Center the navigation panel on row 31 without changing touch regions. */
+enum { OBS_HEADER_TOP=3, OBS_HEADER_BOTTOM=60, OBS_HEADER_HEIGHT=OBS_HEADER_BOTTOM-OBS_HEADER_TOP };
+
 typedef enum {
     ICON_NONE, ICON_ROCKET, ICON_DISH, ICON_STARS, ICON_SATELLITE, ICON_SIGNAL,
     ICON_TRACE, ICON_WEATHER, ICON_PIN, ICON_TRACK, ICON_GLOBE, ICON_PASS,

@@ -15,7 +15,7 @@
 /* The unobstructed chart sets the aim, zoom and label positions.
  * The same projection continues past it to all four display edges. */
 enum { LEFT=384, TOP=116, WIDTH=772, HEIGHT=304, CX=LEFT+WIDTH/2, CY=TOP+HEIGHT/2 };
-enum { HEADER_END=62, FOOTER_Y=473, CARD_X=43, CARD_Y=65, CARD_W=330, CARD_H=402 };
+enum { CHART_TOUCH_Y=62, FOOTER_Y=473, CARD_X=43, CARD_Y=65, CARD_W=330, CARD_H=402 };
 static const uint32_t colors[] = {CYAN,GOLD,ROSE,MINT};
 static const char *const planes[] = {"Milky Way","Ecliptic","Solar equator"};
 static const char *const compass[] = {"N","NNE","NE","ENE","E","ESE","SE","SSE",
@@ -779,7 +779,7 @@ static void gesture(FcmStage *s, SkyView *v)
      * available for panning, but never pick through a control or the card. */
     if (!v->compare) fcm_region(s,"Object card",CARD_X,CARD_Y,CARD_W,CARD_H);
     int ev=v->compare ? fcm_region(s,"Plane model",LEFT,TOP,WIDTH,HEIGHT) :
-                        fcm_region(s,SKY_CHART_REGION,-BLEED,HEADER_END,VIEW_W+2*BLEED,FOOTER_Y-HEADER_END);
+                        fcm_region(s,SKY_CHART_REGION,-BLEED,CHART_TOUCH_Y,VIEW_W+2*BLEED,FOOTER_Y-CHART_TOUCH_Y);
     int x=s->input.touch.x, y=s->input.touch.y;
     if (ev&FCM_PRESS) {
         v->press_x=x;
@@ -1066,7 +1066,7 @@ void sky_view(FcmStage *s, SkyView *v, const FcmTheme *t, const Horizon *local)
     starfield(s,v,t,h,0);
     fcm_profile(s,"Sky controls");
     FcmCanvas *c=&s->canvas;
-    sky_panel(c,t,CARD_X,5,VIEW_W-2*CARD_X,HEADER_END-5,10,t->background);
+    sky_panel(c,t,CARD_X,OBS_HEADER_TOP,VIEW_W-2*CARD_X,OBS_HEADER_HEIGHT,10,t->background);
     sky_panel(c,t,CARD_X,FOOTER_Y,VIEW_W-2*CARD_X,VIEW_H-FOOTER_Y-5,10,t->background);
     if (v->guide || v->search) {
         sky_panel(c,t,CARD_X,CARD_Y,VIEW_W-2*CARD_X,CARD_H,10,t->background);

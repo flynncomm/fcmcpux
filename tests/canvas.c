@@ -778,7 +778,7 @@ static void sky_layers(void)
     void *state=calloc(1,fcm_app.state_size);
     assert(state);
     FcmStage s={0};
-    const FcmTouch touches[]={{358,30,true},{358,30,false},{1102,444,true}};
+    const FcmTouch touches[]={{358,59,true},{358,59,false},{1102,444,true}};
     for (int i=0; i<3; ++i) {
         assert(fcm_begin(&s,view_frame(a),(FcmInput){.touch=touches[i]}));
         fcm_app.frame(&s,state,&weather);
@@ -844,7 +844,11 @@ static void sky_controls(void)
     assert(!v.panned && !v.selected);
     sky_tap(&s,&v,1173,290); /* M2 in the exposed right margin */
     assert(sky_objects[v.selected].messier==2);
-    sky_touch(&s,&v,20,200,true);
+    /* The shorter header leaves the chart's drag boundary at row 62. */
+    sky_touch(&s,&v,20,61,true);
+    sky_touch(&s,&v,150,230,false);
+    assert(!v.panned);
+    sky_touch(&s,&v,20,62,true);
     sky_touch(&s,&v,150,230,false);
     assert(v.panned);
     sky_tap(&s,&v,1091,29);
@@ -1615,6 +1619,24 @@ static void entrances(void)
     s=(FcmStage){0};
     weather.reduce_motion=true;
     assert(!render(&s,state,up) && !memcmp(a,b,sizeof a));
+    /* Measure the settled Orbit tab separately from its underline. */
+    const FcmTheme *t=fcm_theme(s.theme);
+    uint16_t accent=fcm_rgb565(t->accent);
+    int top=57*RASTER_SCALE, bottom=0;
+    for (int y=0; y<57*RASTER_SCALE; ++y) {
+        const uint16_t *row=a+y*RASTER_W;
+        if (y<=3*RASTER_SCALE)
+            assert((row[472*RASTER_SCALE]==fcm_rgb565(t->background))==(y<3*RASTER_SCALE));
+        for (int x=409*RASTER_SCALE; x<535*RASTER_SCALE; ++x) if (row[x]==accent) {
+            if (y<top) top=y;
+            bottom=y+1;
+        }
+    }
+    assert(top<bottom && abs((top-3*RASTER_SCALE)-(60*RASTER_SCALE-bottom))<=1);
+    for (int y=56*RASTER_SCALE; y<62*RASTER_SCALE; ++y) {
+        bool underline=y>=57*RASTER_SCALE && y<60*RASTER_SCALE;
+        assert((a[y*RASTER_W+472*RASTER_SCALE]==accent)==underline);
+    }
     assert(render(&s,state,up));
     weather.reduce_motion=false;
     /* A direct press during a reveal lands on the ordinary hit target. */
@@ -1635,7 +1657,6 @@ static void entrances(void)
      * Constant fields, adjacent labels and the card must stay unchanged. */
     s=(FcmStage){0};
     assert(fcm_begin(&s,view_frame(a),(FcmInput){.seconds=.1f}));
-    const FcmTheme *t=fcm_theme(0);
     fcm_box(&s.canvas,0,0,VIEW_W,VIEW_H,0,0xff0000,0xff0000,1);
     fcm_box(&s.canvas,800,0,400,VIEW_H,0,0x00ffff,0x00ffff,1);
     memcpy(b,a,sizeof a);

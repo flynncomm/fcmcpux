@@ -719,15 +719,16 @@ static void header(FcmStage *s, Observatory *o, const FcmTheme *t, const Weather
 {
     FcmCanvas *c = &s->canvas;
     if (o->page>=0 || o->editor.open) {
-        fcm_box(c,-BLEED,0,VIEW_W+2*BLEED,62,0,t->panel,t->background,.68f);
-        hair(c,43,61,1114,t->muted,.22f);
+        fcm_box(c,-BLEED,OBS_HEADER_TOP,VIEW_W+2*BLEED,OBS_HEADER_HEIGHT,0,t->panel,t->background,.68f);
+        hair(c,43,OBS_HEADER_BOTTOM-1,1114,t->muted,.22f);
     }
-    fcm_circle(c,65,31,12,1.7f,t->accent,1);
-    fcm_line(c,46,39,84,23,1.6f,t->accent,1);
-    disc(c,77,26,3,t->highlight,1);
+    int cy=OBS_HEADER_TOP+OBS_HEADER_HEIGHT/2;
+    fcm_circle(c,65,cy,12,1.7f,t->accent,1);
+    fcm_line(c,46,cy+8,84,cy-8,1.6f,t->accent,1);
+    disc(c,77,cy-5,3,t->highlight,1);
     for (int i=0; i<TAB_COUNT; ++i) {
         uint32_t color = tabs[i].page==o->page ? t->accent : t->muted;
-        obs_caption(c,tabs[i].x+tabs[i].width/2,31,tabs[i].width,12,color,tabs[i].icon,tabs[i].name);
+        obs_caption(c,tabs[i].x+tabs[i].width/2,cy,tabs[i].width,12,color,tabs[i].icon,tabs[i].name);
     }
     fcm_profile(s,"Clock and indicator");
     float previous = o->tab.value;
@@ -739,7 +740,7 @@ static void header(FcmStage *s, Observatory *o, const FcmTheme *t, const Weather
         o->tab = (FcmSpring){target,0};
         x = o->tab.value;
     }
-    fcm_box(c,(int)roundf(x)-47,59,94,3,1,t->accent,t->accent,1);
+    fcm_box(c,(int)roundf(x)-47,OBS_HEADER_BOTTOM-3,94,3,1,t->accent,t->accent,1);
     if (o->page<0 || o->page==2 || o->editor.open) return;
     if (o->page==0) {
         tracking_header(c,&o->tracking,t);
