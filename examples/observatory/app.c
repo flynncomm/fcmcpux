@@ -2,6 +2,7 @@
  * Weather uses timestamped NOAA products and a computed solar position.
  * Sky uses the offline J2000 catalog described in SKY.md. */
 #include "state.h"
+#include "controls.h"
 #ifdef FCM_GLOBE_VULKAN
 #include "android/globe.h"
 #endif
@@ -262,8 +263,7 @@ static void globe(FcmStage *s, Observatory *o, const FcmTheme *t, const Weather 
     Nearby cities[PLACE_ROWS];
     int count=o->manual ? place_cities(c,o->earth,EARTH_X,EARTH_Y,r,cities) : 0;
     tracking_globe(c,&o->tracking,t,o->earth,EARTH_X,EARTH_Y,r);
-    fcm_box(c,995,91,154,45,8,t->panel,t->panel,1);
-    type(c,1010,108,10,t->text,"FIND SATELLITE");
+    obs_button(c,t,995,91,154,45,ICON_SATELLITE,"Find satellite",false);
     if (o->site.active) site_marker(c,o->site,longitude,tilt,EARTH_X,EARTH_Y,r);
     globe_sight(c,t,EARTH_X,EARTH_Y,o->spin.centered);
     orbit_label(c,t,431,91,10,t->muted,o->manual?"EARTH / MANUAL":"EARTH / AUTO");
@@ -281,15 +281,13 @@ static void globe(FcmStage *s, Observatory *o, const FcmTheme *t, const Weather 
             snprintf(buf,sizeof buf,strlen(name)>21?"%.18s...":"%s",name);
             orbit_label(c,t,431,375,10,t->accent,buf);
         }
-        fcm_box(c,430,402,143,50,8,t->panel,t->panel,1);
-        type(c,452,421,12,t->text,"AUTO SPIN");
+        obs_button(c,t,430,402,143,50,ICON_SPIN,"Auto spin",false);
     }
     snprintf(buf,sizeof buf,"%.3f %c",fabs(o->earth.lat),o->earth.lat<0?'S':'N');
     orbit_label(c,t,1147-fcm_text_width(buf,12,1.6f),350,12,t->text,buf);
     snprintf(buf,sizeof buf,"%.3f %c",fabs(o->earth.lon),o->earth.lon<0?'W':'E');
     orbit_label(c,t,1147-fcm_text_width(buf,12,1.6f),374,12,t->text,buf);
-    fcm_box(c,995,402,154,50,8,t->accent,t->accent,1);
-    type(c,1017,421,12,t->background,"USE CENTER");
+    obs_button(c,t,995,402,154,50,ICON_TARGET,"Use center",true);
 }
 
 /* Weather uses wall time, independently of replay and its speed. */
@@ -579,9 +577,11 @@ static void weather_view(FcmStage *s, MapView *m, const FcmTheme *t, Weather *w,
     activity(s,t,w,product);
 }
 
-static const struct { const char *name; int x, width, page; } tabs[] = {
-    {"Launch",92,115,LAUNCH_PAGE}, {"DSN",207,98,NETWORK_PAGE}, {"Sky",305,104,-1},
-    {"Orbit",409,126,0}, {"Signal",535,126,1}, {"Scope",661,126,2}, {"Weather",787,126,3}
+static const struct { const char *name; int x, width, page; ObsIcon icon; } tabs[] = {
+    {"Launch",92,115,LAUNCH_PAGE,ICON_ROCKET}, {"DSN",207,98,NETWORK_PAGE,ICON_DISH},
+    {"Sky",305,104,-1,ICON_STARS}, {"Orbit",409,126,0,ICON_SATELLITE},
+    {"Signal",535,126,1,ICON_SIGNAL}, {"Scope",661,126,2,ICON_TRACE},
+    {"Weather",787,126,3,ICON_WEATHER}
 };
 enum { TAB_COUNT=sizeof tabs/sizeof *tabs };
 
@@ -725,9 +725,8 @@ static void header(FcmStage *s, Observatory *o, const FcmTheme *t, const Weather
     fcm_line(c,46,39,84,23,1.6f,t->accent,1);
     disc(c,77,26,3,t->highlight,1);
     for (int i=0; i<TAB_COUNT; ++i) {
-        const char *name=tabs[i].name;
         uint32_t color = tabs[i].page==o->page ? t->accent : t->muted;
-        type(c,tabs[i].x+tabs[i].width/2-fcm_text_width(name,12,1.6f)/2,25,12,color,name);
+        obs_caption(c,tabs[i].x+tabs[i].width/2,31,tabs[i].width,12,color,tabs[i].icon,tabs[i].name);
     }
     fcm_profile(s,"Clock and indicator");
     float previous = o->tab.value;
@@ -750,9 +749,9 @@ static void header(FcmStage *s, Observatory *o, const FcmTheme *t, const Weather
         if (w->now) utc_label(clock,sizeof clock,"",w->now);
         type(c,929,26,10,t->muted,w->now ? clock : "--:-- UTC");
         if (o->detail.view) {
-            if (o->detail.view!=SCALE_GUIDE && fcm_button(s,"Latest",1041,14,108,35))
+            if (o->detail.view!=SCALE_GUIDE && obs_action(s,ICON_CLOCK,"Latest",1041,14,108,35))
                 o->detail.cursor=0;
-        } else if (fcm_button(s,"Reset",1041,14,108,35)) {
+        } else if (obs_action(s,ICON_RESET,"Reset",1041,14,108,35)) {
             o->map=(MapView){.lon=-85*DEG,.lat=64*DEG};
             if (o->site.active) aim_at(&o->map,o->site);
         }
@@ -781,7 +780,7 @@ static void footer(FcmStage *s, const FcmTheme *t, Observatory *o, unsigned now)
     else if (!o->editor.open) {
         if (sky) sky_panel(c,t,354,485,110,40,8,t->panel);
         else fcm_box(c,354,485,110,40,8,t->panel,t->panel,1);
-        type(c,367,500,11,o->site.active?t->accent:t->text,"Location");
+        obs_caption(c,409,505,110,11,o->site.active?t->accent:t->text,ICON_PIN,"Location");
     }
     if (!o->editor.open && o->page==0) {
         tracking_footer(c,&o->tracking,t);
@@ -793,15 +792,15 @@ static void footer(FcmStage *s, const FcmTheme *t, Observatory *o, unsigned now)
         weather_tabs(s,&o->detail,t,true);
     } else if (!o->editor.open && o->page==3) {
         MapView *m=&o->map;
-        if (fcm_button(s,"North",475,485,90,40)) { m->lat=TAU/4; m->pinned=false; }
-        if (fcm_button(s,"South",574,485,90,40)) { m->lat=-TAU/4; m->pinned=false; }
-        if (fcm_button(s,"Day",673,485,75,40) && now) {
+        if (obs_action(s,ICON_UP,"North",475,485,90,40)) { m->lat=TAU/4; m->pinned=false; }
+        if (obs_action(s,ICON_DOWN,"South",574,485,90,40)) { m->lat=-TAU/4; m->pinned=false; }
+        if (obs_action(s,ICON_SUN,"Day",673,485,75,40) && now) {
             subsolar(now,&m->lon,&m->lat);
             m->pinned=false;
         }
         fcm_profile(s,"Map hint");
         if (o->site.active) {
-            if (fcm_button(s,"My site",758,485,178,40)) aim_at(m,o->site);
+            if (obs_action(s,ICON_PIN,"My site",758,485,178,40)) aim_at(m,o->site);
         } else type(c,774,500,10,t->muted,m->spin.coasting?"TOUCH TO STOP":"DRAG / TAP TO AIM");
     }
 #if FCM_APP_USB_BUTTON

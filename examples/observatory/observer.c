@@ -1,5 +1,6 @@
 /* Observer geometry and coordinate entry. No OS clock, location access or I/O. */
 #include "observer.h"
+#include "controls.h"
 #include "gazetteer.h"
 #include "weather.h"
 #include <stdio.h>
@@ -153,14 +154,14 @@ static void text(FcmCanvas *c, float x, float y, float size, uint32_t ink, const
     fcm_label(c,x,y,size,fmaxf(1.4f,size*.11f),1,ink,str);
 }
 
-static bool action(FcmStage *s, const char *label, bool enabled)
+static bool action(FcmStage *s, ObsIcon icon, const char *label, bool enabled)
 {
     const FcmTheme *t=fcm_theme(s->theme);
     FcmCanvas *c=&s->canvas;
     bool press=enabled && (fcm_region(s,label,993,405,157,50)&FCM_PRESS);
     uint32_t bg=enabled?t->accent:t->panel;
     fcm_box(c,993,405,157,50,9,bg,bg,1);
-    text(c,1071-fcm_text_width(label,14,1)/2,423,14,enabled?t->background:t->muted,label);
+    obs_caption(c,1071,430,157,14,enabled?t->background:t->muted,icon,label);
     return press;
 }
 
@@ -180,8 +181,8 @@ static void keypad(FcmStage *s, SiteEditor *edit)
         fcm_box(c,x,y,93,71,9,bg,bg,1);
         text(c,x+46-fcm_text_width(names[i],21,1)/2,y+25,21,i==9?t->accent:t->text,names[i]);
     }
-    if (fcm_button(s,"Delete",1050,81,100,71)) key(edit,'D');
-    if (fcm_button(s,"Clear",1050,159,100,71)) key(edit,'C');
+    if (obs_action(s,ICON_BACKSPACE,"Delete",1050,81,100,71)) key(edit,'D');
+    if (obs_action(s,ICON_CLOSE,"Clear",1050,159,100,71)) key(edit,'C');
     if (zip) {
         Site result=place_zip(edit->zip);
         bool missing=strlen(edit->zip)==5 && !result.active;
@@ -189,8 +190,8 @@ static void keypad(FcmStage *s, SiteEditor *edit)
         char value[16]="-----";
         memcpy(value,edit->zip,strlen(edit->zip));
         text(c,752,431,18,t->accent,value);
-        if (fcm_button(s,"Back",1050,237,100,71)) edit->panel=SITE_BROWSE;
-        if (action(s,"Show ZIP",result.active)) {
+        if (obs_action(s,ICON_PREV,"Back",1050,237,100,71)) edit->panel=SITE_BROWSE;
+        if (action(s,ICON_PIN,"Show ZIP",result.active)) {
             snprintf(value,sizeof value,"ZIP %s",edit->zip);
             site_fill(edit,result,SITE_CLOSE,value,"APPROXIMATE AREA POINT");
             edit->filter=ALL_PLACES;
@@ -201,7 +202,7 @@ static void keypad(FcmStage *s, SiteEditor *edit)
         edit->field^=1;
         edit->replace=true;
     }
-    if (fcm_button(s,"Done",1050,315,100,71)) edit->panel=SITE_BROWSE;
+    if (obs_action(s,ICON_CHECK,"Done",1050,315,100,71)) edit->panel=SITE_BROWSE;
     text(c,750,416,10,t->muted,"SIGNED DECIMAL DEGREES");
     text(c,750,435,10,t->accent,"NEGATIVE SOUTH / WEST");
 }
@@ -218,7 +219,7 @@ bool site_editor(FcmStage *s, SiteEditor *edit, Site *site, Site aim, Weather *w
         edit->filter=ALL_PLACES;
     }
 
-    bool cancel=fcm_button(s,"Cancel",1041,14,108,35);
+    bool cancel=obs_action(s,ICON_CLOSE,"Cancel",1041,14,108,35);
     text(c,60,87,19,t->text,"OBSERVER LOCATION");
     text(c,60,121,10,t->muted,"TAP A COORDINATE TO EDIT");
     static const char *const fields[]={"Latitude","Longitude"};
@@ -230,12 +231,12 @@ bool site_editor(FcmStage *s, SiteEditor *edit, Site *site, Site aim, Weather *w
             edit->pending=false;
         }
     }
-    if (fcm_button(s,"Address / paste",60,346,290,50)) {
+    if (obs_action(s,ICON_FIND,"Address / paste",60,346,290,50)) {
         edit->ticket=edit->ticket%INT32_MAX+1;
         edit->pending=true;
     }
-    bool clear=site->active && fcm_button(s,"Clear site",60,405,134,50);
-    if (fcm_button(s,"Weather aim",site->active?202:60,405,site->active?148:290,50)) {
+    bool clear=site->active && obs_action(s,ICON_CLOSE,"Clear site",60,405,134,50);
+    if (obs_action(s,ICON_TARGET,"Weather aim",site->active?202:60,405,site->active?148:290,50)) {
         site_fill(edit,aim,SITE_WORLD,"WEATHER AIM","TAP OR DRAG TO MOVE");
         edit->filter=ALL_PLACES;
     }
@@ -268,7 +269,7 @@ bool site_editor(FcmStage *s, SiteEditor *edit, Site *site, Site aim, Weather *w
     text(c,60,287,strlen(label)>26?10:12,preview->active||empty?t->accent:t->highlight,label);
     text(c,60,312,10,t->muted,empty?"OR SELECT A CITY TO ZOOM":
          *edit->detail?edit->detail:"APPLY TO SKY AND WEATHER");
-    bool apply=panel!=SITE_ZIP && action(s,"Apply",preview->active && edit->panel!=SITE_ZIP);
+    bool apply=panel!=SITE_ZIP && action(s,ICON_CHECK,"Apply",preview->active && edit->panel!=SITE_ZIP);
     if (apply || clear || cancel) {
         if (apply) *site=*preview;
         if (clear) *site=(Site){0};

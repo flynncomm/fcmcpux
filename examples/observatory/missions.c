@@ -1,12 +1,15 @@
 /* Launch schedules and DSN antenna reports use wall UTC. The historical
  * booster has a private playhead. Neither follows the held Orbit clock. */
 #include "missions.h"
+#include "controls.h"
 #include <stdio.h>
 #include <time.h>
 
 #define RAD .017453292519943295
 enum { CX=601, CY=253, R=143, LIST=816, ROW=60, ROWS=5 };
-static const char *const modes[]={"Pads","Plan","Objects","F9 replay"};
+static const ObsChoice modes[]={
+    {"Pads",ICON_ROCKET},{"Plan",ICON_LIST},{"Objects",ICON_SATELLITE},{"F9 replay",ICON_RESET}
+};
 static const char *const stations[]={"Goldstone","Madrid","Canberra"};
 static const Site complexes[]={{35.426,-116.89,true},{40.428,-4.25,true},{-35.402,148.982,true}};
 static const char *const states[]={"","GO","TBD","SUCCESS","FAILED","ON HOLD","IN FLIGHT",
@@ -58,13 +61,6 @@ static void wrap(FcmCanvas *c, int x, int y, int h, int cols, int rows, uint32_t
         s+=n;
         if (*s==' ') ++s;
     }
-}
-
-static void button(FcmCanvas *c, const FcmTheme *t, int x, int y, int w, const char *s, bool active)
-{
-    uint32_t bg=active?t->accent:t->panel;
-    fcm_box(c,x,y,w,40,7,bg,bg,1);
-    center(c,x+w*.5f,y+14,11,active?t->background:t->text,s);
 }
 
 static bool press(FcmStage *s, const char *id, int x, int y, int w)
@@ -235,9 +231,9 @@ static void globe(FcmStage *s, const MissionGlobe *g, Site site, const FcmTheme 
         glow(c,p.x,p.y,3,0xc699ff);
         fcm_circle(c,p.x,p.y,7,1.4f,t->text,1);
     }
-    button(c,t,468,423,129,"Recenter",false);
+    obs_button(c,t,468,423,129,40,ICON_TARGET,"Recenter",false);
     bool spinning=g->rotate && !g->paused;
-    button(c,t,605,423,129,spinning?"Stop spin":"Spin",spinning);
+    obs_button(c,t,605,423,129,40,spinning?ICON_PAUSE:ICON_SPIN,spinning?"Stop spin":"Spin",spinning);
 }
 
 static float distance(const FcmStage *s, SkyPoint q)
@@ -281,8 +277,8 @@ static void list_header(FcmCanvas *c, const FcmTheme *t, const char *caption, in
     label(c,LIST+8,85,11,t->accent,caption);
     snprintf(text,sizeof text,"%d / %d",page+1,(count+ROWS-1)/ROWS);
     if (count>ROWS) {
-        button(c,t,LIST,420,70,"<",false);
-        button(c,t,1083,420,70,">",false);
+        obs_button(c,t,LIST,420,70,40,ICON_PREV,"",false);
+        obs_button(c,t,1083,420,70,40,ICON_NEXT,"",false);
     }
     center(c,985,434,11,t->muted,text);
 }
@@ -381,9 +377,9 @@ static void launch_card(FcmStage *s, LaunchView *v, const FcmTheme *t, Weather *
     fit(c,58,293,170,11,t->accent,text);
     if (a->videos) {
         if (fcm_region(s,"Webcasts",230,276,159,42)&FCM_PRESS) w->webcast=v->index+1;
-        snprintf(text,sizeof text,live?"LIVE VIDEO / %d >":"VIDEOS / %d >",a->videos);
+        snprintf(text,sizeof text,live?"LIVE VIDEO / %d":"VIDEOS / %d",a->videos);
         fcm_box(c,238,282,148,32,7,t->panel,t->panel,1);
-        center(c,312,293,10,live?t->highlight:t->accent,text);
+        obs_caption(c,312,298,148,10,live?t->highlight:t->accent,ICON_PLAY,text);
     } else right(c,378,294,10,live?t->highlight:t->muted,
                  live?"WEBCAST LIVE":a->webcast?"VIDEO LISTED":"NO VIDEO LISTED");
     fit(c,58,320,320,12,t->text,*a->site?a->site:"SITE NOT LISTED");
@@ -417,8 +413,8 @@ static void brief(FcmStage *s, LaunchView *v, const FcmTheme *t, const Launch *a
     }
     if (press(s,"Overview",410,420,120)) v->report=v->text_page=0;
     if (press(s,"Back to launch",690,420,105)) v->brief=false;
-    button(c,t,410,420,120,"Overview",!v->report);
-    button(c,t,690,420,105,"Back",false);
+    obs_button(c,t,410,420,120,40,ICON_INFO,"Overview",!v->report);
+    obs_button(c,t,690,420,105,40,ICON_PREV,"Back",false);
     char clock[32], text[80];
     if (a->reports) {
         snprintf(text,sizeof text,"REPORTS / %d",a->reports);
@@ -451,8 +447,8 @@ static void brief(FcmStage *s, LaunchView *v, const FcmTheme *t, const Launch *a
     if (pages>1) {
         if (press(s,"Previous paragraph",536,420,47)) v->text_page=(v->text_page+pages-1)%pages;
         if (press(s,"Next paragraph",637,420,47)) v->text_page=(v->text_page+1)%pages;
-        button(c,t,536,420,47,"<",false);
-        button(c,t,637,420,47,">",false);
+        obs_button(c,t,536,420,47,40,ICON_PREV,"",false);
+        obs_button(c,t,637,420,47,40,ICON_NEXT,"",false);
         snprintf(text,sizeof text,"%d/%d",v->text_page+1,pages);
         center(c,610,434,10,t->muted,text);
     }
@@ -617,7 +613,7 @@ static void objects(FcmStage *s, LaunchView *v, const FcmTheme *t, const Weather
                 int i=0;
                 while (i<m->satellites && !matches(&m->launches[j],&m->objects[i])) ++i;
                 if (i==m->satellites) continue;
-                button(c,t,LIST,307,338,"Latest matched launch",false);
+                obs_button(c,t,LIST,307,338,40,ICON_ROCKET,"Latest matched launch",false);
                 fit(c,LIST+5,363,327,11,t->text,m->launches[j].name);
                 if (press(s,"Latest matched launch",LIST,307,338)) select_launch(v,m,j);
                 break;
@@ -688,12 +684,12 @@ static void objects(FcmStage *s, LaunchView *v, const FcmTheme *t, const Weather
     } else label(c,LIST+5,239,12,t->highlight,"NO CURRENT POSITION");
     label(c,LIST+5,312,10,t->muted,"MAY INCLUDE STAGES OR DEBRIS");
     if (n>1) {
-        button(c,t,LIST,348,90,"<",false);
-        button(c,t,1064,348,90,">",false);
+        obs_button(c,t,LIST,348,90,40,ICON_PREV,"",false);
+        obs_button(c,t,1064,348,90,40,ICON_NEXT,"",false);
     }
     snprintf(text,sizeof text,"%d / %d",selected+1,n);
     center(c,985,362,11,t->text,text);
-    button(c,t,LIST,415,338,"Track in Orbit",true);
+    obs_button(c,t,LIST,415,338,40,ICON_SATELLITE,"Track in Orbit",true);
 }
 
 /* The horizontal axis is mission time. Only draw between adjacent webcast
@@ -743,8 +739,10 @@ static void replay(FcmStage *s, LaunchView *v, const FcmTheme *t, const Weather 
     }
     char text[64];
     snprintf(text,sizeof text,"%dX",rates[v->speed]);
-    button(c,t,920,11,105,text,false);
-    button(c,t,1034,11,115,v->stopped?v->cursor>=426?"Restart":"Play":"Hold",true);
+    obs_button(c,t,920,11,105,40,ICON_NONE,text,false);
+    bool restart=v->cursor>=FLIGHT_SECONDS-1;
+    obs_button(c,t,1034,11,115,40,!v->stopped?ICON_PAUSE:restart?ICON_RESET:ICON_PLAY,
+               !v->stopped?"Hold":restart?"Restart":"Play",true);
     fcm_box(c,44,73,325,92,10,t->panel,t->panel,1);
     label(c,59,89,10,t->accent,"2019-01-11 / FALCON 9 STAGE 1");
     label(c,59,119,20,t->text,"IRIDIUM NEXT 8");
@@ -764,8 +762,8 @@ static void replay(FcmStage *s, LaunchView *v, const FcmTheme *t, const Weather 
     label(c,58,332,11,t->muted,"LAST EVENT");
     right(c,355,332,11,t->muted,text);
     label(c,58,358,16,t->text,events[event].name);
-    button(c,t,54,413,145,"< Event",false);
-    button(c,t,210,413,145,"Event >",false);
+    obs_button(c,t,54,413,145,40,ICON_PREV,"Event",false);
+    obs_button(c,t,210,413,145,40,ICON_NEXT,"Event",false);
     label(c,X,86,11,t->accent,"ALTITUDE / KM");
     center(c,X+W/2,86,11,t->text,"ARCHIVE / WEBCAST READINGS");
     right(c,X+W,86,11,t->highlight,"SPEED / M/S");
@@ -817,7 +815,7 @@ void launch_view(FcmStage *s, LaunchView *v, const FcmTheme *t, Weather *w, Site
 {
     FcmCanvas *c=&s->canvas;
     const Missions *m=&w->missions;
-    for (int i=0; i<4; ++i) if (press(s,modes[i],475+118*i,485,111)) {
+    for (int i=0; i<4; ++i) if (press(s,modes[i].name,475+118*i,485,111)) {
         v->brief=false;
         v->mode=i;
         v->page=(i==PLAN?v->event:v->index)/ROWS;
@@ -1120,9 +1118,9 @@ void network_view(FcmStage *s, NetworkView *d, const FcmTheme *t, Weather *w, Si
     if (press(s,"Dish view",399,423,64)) d->detail=!d->detail;
     if (d->detail) {
         antenna(s,d,t,p);
-        button(c,t,467,423,129,"Globe",false);
+        obs_button(c,t,467,423,129,40,ICON_GLOBE,"Globe",false);
         if (press(s,"Reset angle",605,423,129)) d->yaw=0;
-        button(c,t,605,423,129,"Reset",false);
+        obs_button(c,t,605,423,129,40,ICON_RESET,"Reset",false);
     } else {
         globe(s,&d->globe,site,t,w);
         center(c,CX,76,10,t->muted,"DEEP SPACE NETWORK");
@@ -1137,15 +1135,18 @@ void network_view(FcmStage *s, NetworkView *d, const FcmTheme *t, Weather *w, Si
             glow(c,q.x,q.y,4,i==d->station?link_color(t,p):t->text);
         }
     }
-    button(c,t,399,423,64,"Dish",d->detail);
+    obs_button(c,t,399,423,64,40,ICON_DISH,"Dish",d->detail);
 }
 
 void mission_footer(FcmCanvas *c, const FcmTheme *t, const LaunchView *v, const NetworkView *d)
 {
     if (d) {
-        for (int i=0; i<3; ++i) button(c,t,475+123*i,485,116,stations[i],d->station==i);
-        button(c,t,844,485,102,d->still?"Animate":"Freeze",d->still);
-    } else for (int i=0; i<4; ++i) button(c,t,475+118*i,485,111,modes[i],i==v->mode);
+        for (int i=0; i<3; ++i) obs_button(c,t,475+123*i,485,116,40,ICON_NONE,stations[i],d->station==i);
+        obs_button(c,t,844,485,102,40,d->still?ICON_PLAY:ICON_PAUSE,d->still?"Animate":"Freeze",d->still);
+    } else {
+        for (int i=0; i<4; ++i)
+            obs_button(c,t,475+118*i,485,111,40,modes[i].icon,modes[i].name,i==v->mode);
+    }
 }
 
 bool mission_still(const LaunchView *v, const NetworkView *d)

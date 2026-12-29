@@ -81,6 +81,7 @@ def display_kit(work, version):
                  "examples/observatory/android/globe.comp",
                  "examples/observatory/android/FrameClock.java", "tools/studio/download.py",
                  "examples/observatory/android/Places.java", "tools/studio/places.py",
+                 "examples/observatory/controls.c", "examples/observatory/controls.h",
                  "examples/observatory/motion.c", "examples/observatory/motion.h",
                  "examples/observatory/observer.c", "examples/observatory/observer.h",
                  "examples/observatory/scope.c", "examples/observatory/scope.h",

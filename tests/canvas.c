@@ -6,6 +6,7 @@
 #include "solar_radio.h"
 #include "missions.h"
 #include "motion.h"
+#include "controls.h"
 #ifdef FCM_GLOBE_VULKAN
 #include "android/globe.h"
 #endif
@@ -215,6 +216,48 @@ static void events(void)
     for (int i=0;i<=FCM_STAGE_REGIONS;++i) fcm_region(&s,"over",0,0,1,1);
     fcm_end(&s);
     assert(s.overflow && s.count==FCM_STAGE_REGIONS && !s.selected);
+}
+
+static void control_icons(void)
+{
+    enum { W=192*RASTER_SCALE, H=40*RASTER_SCALE };
+    uint16_t pixels[W*H];
+    FcmFrame frame={pixels,W*H,W,W,H,false};
+    FcmStage s={0};
+    assert(fcm_canvas(&s.canvas,frame));
+    /* Measure the ink, including the stroke caps, on the tightest buttons. */
+    static const struct { ObsIcon icon; const char *label; int width, size; } cases[]={
+        {ICON_DISH,"Dish",64,11}, {ICON_PIN,"Location",110,11},
+        {ICON_RESET,"F9 replay",111,11}, {ICON_SUN,"Solar activity",153,11},
+        {ICON_PLAY,"LIVE VIDEO / 3",148,10}, {ICON_SATELLITE,"Find satellite",154,11},
+        {ICON_BACKSPACE,"Delete",100,12}, {ICON_NEXT,"Next",82,12}
+    };
+    for (size_t i=0; i<sizeof cases/sizeof *cases; ++i) {
+        memset(pixels,0,sizeof pixels);
+        obs_caption(&s.canvas,96,20,cases[i].width,cases[i].size,0xffffff,cases[i].icon,cases[i].label);
+        int left=W, right=-1;
+        for (int y=0; y<H; ++y) for (int x=0; x<W; ++x) if (pixels[y*W+x]) {
+            if (x<left) left=x;
+            if (x>right) right=x;
+        }
+        int inset=(W-cases[i].width*RASTER_SCALE)/2;
+        assert(left>=inset+4*RASTER_SCALE && right<W-inset-4*RASTER_SCALE);
+        assert(abs(left+right-W)<=3*RASTER_SCALE);
+        assert(right-left>=(fcm_text_width(cases[i].label,10,.5f)+12)*RASTER_SCALE);
+    }
+    /* The icon and text are one hit target, inspected at the original call. */
+    for (int inspect=0; inspect<=1; ++inspect) {
+        s=(FcmStage){.inspecting=inspect!=0};
+        assert(fcm_begin(&s,frame,(FcmInput){.touch={18,20,true}}));
+        int line=__LINE__+1;
+        assert(obs_action(&s,ICON_RESET,"Reset",0,0,108,40)==!inspect);
+        fcm_end(&s);
+        const FcmRegion *r=&s.regions[0];
+        assert(s.count==1 && s.selected==inspect && !strcmp(r->id,"Reset"));
+        assert(r->line==line && !strcmp(r->file,__FILE__));
+        assert(!r->x && !r->y && r->w==108 && r->h==40);
+    }
+    puts("PASS: Observatory icon and label bounds, hit targets and Studio inspection");
 }
 
 static void retained_frames(void)
@@ -1768,6 +1811,16 @@ static void radio_frames(void)
     weather.flux[HISTORY-1-9]=503;
     radio_touch(&s,&v,0,0,false);
     assert(v.channel==50 && v.cursor==120 && v.moving && v.compare==weather.now-9);
+    /* With matching X-rays, Peak must not put a NO MATCH notice over the button. */
+    assert(v.has_peak);
+    SolarRadio no_peak=v;
+    no_peak.has_peak=false;
+    FcmCanvas other;
+    assert(fcm_canvas(&other,view_frame(b)));
+    memcpy(b,a,sizeof a);
+    radio_footer(&s.canvas,&v,fcm_theme(0));
+    radio_footer(&other,&no_peak,fcm_theme(0));
+    assert(changed(748,485,82,40) && !changed(837,485,109,40));
     radio_touch(&s,&v,0,0,false);
     assert(fabs(v.cursor-120.5)<.001);
     radio_touch(&s,&v,1090,27,true);
@@ -2027,6 +2080,7 @@ int main(void)
     raster_paths();
     clipping_stress();
     events();
+    control_icons();
     retained_frames();
     simulation_time();
     products();

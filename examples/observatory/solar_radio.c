@@ -1,11 +1,15 @@
 /* Solar radio replay. The waterfall and spectrogram share one set of
  * measured peaks. Only the display gain and perspective change their height. */
 #include "solar_radio.h"
+#include "controls.h"
 #include <stdio.h>
 #include <time.h>
 
 enum { X=434, W=692, Y=111, H=250, ROWS=50, DIAL_X=206, DIAL_Y=239 };
-static const char *const controls[]={"Recent","Burst 2024","3D","2D","Peak","X-rays"};
+static const ObsChoice controls[]={
+    {"Recent",ICON_CLOCK},{"Burst 2024",ICON_BOLT},{"3D",ICON_NONE},
+    {"2D",ICON_NONE},{"Peak",ICON_PEAK},{"X-rays",ICON_SUN}
+};
 static const int edge[]={357,470,616,682,748,837,953};
 
 static float unit(float x) { return fminf(1,fmaxf(0,x)); }
@@ -20,14 +24,6 @@ static void center(FcmCanvas *c, float x, float y, int size, uint32_t ink, const
     label(c,x-fcm_text_width(text,size,1)/2,y,size,ink,text);
 }
 
-static void button(FcmCanvas *c, const FcmTheme *t, int x, int y, int width,
-                   const char *text, bool active)
-{
-    uint32_t fill=active?t->accent:t->panel;
-    fcm_box(c,x,y,width,40,7,fill,fill,1);
-    center(c,x+width*.5f,y+14,11,active?t->background:t->text,text);
-}
-
 static void stamp(char out[32], uint64_t ms, bool date)
 {
     time_t utc=(time_t)(ms/1000);
@@ -38,7 +34,7 @@ static void stamp(char out[32], uint64_t ms, bool date)
 
 static bool press(FcmStage *s, int i)
 {
-    return (fcm_region(s,controls[i],edge[i],479,edge[i+1]-edge[i]-5,52)&FCM_PRESS)!=0;
+    return (fcm_region(s,controls[i].name,edge[i],479,edge[i+1]-edge[i]-5,52)&FCM_PRESS)!=0;
 }
 
 /* Only offer the comparison when the selected peak and GOES have a common
@@ -170,8 +166,8 @@ static void panel(FcmStage *s, const SolarRadio *v, const Spectrum *r, const Fcm
     center(c,DIAL_X,379,15,t->text,buf);
     fcm_box(c,58,372,41,30,6,t->panel,t->panel,1);
     fcm_box(c,314,372,41,30,6,t->panel,t->panel,1);
-    center(c,78,381,12,v->channel>0?t->accent:t->muted,"<");
-    center(c,334,381,12,v->channel+1<r->count?t->accent:t->muted,">");
+    obs_caption(c,78,387,41,12,v->channel>0?t->accent:t->muted,ICON_PREV,"");
+    obs_caption(c,334,387,41,12,v->channel+1<r->count?t->accent:t->muted,ICON_NEXT,"");
     float x=62+289*frequency(r,v->channel);
     fcm_line(c,62,424,351,424,4,t->panel,1);
     fcm_line(c,62,424,x,424,4,t->accent,1);
@@ -396,7 +392,7 @@ void radio_view(FcmStage *s, SolarRadio *v, Weather *w, const FcmTheme *t)
     snprintf(speed,sizeof speed,"REPLAY %.0fX",15*(double)s->speed);
     fcm_box(c,917,11,113,40,7,t->panel,t->panel,1);
     center(c,974,26,10,t->accent,speed);
-    button(c,t,1041,11,108,s->paused?"Play":"Hold",s->paused);
+    obs_button(c,t,1041,11,108,40,s->paused?ICON_PLAY:ICON_PAUSE,s->paused?"Play":"Hold",s->paused);
     panel(s,v,loaded?r:NULL,t);
     if (loaded) plot(s,v,r,w,t);
     else {
@@ -415,11 +411,13 @@ void radio_view(FcmStage *s, SolarRadio *v, Weather *w, const FcmTheme *t)
 
 void radio_footer(FcmCanvas *c, const SolarRadio *v, const FcmTheme *t)
 {
-    for (int i=0; i<4; ++i)
-        button(c,t,edge[i],485,edge[i+1]-edge[i]-7,controls[i],i==(int)v->archive || i==2+v->flat);
-    if (v->has_peak) button(c,t,edge[4],485,82,controls[4],false);
-    if (v->compare) button(c,t,edge[5],485,109,controls[5],false);
-    else if (v->archive) {
+    for (int i=0; i<6; ++i) {
+        if ((i==4 && !v->has_peak) || (i==5 && !v->compare)) continue;
+        obs_button(c,t,edge[i],485,edge[i+1]-edge[i]-7,40,controls[i].icon,controls[i].name,
+                   i==(int)v->archive || i==2+v->flat);
+    }
+    if (v->compare) return;
+    if (v->archive) {
         fcm_line(c,849,505,863,505,2,t->highlight,1);
         center(c,906,500,10,t->muted,"TYPE III");
     } else if (v->has_peak) center(c,891,500,10,t->muted,"NO MATCH");

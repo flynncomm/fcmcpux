@@ -1,11 +1,14 @@
 /* UTC time series. Satellite passes are predictions; NOAA channels only
  * contain observations and explicitly labelled derived values. */
 #include "scope.h"
+#include "controls.h"
 #include <stdio.h>
 #include <time.h>
 
 enum { X=449, Y=130, W=640, H=260, LEFT=44, CARD=325 };
-static const char *const modes[]={"Doppler","Solar activity","Space weather"};
+static const ObsChoice modes[SCOPE_MODES]={
+    {"Doppler",ICON_SIGNAL},{"Solar activity",ICON_SUN},{"Space weather",ICON_BOLT}
+};
 static const char *const windows[]={"1 H","3 H","6 H"};
 static const int minutes[]={60,180,360};
 
@@ -25,14 +28,6 @@ static void label(FcmCanvas *c, float x, float y, int size, uint32_t ink, const 
 static void center(FcmCanvas *c, float x, float y, int size, uint32_t ink, const char *str)
 {
     label(c,x-fcm_text_width(str,size,1)/2,y,size,ink,str);
-}
-
-static void button(FcmCanvas *c, const FcmTheme *t, int x, int y, int w, int h,
-                   const char *name, bool active)
-{
-    uint32_t fill=active ? t->accent : t->panel;
-    fcm_box(c,x,y,w,h,7,fill,fill,1);
-    center(c,x+w*.5f,y+(h-11)*.5f,11,active?t->background:t->text,name);
 }
 
 static void stamp(char buf[32], double utc, bool date, bool seconds)
@@ -276,12 +271,12 @@ static void doppler(FcmStage *s, Scope *v, Tracking *o, Weather *w, Site site, c
     if (fcm_region(s,"Elevation mask",44,405,153,58)&FCM_PRESS) tracking_cycle_mask(o);
     if (fcm_region(s,"Reference MHz",202,405,167,58)&FCM_PRESS) tracking_cycle_frequency(o);
     char buf[64], other[48];
-    snprintf(buf,sizeof buf,"MASK %d DEG >",o->mask);
-    button(c,t,44,411,153,44,buf,false);
-    snprintf(buf,sizeof buf,"%.3f MHZ >",tracking_mhz(o));
+    snprintf(buf,sizeof buf,"MASK %d DEG",o->mask);
+    obs_button(c,t,44,411,153,44,ICON_NEXT,buf,false);
+    snprintf(buf,sizeof buf,"%.3f MHZ",tracking_mhz(o));
     fcm_box(c,202,411,167,44,7,t->panel,t->panel,1);
     center(c,285,417,9,t->accent,tracking_reference(o));
-    center(c,285,435,11,t->text,buf);
+    obs_caption(c,285,440,167,11,t->text,ICON_NEXT,buf);
     tracking_prepare(o,w,site,s->paused);
     double age=(o->now-o->model.elements.epoch)/3600;
     const char *source=tracking_source(o,w);
@@ -309,8 +304,8 @@ static void doppler(FcmStage *s, Scope *v, Tracking *o, Weather *w, Site site, c
             v->pass=(v->pass+1)%v->schedule.count;
             v->cursor=0;
         }
-        snprintf(buf,sizeof buf,"PASS %d/%d >",v->pass+1,v->schedule.count);
-        button(c,t,864,70,152,39,buf,false);
+        snprintf(buf,sizeof buf,"PASS %d/%d",v->pass+1,v->schedule.count);
+        obs_button(c,t,864,70,152,39,ICON_NEXT,buf,false);
     }
     if (!sample_pass(v,&o->model)) {
         empty(c,t,"PASS UNAVAILABLE","CHOOSE ANOTHER SATELLITE");
@@ -320,7 +315,7 @@ static void doppler(FcmStage *s, Scope *v, Tracking *o, Weather *w, Site site, c
     if (!v->schedule.continuous) {
         const char *name=v->closest>0?"Closest":"Peak";
         if (fcm_region(s,name,1024,66,130,46)&FCM_PRESS) v->cursor=focus;
-        button(c,t,1024,70,130,39,name,v->cursor==focus);
+        obs_button(c,t,1024,70,130,39,v->closest>0?ICON_TARGET:ICON_PEAK,name,v->cursor==focus);
     }
     Plot p={.start=v->begin,.end=v->end,.count=HISTORY+1};
     double selected=scrub(s,&p);
@@ -398,7 +393,7 @@ static void select_window(FcmStage *s, const FcmTheme *t, Scope *v)
     for (int i=0; i<3; ++i)
         if (fcm_region(s,windows[i],951+i*69,66,65,46)&FCM_PRESS) v->window=i;
     for (int i=0; i<3; ++i)
-        button(&s->canvas,t,951+i*69,70,65,39,windows[i],i==v->window);
+        obs_button(&s->canvas,t,951+i*69,70,65,39,ICON_NONE,windows[i],i==v->window);
 }
 
 static void solar_values(FcmCanvas *c, const FcmTheme *t, const Weather *w, Plot *p, int first, int limit)
@@ -489,7 +484,7 @@ static void observations(FcmStage *s, Scope *v, Weather *w, const FcmTheme *t)
         const char *name=solar?"Peak flux":"Max speed";
         double at=p.start+high*60;
         if (fcm_region(s,name,44,405,153,58)&FCM_PRESS) v->cursor=at;
-        button(c,t,44,411,153,44,name,v->cursor==at);
+        obs_button(c,t,44,411,153,44,ICON_PEAK,name,v->cursor==at);
     }
     int first=0,limit=0;
     if (solar && weather_available(w,FLARES)) {
@@ -503,13 +498,13 @@ static void observations(FcmStage *s, Scope *v, Weather *w, const FcmTheme *t)
                 v->cursor=w->flares[pick].minute*60.0;
             }
             char buf[32];
-            snprintf(buf,sizeof buf,"FLARES %d >",limit-first);
-            button(c,t,202,411,167,44,buf,false);
+            snprintf(buf,sizeof buf,"FLARES %d",limit-first);
+            obs_button(c,t,202,411,167,44,ICON_NEXT,buf,false);
         }
     } else if (!solar && low>=0) {
         double at=p.start+low*60;
         if (fcm_region(s,"Min Bz",202,405,167,58)&FCM_PRESS) v->cursor=at;
-        button(c,t,202,411,167,44,"Min Bz",v->cursor==at);
+        obs_button(c,t,202,411,167,44,ICON_DOWN,"Min Bz",v->cursor==at);
     }
     /* Prefer the latest common observation when both instruments are
      * reporting. Never drag one channel forward to fill another's gap. */
@@ -527,7 +522,7 @@ void scope_view(FcmStage *s, Scope *v, Tracking *orbit, Weather *w, Site site, c
 {
     FcmCanvas *c=&s->canvas;
     for (int i=0; i<SCOPE_MODES; ++i) {
-        if (fcm_region(s,modes[i],475+i*159,479,153,52)&FCM_PRESS) {
+        if (fcm_region(s,modes[i].name,475+i*159,479,153,52)&FCM_PRESS) {
             orbit->chooser=false;
             v->mode=i;
             v->cursor=v->searched=0;
@@ -548,13 +543,13 @@ void scope_view(FcmStage *s, Scope *v, Tracking *orbit, Weather *w, Site site, c
     char buf[32];
     snprintf(buf,sizeof buf,"%02u:%02u UTC",w->now/60%24,w->now%60);
     label(c,929,26,10,t->muted,w->now?buf:"--:-- UTC");
-    button(c,t,1040,13,109,37,name,!held && v->cursor==0);
+    obs_button(c,t,1040,13,109,37,ICON_CLOCK,name,!held && v->cursor==0);
 }
 
 void scope_footer(FcmCanvas *c, const Scope *v, const FcmTheme *t)
 {
     for (int i=0; i<SCOPE_MODES; ++i)
-        button(c,t,475+i*159,485,153,40,modes[i],v->mode==i);
+        obs_button(c,t,475+i*159,485,153,40,modes[i].icon,modes[i].name,v->mode==i);
 }
 
 static void kp_history(FcmStage *s, Scope *v, Weather *w, const FcmTheme *t)
@@ -586,7 +581,7 @@ static void kp_history(FcmStage *s, Scope *v, Weather *w, const FcmTheme *t)
     if (high<0) return;
     double peak=p.start+high*60;
     if (fcm_region(s,"Peak Kp",44,405,153,58)&FCM_PRESS) v->cursor=peak;
-    button(c,t,44,411,153,44,"Peak Kp",v->cursor==peak);
+    obs_button(c,t,44,411,153,44,ICON_PEAK,"Peak Kp",v->cursor==peak);
     p.time=v->cursor>0 ? v->cursor : p.end;
     p.first=p.a[(int)round((p.time-p.start)/60)];
     char value[24]="GAP", maximum[32], clock[32];
@@ -626,7 +621,7 @@ static void scale_guide(FcmStage *s, WeatherDetail *v, Weather *w, const FcmThem
     for (int i=0; i<3; ++i) {
         if (available) snprintf(buf,sizeof buf,"%c%d   %s","GSR"[i],w->scales[i],names[i]);
         else snprintf(buf,sizeof buf,"%c-   %s","GSR"[i],names[i]);
-        button(c,t,44,178+i*80,325,68,buf,i==k);
+        obs_button(c,t,44,178+i*80,325,68,ICON_NONE,buf,i==k);
     }
     freshness(c,t,w,SCALES,56,"NOAA");
     int level=available ? w->scales[k] : -1;
@@ -666,11 +661,13 @@ void weather_detail(FcmStage *s, WeatherDetail *v, Weather *w, const FcmTheme *t
 
 void weather_tabs(FcmStage *s, WeatherDetail *v, const FcmTheme *t, bool draw)
 {
-    static const char *const names[]={"Map","Kp","X-rays","Scales"};
+    static const ObsChoice tabs[]={
+        {"Map",ICON_GLOBE},{"Kp",ICON_TRACE},{"X-rays",ICON_SUN},{"Scales",ICON_LIST}
+    };
     for (int i=0; i<4; ++i) {
         int x=475+117*i;
-        if (draw) button(&s->canvas,t,x,485,111,40,names[i],v->view==i);
-        else if (fcm_region(s,names[i],x,479,111,52)&FCM_PRESS) {
+        if (draw) obs_button(&s->canvas,t,x,485,111,40,tabs[i].icon,tabs[i].name,v->view==i);
+        else if (fcm_region(s,tabs[i].name,x,479,111,52)&FCM_PRESS) {
             v->view=i;
             v->cursor=0;
         }

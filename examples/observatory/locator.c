@@ -1,5 +1,6 @@
 /* Touch navigation and rendering for the observer's draft location. */
 #include "observer.h"
+#include "controls.h"
 #include "gazetteer.h"
 #include <math.h>
 #include <stdio.h>
@@ -261,16 +262,16 @@ static void zoom_controls(FcmStage *s, SiteEditor *edit)
         const FcmTheme *t=fcm_theme(s->theme);
         text(&s->canvas,378,425,10,edit->spin.centered?t->highlight:edit->spin.coasting?t->accent:t->muted,
              edit->spin.centered?"ON TARGET":edit->spin.coasting?"TOUCH TO STOP":"DRAG TO SPIN");
-        if (fcm_button(s,"Zoom in",521,405,184,50)) {
+        if (obs_action(s,ICON_ZOOM,"Zoom in",521,405,184,50)) {
             if (!edit->number[0][0] && !edit->number[1][0])
                 site_fill(edit,edit->center,SITE_REGION,"MAP AIM","TAP OR DRAG TO MOVE");
             edit->zoom=SITE_REGION;
         }
         return;
     }
-    if (fcm_button(s,"Globe",380,405,96,50)) edit->zoom=SITE_WORLD;
-    if (fcm_button(s,"-",485,405,57,50)) --edit->zoom;
-    if (edit->zoom<SITE_BLOCK && fcm_button(s,"+",663,405,57,50)) ++edit->zoom;
+    if (obs_action(s,ICON_GLOBE,"Globe",380,405,96,50)) edit->zoom=SITE_WORLD;
+    if (obs_action(s,ICON_MINUS,"-",485,405,57,50)) --edit->zoom;
+    if (edit->zoom<SITE_BLOCK && obs_action(s,ICON_PLUS,"+",663,405,57,50)) ++edit->zoom;
     if (!edit->zoom) edit->filter=ALL_PLACES;
     char value[16];
     snprintf(value,sizeof value,"%d KM",ranges[edit->zoom]);

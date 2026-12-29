@@ -1,10 +1,13 @@
 /* Shared satellite selection and observation time for all Orbit views. */
 #include "tracking.h"
+#include "controls.h"
 #include <stdio.h>
 #include <time.h>
 
 enum { LEFT=389, TOP=108, WIDTH=766, HEIGHT=316, CX=LEFT+WIDTH/2, CY=TOP+HEIGHT/2 };
-static const char *const views[VIEWS]={"Track","Globe","Passes","Details"};
+static const ObsChoice views[VIEWS]={
+    {"Track",ICON_TRACK},{"Globe",ICON_GLOBE},{"Passes",ICON_PASS},{"Details",ICON_INFO}
+};
 /* Nominal receive frequencies, never a claim of an active transmission.
  * Keep the first four generic references available on every spacecraft. */
 static const double mhz[]={145.8,437,1575.42,2200};
@@ -75,14 +78,6 @@ static void text(FcmCanvas *c, float x, float y, int size, uint32_t ink, const c
 static void middle(FcmCanvas *c, float x, float y, int size, uint32_t ink, const char *str)
 {
     text(c,x-fcm_text_width(str,size,1)/2,y,size,ink,str);
-}
-
-static void button(FcmCanvas *c, const FcmTheme *t, int x, int y, int w, int h,
-                   const char *label, bool selected)
-{
-    uint32_t fill=selected ? t->accent : t->panel;
-    fcm_box(c,x,y,w,h,7,fill,fill,1);
-    middle(c,x+w*.5f,y+(h-11)*.5f,11,selected ? t->background : t->text,label);
 }
 
 static void stamp(char buf[32], double utc, bool date)
@@ -219,7 +214,7 @@ void tracking_picker(FcmStage *s, Tracking *v)
 static void controls(FcmStage *s, Tracking *v)
 {
     for (int i=0; i<VIEWS; ++i) {
-        if (fcm_region(s,views[i],475+117*i,479,111,52)&FCM_PRESS) {
+        if (fcm_region(s,views[i].name,475+117*i,479,111,52)&FCM_PRESS) {
             v->view=i;
             v->chooser=v->sky=false;
         }
@@ -385,17 +380,18 @@ void tracking_header(FcmCanvas *c, const Tracking *v, const FcmTheme *t)
     strcpy(buf+5," UTC");
     text(c,928,38,9,v->archive || v->paused ? t->highlight : t->accent,
          v->archive ? "ARCHIVE UTC" : buf);
-    button(c,t,1040,13,109,37,v->paused ? (v->archive?"Epoch":"Now") : "Hold",v->paused);
+    obs_button(c,t,1040,13,109,37,v->paused?ICON_CLOCK:ICON_PAUSE,
+               v->paused ? (v->archive?"Epoch":"Now") : "Hold",v->paused);
 }
 
 void tracking_footer(FcmCanvas *c, const Tracking *v, const FcmTheme *t)
 {
     if (v->sky) {
-        button(c,t,475,485,190,40,"Back to Orbit",true);
+        obs_button(c,t,475,485,190,40,ICON_PREV,"Back to Orbit",true);
         return;
     }
     for (int i=0; i<VIEWS; ++i)
-        button(c,t,475+117*i,485,111,40,views[i],v->view==i);
+        obs_button(c,t,475+117*i,485,111,40,views[i].icon,views[i].name,v->view==i);
 }
 
 static void card(FcmCanvas *c, const Tracking *v, const FcmTheme *t, const Weather *w)
@@ -460,7 +456,7 @@ static void card(FcmCanvas *c, const Tracking *v, const FcmTheme *t, const Weath
     }
     text(c,57,378,10,t->accent,buf);
     if (v->predicted && !v->sky && !v->chooser)
-        button(c,t,48,409,316,46,v->schedule.count?"Show pass in Sky":"Show in Sky",false);
+        obs_button(c,t,48,409,316,46,ICON_STARS,v->schedule.count?"Show pass in Sky":"Show in Sky",false);
 }
 
 void tracking_choices(FcmCanvas *c, const Tracking *v, const FcmTheme *t)
@@ -648,9 +644,9 @@ static void world(FcmStage *s, const Tracking *v, const FcmTheme *t, const unsig
         text(c,617,80,10,violet,"FOOTPRINT");
         text(c,746,80,10,t->accent,"TAP A SATELLITE");
     }
-    button(c,t,951,68,90,34,"World",false);
-    button(c,t,1048,68,48,34,"-",false);
-    button(c,t,1103,68,51,34,"+",false);
+    obs_button(c,t,951,68,90,34,ICON_GLOBE,"World",false);
+    obs_button(c,t,1048,68,48,34,ICON_MINUS,"-",false);
+    obs_button(c,t,1103,68,51,34,ICON_PLUS,"+",false);
     fcm_clip(c,LEFT,TOP,WIDTH,HEIGHT);
     fcm_profile(s,"Earth map");
     basemap(c,v,t,land);
@@ -692,8 +688,8 @@ static void passes(FcmCanvas *c, const Tracking *v, const FcmTheme *t)
 {
     char buf[64];
     text(c,LEFT,84,14,t->accent,"PREDICTED PASSES / 24 H");
-    snprintf(buf,sizeof buf,"MASK  %02d DEG  >",v->mask);
-    button(c,t,934,72,219,42,buf,false);
+    snprintf(buf,sizeof buf,"MASK  %02d DEG",v->mask);
+    obs_button(c,t,934,72,219,42,ICON_NEXT,buf,false);
     if (!v->site.active || !v->predicted || !v->schedule.count) {
         middle(c,CX,225,15,t->text,!v->site.active?"CHOOSE LOCATION BELOW":
                !v->predicted?"COULD NOT COMPUTE PASSES":v->schedule.continuous?

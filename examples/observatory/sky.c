@@ -1,5 +1,6 @@
 /* Interactive J2000 chart and common-center plane comparison. */
 #include "sky.h"
+#include "controls.h"
 #include "weather.h"
 #include <math.h>
 #include <stdio.h>
@@ -808,17 +809,19 @@ static void gesture(FcmStage *s, SkyView *v)
  * that same frame. Reuse the hit rectangles and labels recorded by Studio. */
 typedef struct {
     FcmStage *stage;
-    const FcmRegion *items[FCM_STAGE_REGIONS], *held;
+    struct { const FcmRegion *region; ObsIcon icon; } items[FCM_STAGE_REGIONS];
+    const FcmRegion *held;
     int count;
 } Buttons;
 
-static bool button_at(Buttons *b, int line, const char *name, int x, int y, int w, int h)
+static bool button_at(Buttons *b, int line, ObsIcon icon, const char *name, int x, int y, int w, int h)
 {
     FcmStage *s=b->stage;
     int i=s->count;
     int ev=fcm_region_at(s,name,x,y,w,h,__FILE__,line);
     if (s->count>i) {
-        b->items[b->count++]=&s->regions[i];
+        b->items[b->count].region=&s->regions[i];
+        b->items[b->count++].icon=icon;
         if (ev&FCM_HIT) b->held=&s->regions[i];
     }
     return (ev&FCM_PRESS)!=0;
@@ -835,10 +838,10 @@ static void draw_buttons(const Buttons *b, const FcmTheme *t)
 {
     FcmCanvas *c=&b->stage->canvas;
     for (int i=0; i<b->count; ++i) {
-        const FcmRegion *r=b->items[i];
+        const FcmRegion *r=b->items[i].region;
         bool held=r==b->held;
         sky_panel(c,t,r->x,r->y,r->w,r->h,8,held?t->accent:t->panel);
-        center(c,r->x+r->w/2,r->y+(r->h-12)/2,12,held?t->background:t->text,r->id);
+        obs_caption(c,r->x+r->w*.5f,r->y+r->h*.5f,r->w,12,held?t->background:t->text,b->items[i].icon,r->id);
     }
 }
 
@@ -849,8 +852,8 @@ static void search(Buttons *buttons, SkyView *v, const FcmTheme *t, const Horizo
     static const char keys[][11]={"1234567890","QWERTYUIOP","ASDFGHJKL","ZXCVBNM"};
     int n=(int)strlen(v->query);
     int keyboard=fcm_region(s,"Search keyboard",537,139,610,312);
-    if (button(buttons,"Delete",930,81,104,42) && n) { v->query[n-1]=0; v->offset=0; }
-    if (button(buttons,"Clear",1041,81,100,42)) { v->query[0]=0; v->offset=0; }
+    if (button(buttons,ICON_BACKSPACE,"Delete",930,81,104,42) && n) { v->query[n-1]=0; v->offset=0; }
+    if (button(buttons,ICON_CLOSE,"Clear",1041,81,100,42)) { v->query[0]=0; v->offset=0; }
     for (int row=0; row<4; ++row) {
         int length=(int)strlen(keys[row]), start=537+(10-length)*61/2;
         for (int i=0; i<length; ++i) {
@@ -873,8 +876,8 @@ static void search(Buttons *buttons, SkyView *v, const FcmTheme *t, const Horizo
     int count=sky_find(v->query,v->offset,results);
     char buf[96];
     int offset=v->offset;
-    if (button(buttons,"Back",307,81,90,42) && v->offset>0) v->offset-=SKY_RESULTS;
-    if (button(buttons,"More",407,81,90,42) && v->offset+SKY_RESULTS<count) v->offset+=SKY_RESULTS;
+    if (button(buttons,ICON_PREV,"Back",307,81,90,42) && v->offset>0) v->offset-=SKY_RESULTS;
+    if (button(buttons,ICON_NEXT,"More",407,81,90,42) && v->offset+SKY_RESULTS<count) v->offset+=SKY_RESULTS;
     if (offset!=v->offset) count=sky_find(v->query,v->offset,results);
     int end=v->offset+SKY_RESULTS;
     if (count>SKY_RESULTS)
@@ -980,13 +983,14 @@ static void controls(Buttons *buttons, SkyView *v, bool local)
     if (!v->search && !v->guide && (fcm_region(s,"Catalog guide",52,427,316,45)&FCM_PRESS))
         v->guide=true;
     if (v->guide) {
-        if (button(buttons,"Close",1041,14,108,35)) v->guide=false;
+        if (button(buttons,ICON_CLOSE,"Close",1041,14,108,35)) v->guide=false;
     } else {
-        if (button(buttons,v->search?"Close":"Find",923,14,106,35)) v->search=!v->search;
-        if (button(buttons,"Reset",1041,14,108,35)) sky_reset(v);
+        if (button(buttons,v->search?ICON_CLOSE:ICON_FIND,v->search?"Close":"Find",923,14,106,35))
+            v->search=!v->search;
+        if (button(buttons,ICON_RESET,"Reset",1041,14,108,35)) sky_reset(v);
     }
     if (v->guide || v->search) return;
-    if (local && button(buttons,v->catalog?"Local sky":"Catalog",245,68,116,36))
+    if (local && button(buttons,v->catalog?ICON_PIN:ICON_LIST,v->catalog?"Local sky":"Catalog",245,68,116,36))
         v->catalog=!v->catalog;
     if (fcm_region(s,v->compare?"Show star chart":"Compare planes",949,72,206,37)&FCM_PRESS)
         v->compare=!v->compare;
@@ -1004,16 +1008,16 @@ static void controls(Buttons *buttons, SkyView *v, bool local)
             }
         }
     }
-    if (button(buttons,"Prev",472,485,82,40)) step_object(v,-1);
-    if (button(buttons,"Next",562,485,82,40)) step_object(v,1);
+    if (button(buttons,ICON_PREV,"Prev",472,485,82,40)) step_object(v,-1);
+    if (button(buttons,ICON_NEXT,"Next",562,485,82,40)) step_object(v,1);
     const SkyObject *o=&sky_objects[v->selected];
     if (v->compare) {
-        if (button(buttons,"Earth view",652,485,145,40)) { v->yaw=o->ra; v->pitch=o->dec; }
-        if (o->incl>0 && o->incl<90 && button(buttons,"Flip tilt",805,485,134,40)) v->flip=!v->flip;
+        if (button(buttons,ICON_GLOBE,"Earth view",652,485,145,40)) { v->yaw=o->ra; v->pitch=o->dec; }
+        if (o->incl>0 && o->incl<90 && button(buttons,ICON_SPIN,"Flip tilt",805,485,134,40)) v->flip=!v->flip;
     } else {
-        if (button(buttons,"Center",652,485,98,40)) select_object(v,v->selected);
-        if (button(buttons,"-",758,485,48,40) && v->zoom>0) --v->zoom;
-        if (button(buttons,"+",891,485,48,40) && v->zoom<LAST_ZOOM) {
+        if (button(buttons,ICON_TARGET,"Center",652,485,98,40)) select_object(v,v->selected);
+        if (button(buttons,ICON_MINUS,"-",758,485,48,40) && v->zoom>0) --v->zoom;
+        if (button(buttons,ICON_PLUS,"+",891,485,48,40) && v->zoom<LAST_ZOOM) {
             if (!v->panned) select_object(v,v->selected);
             ++v->zoom;
         }
@@ -1032,7 +1036,8 @@ static void overlay(FcmStage *s, SkyView *v, const FcmTheme *t, const Horizon *l
         label(c,x+33,85,11,ink,planes[i]);
     }
     sky_panel(c,t,949,72,206,37,8,t->panel);
-    center(c,1052,84,12,t->text,v->compare?"Star chart":"Compare planes");
+    obs_caption(c,1052,90,206,12,t->text,v->compare?ICON_STARS:ICON_LAYERS,
+                v->compare?"Star chart":"Compare planes");
     for (int i=0; i<SKY_FILTERS; ++i) {
         int x=LEFT+i*129;
         sky_panel(c,t,x,429,123,36,7,v->filter==i ? t->accent : t->panel);

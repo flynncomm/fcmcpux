@@ -24,7 +24,7 @@ STUDIO = ("fcm", "include/fcmcpux_canvas.h", "include/fcmcpux_stage.h", "include
           "tools/string_pool.py", "tools/studio/wrs.py", "tests/canvas.c", "tests/studio.py", "tests/WeatherTest.java",
           "tests/require_assert.h", "tests/release.c", "tests/release.py")
 OBSERVATORY = ("README.md", "app.c", "app.h", "fcm.json", "land.inc", "tiles.h", "weather.h",
-               "motion.h", "preferences.h", "state.h", "sky.h", "sky_v1.inc",
+               "controls.h", "motion.h", "preferences.h", "state.h", "sky.h", "sky_v1.inc",
                "catalog.inc", "SKY.md", "observer.h",
                "gazetteer.h", "gazetteer.inc", "PLACES.md", "elements.h", "SGP4.h", "orbit.h", "tracking.h",
                "scope.h", "solar_radio.h", "RADIO.md", "wrs.inc", "ORBIT.md",
