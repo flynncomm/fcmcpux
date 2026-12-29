@@ -757,6 +757,7 @@ def check_android(jar, feeds, invalid, packets, utc, samples, raw):
                         "-d", work, ROOT / "examples/observatory/android/WeatherFeeds.java",
                         ROOT / "examples/observatory/android/Callisto.java",
                         ROOT / "examples/observatory/android/MissionFeeds.java",
+                        ROOT / "examples/observatory/android/YouTubeDialog.java",
                         ROOT / "examples/observatory/android/LaunchSchedule.java",
                         ROOT / "examples/observatory/android/Places.java",
                         ROOT / "examples/observatory/android/Contacts.java",

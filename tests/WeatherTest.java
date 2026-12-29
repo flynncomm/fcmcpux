@@ -1,5 +1,8 @@
 package com.flynncomm.fcmcpux.observatory;
 
+import android.webkit.WebViewClient;
+import com.flynncomm.fcmcpux.observatory.YouTubeDialog.Embed;
+import com.flynncomm.fcmcpux.observatory.YouTubeDialog.Failure;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -21,7 +24,7 @@ public final class WeatherTest {
         return new String(Files.readAllBytes(file), StandardCharsets.UTF_8);
     }
 
-    private static void checkLaunches(Path root, int minute) throws IOException {
+    private static void checkVideos() {
         String id = "aBCD_67-901";
         for (String url : new String[]{"https://www.youtube.com/watch?v="+id,
                 "https://youtube.com/live/"+id+"?feature=share", "https://youtu.be/"+id+"?t=5"})
@@ -31,7 +34,38 @@ public final class WeatherTest {
                 "https://www.youtube.com.example.org/watch?v="+id, "https://youtu.be/short",
                 "https://youtu.be/"+id+"1", "https://youtu.be/"+id+"/other", "https://youtu.be/aBCD_67-90'"})
             if (MissionFeeds.youtubeId(other)!=null) throw new AssertionError("Unexpected embedded video");
-        System.out.println("PASS: Android YouTube selection and external webcast links");
+        String embed = "https://www.youtube.com/embed/"+id+"?playsinline=1";
+        Embed player = new Embed(id);
+        String page = player.html();
+        int preview = page.indexOf("rel=preconnect href='https://i.ytimg.com'");
+        int icons = page.indexOf("rel=preconnect href='https://www.gstatic.com' crossorigin");
+        if (!player.url.equals(embed) || !page.contains("src='"+embed+"'") ||
+                preview<0 || icons<0 || Math.max(preview,icons)>=page.indexOf("<iframe") ||
+                !page.contains("rel=icon href='data:,'") ||
+                page.contains("autoplay") || page.contains("enablejsapi"))
+            throw new AssertionError("Expected a tap-to-play embed and parallel preview and icon connections");
+        try {
+            new Embed("aBCD_67-90'");
+            throw new AssertionError("Accepted an invalid embed ID");
+        } catch (IllegalArgumentException expected) {
+            // Only a validated video ID can enter the player HTML.
+        }
+        for (int code : new int[]{WebViewClient.ERROR_HOST_LOOKUP, WebViewClient.ERROR_CONNECT,
+                WebViewClient.ERROR_TIMEOUT, WebViewClient.ERROR_IO}) {
+            if (Failure.forRequest(embed,embed,false,code)!=Failure.CONNECTION ||
+                    Failure.forRequest(embed,"https://i.ytimg.com/thumbnail.jpg",false,code)!=null ||
+                    Failure.forRequest(embed,"https://www.gstatic.com/icon",false,code)!=null)
+                throw new AssertionError("Wrong video request failed: "+code);
+        }
+        if (Failure.forRequest(embed,"about:blank",true,WebViewClient.ERROR_UNKNOWN)!=Failure.PLAYER ||
+                Failure.forRequest(embed,embed,false,WebViewClient.ERROR_FAILED_SSL_HANDSHAKE)!=Failure.SECURE ||
+                !Failure.CONNECTION.retry || !Failure.PLAYER.retry || Failure.SIZE.retry || Failure.WEBVIEW.retry)
+            throw new AssertionError("Wrong player recovery action");
+        System.out.println("PASS: Android YouTube selection, preview, player failures and external webcast links");
+    }
+
+    private static void checkLaunches(Path root, int minute) throws IOException {
+        checkVideos();
         final int kind = WeatherFeeds.LAUNCHES, mask = 1<<kind;
         final long start = minute*60000L, period = 20*60_000L;
         String json = read(root.resolve(kind+".txt"));

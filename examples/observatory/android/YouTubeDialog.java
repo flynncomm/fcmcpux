@@ -4,7 +4,9 @@ import android.app.Activity;
 import android.app.Dialog;
 import android.graphics.Canvas;
 import android.graphics.drawable.ColorDrawable;
+import android.os.SystemClock;
 import android.text.TextUtils;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.webkit.RenderProcessGoneDetail;
@@ -23,15 +25,71 @@ import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
 /** A user-selected video beside the live launch card. */
 final class YouTubeDialog extends Dialog {
     private final FrameLayout screen, slot;
-    private final String embed;
+    private final Embed embed;
     private WebView player;
+    private Failure failure;
     private View fullscreen;
     private WebChromeClient.CustomViewCallback callback;
 
+    static final class Embed {
+        final String url;
+
+        Embed(String id) {
+            if (!id.matches("[A-Za-z0-9_-]{11}")) throw new IllegalArgumentException("Invalid video ID");
+            url = "https://www.youtube.com/embed/"+id+"?playsinline=1";
+        }
+
+        String html() {
+            // Start the thumbnail and Play icon connections with the iframe.
+            // Keep favicon requests off the synthetic package-name origin.
+            return "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'>"+
+                    "<link rel=icon href='data:,'><link rel=preconnect href='https://i.ytimg.com'>"+
+                    "<link rel=preconnect href='https://www.gstatic.com' crossorigin>"+
+                    "<style>body{margin:0;background:#030b18;color:#c1ccd8;font:16px sans-serif;"+
+                    "display:grid;place-items:center;height:100vh}"+
+                    "iframe{position:absolute;inset:0;width:100%;height:100%;border:0}</style>"+
+                    "<span role=status>Loading YouTube…</span>"+
+                    "<iframe title='YouTube video' src='"+url+"' allow='encrypted-media; fullscreen' "+
+                    "onload='this.previousElementSibling.hidden=true' "+
+                    "referrerpolicy='strict-origin-when-cross-origin' allowfullscreen></iframe>";
+        }
+    }
+
+    enum Failure {
+        CONNECTION("Couldn't reach YouTube. Check your connection.",true),
+        SECURE("Couldn't connect securely to YouTube.",true),
+        PLAYER("The YouTube player couldn't load.",true),
+        WEBVIEW("Android WebView is unavailable.",false),
+        SIZE("Enlarge the window to play this video.",false);
+
+        final String message;
+        final boolean retry;
+
+        Failure(String message, boolean retry) {
+            this.message=message;
+            this.retry=retry;
+        }
+
+        static Failure forRequest(String embed, String url, boolean mainFrame, int code) {
+            // A missing thumbnail or other subresource must not tear down a working player.
+            if (!mainFrame && !embed.equals(url)) return null;
+            switch (code) {
+                case WebViewClient.ERROR_HOST_LOOKUP:
+                case WebViewClient.ERROR_CONNECT:
+                case WebViewClient.ERROR_TIMEOUT:
+                case WebViewClient.ERROR_IO:
+                    return CONNECTION;
+                case WebViewClient.ERROR_FAILED_SSL_HANDSHAKE:
+                    return SECURE;
+                default:
+                    return PLAYER;
+            }
+        }
+    }
+
     YouTubeDialog(Activity activity, View preview, String title, String id, Runnable external) {
         super(activity,android.R.style.Theme_Material_NoActionBar_Fullscreen);
-        if (!id.matches("[A-Za-z0-9_-]{11}")) throw new IllegalArgumentException("Invalid video ID");
-        embed = "https://www.youtube.com/embed/"+id+"?playsinline=1";
+        embed = new Embed(id);
         getWindow().setBackgroundDrawable(new ColorDrawable(0x00000000));
         screen = new FrameLayout(getContext()) {
             private final int[] position = new int[2];
@@ -78,11 +136,7 @@ final class YouTubeDialog extends Dialog {
         slot.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> {
             if (r-l==or-ol && b-t==ob-ot) return;
             // Add children after layout so the player or fallback gets measured.
-            v.post(() -> {
-                if (!isShowing()) return;
-                if (v.getWidth()<dp(200) || v.getHeight()<dp(200)) unavailable();
-                else if (player==null) load();
-            });
+            v.post(this::layoutPlayer);
         });
         setContentView(screen);
     }
@@ -100,14 +154,24 @@ final class YouTubeDialog extends Dialog {
         return button;
     }
 
-    private void load() {
+    private void layoutPlayer() {
+        // A resize can fix a small window. Only Retry should repeat a failed request.
+        if (!isShowing() || (failure!=null && failure!=Failure.SIZE)) return;
+        if (slot.getWidth()<dp(200) || slot.getHeight()<dp(200)) {
+            unavailable(Failure.SIZE);
+            return;
+        }
+        if (player!=null) return;
+        failure=null;
         slot.removeAllViews();
+        long start=SystemClock.elapsedRealtime();
         try {
             player = new WebView(getContext());
         } catch (RuntimeException missingWebView) {
-            unavailable();
+            unavailable(Failure.WEBVIEW);
             return;
         }
+        long created=SystemClock.elapsedRealtime()-start;
         player.setBackgroundColor(0xff030b18);
         player.getSettings().setAllowFileAccess(false);
         player.getSettings().setAllowContentAccess(false);
@@ -119,12 +183,21 @@ final class YouTubeDialog extends Dialog {
                 // Only the explicit external button leaves the player.
                 return request.isForMainFrame() || !"https".equals(request.getUrl().getScheme());
             }
+            @Override public void onPageFinished(WebView view, String url) {
+                // Document load includes subresources and can finish after Play appears.
+                if (view==player) Log.d("Observatory","Video WebView created in "+created+
+                        " ms, document finished in "+(SystemClock.elapsedRealtime()-start)+" ms");
+            }
             @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                if (view==player && (request.isForMainFrame() || embed.equals(request.getUrl().toString())))
-                    unavailable();
+                if (view!=player) return;
+                int code=error.getErrorCode();
+                Failure reason=Failure.forRequest(embed.url,request.getUrl().toString(),request.isForMainFrame(),code);
+                if (reason==null) return;
+                Log.w("Observatory","Video player load failed (WebView error "+code+")");
+                unavailable(reason);
             }
             @Override public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
-                if (view==player) unavailable();
+                if (view==player) unavailable(Failure.PLAYER);
                 return true;
             }
         });
@@ -140,11 +213,7 @@ final class YouTubeDialog extends Dialog {
         slot.addView(player);
         // The installed app ID supplies YouTube's required HTTPS Referer.
         player.loadDataWithBaseURL("https://"+getContext().getPackageName()+"/",
-                "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'>"+
-                "<style>body{margin:0;background:#030b18}iframe{position:absolute;inset:0;width:100%;height:100%;border:0}</style>"+
-                "<iframe title='YouTube video' src='"+embed+"' allow='encrypted-media; fullscreen' "+
-                "referrerpolicy='strict-origin-when-cross-origin' allowfullscreen></iframe>",
-                "text/html","UTF-8",null);
+                embed.html(),"text/html","UTF-8",null);
     }
 
     private void exitFullscreen() {
@@ -170,12 +239,23 @@ final class YouTubeDialog extends Dialog {
         }
     }
 
-    private void unavailable() {
+    private void unavailable(Failure reason) {
         release();
+        failure=reason;
+        LinearLayout panel=new LinearLayout(getContext());
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setGravity(Gravity.CENTER);
         TextView message=new TextView(getContext());
+        message.setPadding(dp(16),0,dp(16),0);
         message.setGravity(Gravity.CENTER);
-        message.setText("Video unavailable here. Try Open on YouTube.");
-        slot.addView(message);
+        message.setText(reason.message);
+        panel.addView(message);
+        if (reason.retry) panel.addView(action("Retry",v -> {
+            if (!v.isAttachedToWindow()) return;
+            failure=null;
+            layoutPlayer();
+        }),WRAP_CONTENT,WRAP_CONTENT);
+        slot.addView(panel);
     }
 
     @Override protected void onStop() {
