@@ -1,5 +1,12 @@
 # FCMCPUx Display
 
+| To try | Start here |
+| --- | --- |
+| A C scene in a browser or on a phone | [Studio and Meter](#your-first-instrument) · [Studio on Android](#studio-on-android) |
+| Drawing commands and video capture | [Host simulation](#try-the-displays-without-a-board) · [Android touchscreen](#android-touchscreen) |
+| A display in your own firmware | [Embedding](#embed-in-another-project) · [Protocol 1](#protocol-1) |
+| Board hardware | [ESP32-S3](#esp32-s3-ram-test) · [Nucleo and ESP32-P4](#build-the-board-pair) · [Bench checks](#bench-checks) |
+
 The controller can send drawing commands, scan out a video frame, or do
 both. A single RGB565 canvas on the display side receives the pixels and
 overlays. The portable C11 code uses caller-owned storage and needs no
@@ -19,8 +26,13 @@ For a phone, try the [Android touchscreen](#android-touchscreen).
 
 ## Using the source kit
 
-If you downloaded `fcmcpux-display.tar.gz`, put it and its checksum in a
-directory without an existing `fcmcpux-display/`. On macOS:
+From the [FCMCPUx checkout](https://github.com/flynncomm/fcmcpux), `make display-kit`
+writes `build/fcmcpux-display.tar.gz` and its checksum without fetching
+desktop dependencies. You can run the examples directly from the checkout.
+
+If you have the archive, put it and its matching checksum in a directory
+without an existing `fcmcpux-display/`. On macOS, use the commands below.
+On Linux, replace `shasum -a 256` with `sha256sum`. Stop on any failure.
 
 ```sh
 shasum -a 256 -c fcmcpux-display.tar.gz.sha256
@@ -29,9 +41,9 @@ cd fcmcpux-display
 shasum -a 256 -c SHA256SUMS
 ```
 
-Run the [C11 simulation](#try-the-displays-without-a-board) from this
-directory. With Python 3.9+ you can also run `./fcm test --frames 30`.
-The kit includes the example Makefiles and `./fcm`.
+Run commands from the directory containing `./fcm`. The
+[C11 simulation](#try-the-displays-without-a-board) needs only a compiler.
+The kit includes the example Makefiles and the Studio launcher.
 The top-level `make` targets, desktop terminal and macOS btop host require
 the full FCMCPUx checkout. `manifest.json` lists the display and graphics
 sources, link flags and protocol version.
@@ -46,16 +58,30 @@ receive no events. `fcm_clip` takes logical coordinates; call
 
 ## Your first instrument
 
+On macOS or Linux, use Python 3.9+ and a C11 compiler such as Clang.
+Studio uses the Python standard library. Start with a fresh `../meter`
+directory name and a new output path for the image:
+
 ```sh
 ./fcm new ../meter
-./fcm dev --app ../meter
 ./fcm test --app ../meter --frames 60 --out meter.png
+./fcm dev --app ../meter
 ```
 
-The new directory contains `app.c` and `fcm.json`. Pass the same `--app`
-directory or C file to `build`, `dev`, `test` or `inspect`. Keep this kit
-as the build tool. To split out the dial code, for example, create a
-sibling `dial.c` and add it to the project:
+`test` prints `PASS: Meter / 60 frames` and writes the last frame as a
+1200 × 540 PNG. In the browser, drag the dial, then edit the label
+`MY FIRST INSTRUMENT` in `../meter/app.c` and save. The label should
+change with the gain preserved. Stop the server with Ctrl+C.
+
+The new directory contains `app.c` and `fcm.json`. Keep it outside the
+kit so you can replace the tools independently. Pass the same `--app`
+directory or C file to `build`, `dev`, `test` or `inspect`. A directory
+selects its `app.c`. Omitting `--app` selects the kit's built-in Meter.
+
+### Project settings
+
+Studio reads `fcm.json` beside the selected C file. For example, after
+moving the dial code to a sibling `dial.c`, use:
 
 ```json
 {
@@ -66,12 +92,20 @@ sibling `dial.c` and add it to the project:
 }
 ```
 
-`sources` lists additional C filenames in that directory. The host and
-Android build use the same list. Add `"host_stats"` to `services` for Mac
-CPU and RAM samples. A project without `fcm.json` enables host samples and
-the USB button by default. Disabling `usb_button` frees the lower-right
-area on Android. Use `./fcm dev -s "$phone" --app ../meter` to connect and
-stop the host to disconnect. Remove the corresponding label from your scene.
+`schema` must be the integer `1`. The other keys are optional. Unknown
+keys are rejected.
+
+| Key | Default in a descriptor | Effect |
+| --- | --- | --- |
+| `sources` | `[]` | Additional `.c` filenames for Studio and Android. List each once, without paths or the selected entry file. |
+| `services` | `[]` | `["host_stats"]` enables Mac CPU and RAM samples in `stage->input.cpu` and `ram`. Values are fractions from 0 to 1, or negative when unavailable. |
+| `usb_button` | `true` | Reserve the Android connection control. Set `false` to use that area for the scene and control the connection from the host. |
+| `studio_adapter` | `false` | Load a trusted [project adapter](#project-adapters) for extra inputs and metadata. |
+
+For compatibility, a project **without** `fcm.json` enables `host_stats`
+and the USB button. `./fcm new` creates a descriptor with no services.
+
+### Editing and input
 
 Studio watches the descriptor, the listed sources, sibling `.h` and `.inc`
 files, the shared application headers and the framework sources. It also
@@ -79,12 +113,14 @@ tracks compiler-reported project includes, including nested headers. The initial
 build must compile successfully. During a session Studio compiles up to
 four files at once. It reuses object files when compiler options and
 preprocessed C match, so unchanged files need no recompilation.
-The temporary objects go away when Studio exits. The host compiler accepts `CC`,
+If a reload fails, Studio keeps the last working build. Fix the error and
+save again. The temporary objects go away when Studio exits. The host compiler accepts `CC`,
 `CPPFLAGS`, `CFLAGS` (default `-O2`) and `LDFLAGS`. For example, use
 `CFLAGS="-O1 -g -fsanitize=address,undefined" ./fcm test --frames 30`.
 
 Include `fcmcpux_app.h`. `FCM_APPLICATION("Meter", 1, Meter, draw)` declares a title, state schema,
-state type and draw function. State starts zeroed. Keep it self-contained:
+state type and draw function. This schema versions the in-memory `Meter`
+struct independently of the JSON format. State starts zeroed. Keep it self-contained:
 no pointers, handles or memory owned by the old executable. Studio transfers
 up to 256 KiB of state between builds when title, schema and size match.
 Increment the schema after changing a layout or field meaning. A reload
@@ -98,8 +134,9 @@ Studio and custom Android scenes use a 1200 × 540 `FcmFrame`. Other targets can
 use the graphics library independently with their own sizes, strides and
 clockwise rotation. Include `fcmcpux_stage.h` and compile `src/canvas.c`
 and `src/stage.c` with C11 and `-lm`, or link the macOS SDK. The caller
-owns the framebuffer and zero-initialized `FcmStage`. Call `fcm_begin`,
-draw through `stage.canvas`, then call `fcm_end`. Optional `fcm_region`
+owns the framebuffer and zero-initialized `FcmStage`. Studio calls
+`fcm_begin` and `fcm_end` around your draw function. In your own host,
+call `fcm_begin`, draw through `stage.canvas` on success, then call `fcm_end`. Optional `fcm_region`
 entries take stable unique string IDs and rectangular bounds. Check
 `FCM_PRESS`, `FCM_HIT` (including drags outside) and `FCM_RELEASE`.
 The last position of a fast drag may arrive with `FCM_RELEASE` alone.
@@ -111,39 +148,67 @@ can continue building just `src/display.c`.
 
 Run `./fcm dev` without `--app` to try Meter directly from the kit. Drag the
 dial, choose **Inspect** to locate a control in source, or turn on **Changes**
-to see which 20 × 20 tiles changed. Use `--no-open` to print the local URL,
-`--port 8080` to fix the port or `--fps 30` to set the host frame cap.
-The browser and phone share one active gesture. Ctrl+C ends the session.
+to see which 20 × 20 tiles changed. `./fcm inspect --app ../meter` starts
+in Inspect mode. The first matching region wins; leave Inspect to operate
+the control. Regions and `fcm_profile` measurements share 48 slots per frame.
+`test` fails on overflow.
+
+Use `--no-open` to print the loopback URL without opening a browser,
+`--port 8080` to fix the HTTP port or `--fps 30` to set the host frame cap
+(1–120, default 30). The browser and phone share one active gesture.
+To record, run the first command, interact with the scene and stop Studio
+with Ctrl+C before running the second:
 
 ```sh
 ./fcm dev --app ../meter --record demo.jsonl
 ./fcm test --app ../meter --replay demo.jsonl --out replay.png
 ```
 
-Use a new recording path. Studio captures input, settings, host samples and
-frame checksums until the first successful reload or exit. Replay offline
-with the same code, compiler and machine. The first mismatch exits nonzero.
+`--record` requires a new path. Studio captures input, settings, host
+samples and frame checksums until the first successful reload or exit.
+Replay offline with the same code, compiler and machine. The first mismatch
+exits nonzero. Use either `--replay` or `--frames` for a test. With
+`--frames`, each step supplies 1/60 second and no touch. `--out` overwrites
+the named PNG.
+
+### Project adapters
 
 Only run trusted projects. Rendering commands execute native C and, for
 projects declaring `"studio_adapter": true`, load the project's
-`studio_adapter.py` in the Studio process. That module supplies a
-`studio.Preview` subclass named `Preview` and a matching worker with
-`adapter = True`. Its `frame` method calls `exchange` with a header and
-optional payload. In `studio_adapter.h`, `read_services` decodes the extra
-header fields and payload into an app-owned `FcmServices` object. After
-drawing, `report_services` writes additional JSON fields followed by a comma.
-See `project_adapter` in `tests/studio.py` for a complete example. Restart
-Studio after changing the Python code or adapter
-setting. `--offline` asks the adapter to disable network requests. A custom
-adapter needs its own Android host. Ordinary `FCM_APPLICATION` callbacks
-receive only stage and state; a hand-written `FcmApplication.frame` takes
-an opaque `FcmServices *` as its third parameter. Recompile both sides with
-the same header.
+`studio_adapter.py` in the Studio process. `--offline` asks the adapter
+to disable network requests. It provides no sandbox.
+
+1. Put both adapter files beside the scene. In `studio_adapter.py`, supply
+   a `studio.Preview` subclass named `Preview`. Set its `worker` to a
+   `runtime.Worker` subclass with `adapter = True`. Its `frame` method calls
+   `exchange` with a header and optional payload.
+2. Define `struct FcmServices` in a project header. In `studio_adapter.h`,
+   `read_services` decodes the extra fields and payload into that object.
+   After drawing, `report_services` writes extra JSON fields with a trailing
+   comma. See `project_adapter` in `tests/studio.py` for a working example.
+3. Declare `FcmApplication` directly to receive `FcmServices *` as the third
+   frame argument. Borrow it only during the call. Hosts without an adapter
+   pass `NULL`. The `FCM_APPLICATION` macro still calls `draw(stage, state)`.
+
+Restart Studio after changing the Python code or adapter setting. For
+Android, supply your own host and build command. The generic `./fcm build`
+rejects adapter projects. To identify a kit with adapter support, check
+for `tools/studio/view.h` and `studio_adapter` in `tools/studio/project.py`.
+Some earlier kits also reported version 0.4.0 and `APP_ABI` 3.
 
 ### Studio on Android
 
-Use the [Android tools](#android-touchscreen) below, JDK 17 and an ARM64
-phone running Android 8 or later. Select an authorized device explicitly:
+Use the [Android toolchain](#build-and-run) below and an ARM64 phone
+running Android 8 or later. You can skip the Display APK. `./fcm build`
+works without a phone. It writes `build/studio/Studio.apk` under the
+framework or kit root. All ordinary scenes share the test installation
+`com.flynncomm.fcmcpux.studio`. To update it after replacing the kit,
+restore the original `build/studio/debug.p12` **before building**. Keep
+that key private.
+
+Enable USB debugging and authorize the computer. Set `ADB` to the `adb`
+executable if it is outside `PATH` and `ANDROID_HOME`. Replace the
+placeholder with a serial marked `device` in the list:
 
 ```sh
 ./fcm devices
@@ -153,14 +218,17 @@ phone=REPLACE_WITH_SERIAL
 ./fcm dev --app ../meter -s "$phone"
 ```
 
-The generic test host uses `com.flynncomm.fcmcpux.studio`. All ordinary
-scenes share this installation. `build` writes `build/studio/Studio.apk`;
-keep the local `build/studio/debug.p12` private for updates. `deploy` installs
-the latest test APK with `adb install -r`. `dev` starts a USB preview without
-installing anything. Use `-t TRANSPORT_ID` instead of `-s` if preferred.
+`deploy` installs the last successful build with `adb install -r` and
+launches it. `dev` streams a preview to the installed app. Rebuild and
+deploy to keep changes when unplugged. Use `-t TRANSPORT_ID` instead of
+`-s` if preferred.
 Tap **USB / Disconnect** to return to native rendering. **USB / Studio**
 reconnects to the host while the session is open. ADB maps device TCP
 47683 to a temporary host port. Stop Studio with Ctrl+C to free the mapping.
+If the port is busy, check `adb -s "$phone" reverse --list` and stop the
+session that owns it. `--port` only changes the browser port.
+
+### Studio USB protocol
 
 Studio v1 uses a separate connection from the embedded 64-byte protocol.
 `FCS1` and a big-endian 32-bit length precede a 203-byte tile bitmap
@@ -230,22 +298,30 @@ finger back to logical coordinates. No root or bootloader changes are needed.
 From the project or extracted kit root, `make -C examples/display/android check`
 builds the POSIX host and tests the C code offline. To build the APK on
 macOS or Linux, set `JAVA_HOME` to a JDK 17 installation and `ANDROID_HOME`
-to an Android SDK. Install these packages using Android Studio or `sdkmanager`:
+to an Android SDK. Install these packages using Android Studio or put
+`sdkmanager` from the Android command-line tools on your `PATH`:
 
 ```sh
 sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;28.2.13676358"
 export PATH="$ANDROID_HOME/platform-tools:$PATH"
+```
+
+`ANDROID_NDK_HOME` can override the NDK location. For [Studio](#studio-on-android),
+return to its build commands now. Display and Showcase use a separate
+test key at `examples/display/android/build/debug.p12` with the standard
+test password `android`. Keep that file for local upgrades; use a separate
+release signing process for distribution.
+
+Enable USB debugging on the test phone and authorize the computer. Build
+Display and list devices:
+
+```sh
 make -C examples/display/android apk
 adb devices -l
 ```
 
-`ANDROID_NDK_HOME` can override the NDK location. The APK builder uses
-the SDK tools directly. It creates an ignored `build/debug.p12` with
-the standard test password `android`. Keep that file for local upgrades;
-use a separate release signing process for distribution.
-
-Enable USB debugging on the test phone and authorize the computer. Set
-`phone` to the intended serial from `adb devices -l`, then run:
+Set `phone` to the intended serial. For an existing installation signed
+with the same key, use `install -r`:
 
 ```sh
 phone=REPLACE_WITH_SERIAL
@@ -254,7 +330,6 @@ adb -s "$phone" install examples/display/android/build/FCMCPUx.apk
 adb -s "$phone" shell am start -n "$app/.DisplayActivity"
 ```
 
-For an existing installation you built with the same key, use `install -r`.
 Open **FCMCPUx Display** from the launcher to use it unplugged. In **Local**,
 drag horizontally to change frequency or vertically to change amplitude.
 **Remote** runs drawing packets through the receiver on the phone.
@@ -532,7 +607,16 @@ int main(void)
 }
 ```
 
-On the controller, replace `controller` with `{my_spi_send, my_context}`.
+To try it on the host, save the example as `embed.c` in the checkout or
+kit root and run:
+
+```sh
+cc -std=c11 -O2 -Iinclude src/display.c embed.c -o embed
+./embed
+```
+
+Success is silent. On the controller, initialize `controller` with
+`{my_spi_send, my_context}`.
 The callback must copy or finish sending the packet before returning. On
 the display, pass each complete packet to `fcm_display_receive` and set
 `panel.present` to your panel transfer callback. Wait for DMA to finish

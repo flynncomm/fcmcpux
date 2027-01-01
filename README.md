@@ -10,18 +10,34 @@ See [Footprint](#footprint) for measured code sizes, memory use and downloads.
 
 | Start here | What you'll need |
 | --- | --- |
-| [Build an instrument in Studio](#run-studio) | A C11 compiler, Python 3.9+ and a browser for interactive preview |
+| [Build an instrument in Studio](#run-studio) | macOS or Linux, a C11 compiler, Python 3.9+ and a browser for interactive preview |
 | [Make a console](#create-your-first-console) or [embed the SDK](#embedding) | macOS and Xcode Command Line Tools; source builds also need Git and Python 3.9+ |
+| [Download a tested kit](#sharing-and-upgrading) | A GitHub account for Actions artifacts; both kits can also be built locally |
 | [Try the terminal API](tools/starter/README.md#try-the-terminal-without-a-window) | A generated or unpacked macOS starter; the example runs without a window or shell |
 | [Run the live terminal](#run-the-live-terminal-on-macos) | A macOS desktop; this starts a Bash login session |
 | [Simulate an embedded display](examples/display/README.md#try-the-displays-without-a-board) | A C11 compiler; the simulation works without a board |
+| [Install Observatory on Android](#install-observatory-on-android) | An ARM64 phone running Android 8.0 or later |
 | [Run the checks](#checks) or [compare terminal engines](docs/terminal.md) | The source checkout; only the optional engine needs a local fcmcpvterm clone |
+
+For a source build, start in a directory where Git can create `fcmcpux/`:
+
+```sh
+git clone https://github.com/flynncomm/fcmcpux.git
+cd fcmcpux
+```
+
+Run the commands below from this directory unless a section says otherwise.
 
 ## Run Studio
 
-Run `./fcm dev` for a local preview of **Meter**. Drag the dial to change
-the trace. Choose **Inspect** and click a control to find the C source
-line that drew it. To start editing your own instrument:
+From the checkout or the unpacked [display kit](examples/display/README.md#using-the-source-kit),
+run `./fcm test --frames 30`. Look for `PASS: Meter / 30 frames`. This
+compiles and renders offline without a window, desktop libraries or Android
+tools. Use `CC=clang ./fcm test --frames 30` to select Clang explicitly.
+
+Run `./fcm dev` for a local preview. Drag the dial to change the trace.
+Choose **Inspect** and click the dial to find the `Gain` region in C.
+Stop Studio with Ctrl+C. To start editing your own instrument in a new directory:
 
 ```sh
 ./fcm new ../meter
@@ -30,17 +46,26 @@ line that drew it. To start editing your own instrument:
 ```
 
 Edit `../meter/app.c` and save. Studio recompiles in the background and
-retains compatible state. The [Studio guide](examples/display/README.md#your-first-instrument)
+retains compatible state. Only open trusted projects: Studio runs their
+native code and any enabled Python adapter with your permissions.
+The [Studio guide](examples/display/README.md#your-first-instrument)
 covers `fcm.json`, input, recording, replay and the optional ARM64 test APK.
 Studio is included in the portable display kit and works offline.
 
 ## Install Observatory on Android
 
-Observatory now has its own project, `fcobservatory`. The existing
-[Observatory 1.1.1 APK](https://github.com/flynncomm/fcmcpux/releases/download/observatory-v1.1.1/Observatory-1.1.1-arm64-v8a.apk)
+[Observatory](https://github.com/flynncomm/fcobservatory) is a separate
+application built with FCMCPUx. Its signed
+[1.1.1 APK](https://github.com/flynncomm/fcmcpux/releases/download/observatory-v1.1.1/Observatory-1.1.1-arm64-v8a.apk)
 and [release notes and checksum](https://github.com/flynncomm/fcmcpux/releases/tag/observatory-v1.1.1)
-remain here. Update in place to keep your settings. Run `./fcm dev` from
-the Observatory checkout for its preview and `./fcm build` there for its test APK.
+remain here. Follow the [installation guide](https://github.com/flynncomm/fcobservatory#install-the-signed-apk)
+and update in place to keep your settings.
+
+**Moving from `examples/observatory/`?** Use the
+[standalone checkout](https://github.com/flynncomm/fcobservatory#run-from-source)
+for the scene, catalogs, tests and Android builds. Run `./fcm dev` and
+`./fcm build` there. In FCMCPUx those commands use Meter and the generic
+Studio test app. FCMCPUx builds and tests independently of Observatory.
 
 ## Create your first console
 
@@ -432,18 +457,38 @@ the same path for a fresh comparison.
 
 ## Sharing and upgrading
 
+Choose a package by what you want to build:
+
+| Package | Build from the checkout | Inside the archive |
+| --- | --- | --- |
+| `fcmcpux-display.tar.gz` | `make display-kit` | `fcmcpux-display/` with `./fcm`, C sources, board projects and Android examples. Start with the [kit guide](examples/display/README.md#using-the-source-kit). |
+| `fcmcpux-sdk.tar.gz` | `make -j4 package` on macOS | `fcmcpux-starter/` with `main.c`, a Makefile and the compiled SDK in `fcmcpux/`. Follow the steps below. |
+
+To download a tested pair, sign in to GitHub, open a successful `main` run
+of [Native checks](https://github.com/flynncomm/fcmcpux/actions/workflows/check.yml)
+and select **fcmcpux-display** or **fcmcpux-sdk-macos-ARM64** under
+**Artifacts**. Unzip the download to get the `.tar.gz` and its `.sha256`.
+With GitHub CLI, `gh run download RUN_ID --repo flynncomm/fcmcpux -n fcmcpux-display`
+extracts the pair directly into the current directory. Replace `RUN_ID`
+with the number from the run URL. Keep the run's commit ID with the pair.
+If the artifact has expired, build the package from that revision.
+
 `make -j4 package` creates `build/fcmcpux-sdk.tar.gz` and its `.sha256`
 file. `make -j4 check-sdk` also unpacks it outside the checkout, compiles
-C and C++ consumers, moves the signed app and tests upgrades. Share the files
-from that `BUILD`. The packages in `dist/` are separate snapshots.
+C and C++ consumers, moves the signed app and tests upgrades. Share only
+the archive and checksum from the same `BUILD`. Local `dist/` snapshots
+can predate the checkout.
 For both kits, the build keeps a hard link to the previous archive until
 the new checksum is in place. If the checksum rename fails, the build
 restores the previous archive. The two renames are separate operations:
 wait for packaging to finish and verify the checksum before sharing.
 The SDK requires a 1:1 canvas. Use a separate `BUILD` for
-`FCM_CANVAS_2X` and adaptive canvas builds. Successful
-main-branch CI builds save the pair as a workflow artifact. From a directory
-containing both files, with no existing `fcmcpux-starter/`:
+`FCM_CANVAS_2X` and adaptive canvas builds.
+
+The hosted SDK targets Apple silicon. Check `architectures` and
+`minimum_macos` in `fcmcpux-starter/fcmcpux/manifest.json` after extraction.
+Get both SDK files from a trusted source and start in a directory without
+an existing `fcmcpux-starter/`. Stop if the checksum fails.
 
 ```sh
 shasum -a 256 -c fcmcpux-sdk.tar.gz.sha256
@@ -452,11 +497,9 @@ make -C fcmcpux-starter check
 make -C fcmcpux-starter run
 ```
 
-Get both files from a trusted source. The checksum detects corruption.
-The SDK contains native code for the architectures and deployment target
-listed in `fcmcpux/manifest.json`. The default macOS deployment target is
-13.0. Override `MACOSX_DEPLOYMENT_TARGET` when building for a different
-minimum. The starter inherits the SDK's measured minimum from `fcmcpux.mk`.
+The default macOS deployment target is 13.0. Override `MACOSX_DEPLOYMENT_TARGET`
+when building for a different minimum. The starter inherits the SDK's
+measured minimum from `fcmcpux.mk`.
 Each `make bundle` stages and verifies a fresh app before replacing the
 previous local build. It uses an ad hoc signature for testing. Set your
 own bundle identifier, signing identity and notarization process for public
@@ -481,6 +524,13 @@ before 0.3.1, also recompile users of `FcmTermView`.
 Existing starter projects can copy the `bundle`
 recipe and deployment settings from `tools/starter/Makefile` to pick up
 the new packaging behavior.
+
+**Studio projects:** The [separation of Studio and Observatory](https://github.com/flynncomm/fcmcpux/commit/fde78b7eec5ca6abad76197c03bb237b1236f82d)
+kept version `0.4.0` and `APP_ABI` 3. For a hand-written `FcmApplication`,
+change the frame callback's third parameter from `struct Weather *` to
+`FcmServices *` and rebuild the host and scene together. The two-argument
+draw function used by `FCM_APPLICATION` is unchanged. See the
+[project descriptor and adapter instructions](examples/display/README.md#project-settings).
 
 ## Embedding
 
@@ -724,9 +774,10 @@ before changing the default.
 
 ## Footprint
 
-The figures in this section describe SDK 0.3.1 at [revision `fda2d6d`](https://github.com/flynncomm-llc/fcmcpux/commit/fda2d6ddd92c8889fae20d13a978d6afec134bfc).
-They predate the optional fcmcpvterm build. To measure a current package,
-use the [size commands below](#source-tree-and-downloads).
+The code and memory measurements below describe SDK 0.3.1 at
+[revision `fda2d6d`](https://github.com/flynncomm/fcmcpux/commit/fda2d6ddd92c8889fae20d13a978d6afec134bfc)
+unless noted. For package sizes and commands to measure a current build,
+see [source tree and downloads](#source-tree-and-downloads).
 
 FCMCPUx's own modules compiled to **28,152 bytes of machine code**.
 A program that filled one pixel through the display API linked 4,992 of
@@ -811,20 +862,29 @@ for the physical footprint of the running console and its child processes.
 The desktop SDK includes the native starter. The portable kit includes
 Studio, Meter, the display examples and the Android test hosts. Both
 archives exclude application catalogs, screenshots and signing identities.
-These sizes were measured on macOS arm64 after separating the application
-from the framework:
+These sizes were measured locally on macOS arm64 with Apple Clang 21.0.0
+at [revision `fde78b7`](https://github.com/flynncomm/fcmcpux/commit/fde78b7eec5ca6abad76197c03bb237b1236f82d)
+using SDK and display kit version 0.4.0. Documentation is part of the
+archives. Toolchain and compression differences can also change file sizes.
 
 | Package | Compressed bytes | Sum of unpacked file sizes, bytes |
 | --- | ---: | ---: |
 | `fcmcpux-sdk.tar.gz` with starter | 1,151,280 | 3,109,749 |
 | `fcmcpux-display.tar.gz` | 124,067 | 383,492 |
 
-To check sizes on your Mac, build both packages and read the `__text`
-size for each portable object with the Xcode Command Line Tools:
+To measure a current build on macOS, print each archive's compressed
+and unpacked byte counts, then read `__text` for the portable objects:
 
 ```sh
 make -j4 BUILD=build/footprint package display-kit
-wc -c build/footprint/sdk/lib/libfcmcpux.a build/footprint/fcmcpux-*.tar.gz
+python3 - <<'PY'
+from pathlib import Path
+import tarfile
+for path in sorted(Path("build/footprint").glob("fcmcpux-*.tar.gz")):
+    with tarfile.open(path) as archive:
+        print(path.name, path.stat().st_size, sum(f.size for f in archive if f.isfile()))
+PY
+wc -c build/footprint/sdk/lib/libfcmcpux.a
 size -m build/footprint/display.o build/footprint/canvas.o build/footprint/stage.o
 ```
 

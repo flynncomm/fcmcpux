@@ -61,8 +61,10 @@ Make 3.81 and Python's standard library.
 - Check documentation in the extracted kits too. `tools/starter/README.md`
   goes beside `main.c`; `NOTICE.md` goes into `fcmcpux/licenses/`. Use
   revision links for checkout-only files in the notice. The portable kit
-  uses `examples/display/README.md` at its root. Run `make check-sdk`
-  after editing these files. Keep application data, adapters and release
+  uses `examples/display/README.md` at its root. Use section links that
+  work in both locations. Run `make check-sdk` after editing these files.
+  Try the terminal snippet from the unpacked starter and the Meter commands
+  from the unpacked display kit. Keep application data, adapters and release
   tooling in the consuming application, outside this repository.
 - Pins and `SDK_VERSION` live in `Makefile`. For a pin change, review the
   corresponding `tools/vterm/`, `tools/fcmcpvterm/` or `tools/glfw/` patches,

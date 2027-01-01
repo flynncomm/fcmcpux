@@ -9,9 +9,8 @@ The SDK includes Clay, raylib with the modified GLFW client, and the
 modified libvterm described below. Its `licenses/` directory contains their
 notices. The starter uses raylib's built-in font. The example fonts, logo,
 map, shaders, screenshots and Bash integration are outside the SDK.
-Links to source files outside `licenses/` refer to the FCMCPUx repository
-and require repository access. The SDK includes its license texts for
-offline use.
+Links to build patches point to the public FCMCPUx repository. The SDK
+includes its license texts for offline use.
 
 ## Portable display kit
 
@@ -45,7 +44,7 @@ shortcut handling during composition. It exposes the active composition to the n
 renderer. The build copy preserves Camilla Löwy’s copyright and the GLFW license notice.
 Both examples ship the bundled `external/glfw/LICENSE.md` as `glfw.LICENSE`.
 
-[cocoa]: https://github.com/flynncomm-llc/fcmcpux/blob/447fe6b3f196d0cbaaa994a5fba210d7ef5c2408/tools/glfw/cocoa_window.m.patch
+[cocoa]: https://github.com/flynncomm/fcmcpux/blob/447fe6b3f196d0cbaaa994a5fba210d7ef5c2408/tools/glfw/cocoa_window.m.patch
 
 ## Live terminal
 
@@ -53,13 +52,15 @@ The default terminal, macOS btop host and SDK use Paul Evans’s
 MIT-licensed libvterm 0.3.3,
 `0a15c6e983b0db7ef8276e0792414a805d01bdaf`, including generated tables.
 `libvterm.LICENSE` accompanies the program. This is a **modified build**:
-the downstream diffs in `tools/vterm/` change parser argument bounds, numeric
+the [downstream diffs][vterm] change parser argument bounds, numeric
 saturation and string-fragment bounds, streaming UTF-8 and character-set
 selection, screen reset, selective erase, scrollback, soft wraps and resize padding,
 character width, cell capacity, combining marks, bounded repeat-character
 work, insertion, CSI/DECRQSS arithmetic safety, resize margins and faint text.
-Use the matching private engine and headers together. Bash and the
+Use the patched engine and its matching internal headers together. Bash and the
 macOS frameworks are provided by the operating system.
+
+[vterm]: https://github.com/flynncomm/fcmcpux/tree/fde78b7eec5ca6abad76197c03bb237b1236f82d/tools/vterm
 
 The state patch adapts fcmcpvterm's first-row erase, disabled autowrap
 and split combining-mark fixes (`f09ecac`, `2606d3a`, `4b31062`). The
@@ -73,7 +74,7 @@ apply to the adaptations, with both notices:
 > Copyright (c) 2026 FLYNNCOMM, LLC
 
 The optional fcmcpvterm consoles and compatibility btop host link that
-release with the `tools/fcmcpvterm/` changes for selective erase, wide
+release with the [development patches][development] for selective erase, wide
 glyph replacement, combining marks, decoder storage, scrollback widths
 and synchronized output reporting. The compatibility profile uses a
 distinct constructor and adapts libvterm's legacy width ranges (Kuhn
@@ -84,6 +85,8 @@ Keep `fcmcpvterm.LICENSE` and
 `unicode.LICENSE` with these binaries.
 The latter covers the generated Unicode 18 tables, © 1991–2026 Unicode,
 Inc., under Unicode License V3. The SDK excludes those tables.
+
+[development]: https://github.com/flynncomm/fcmcpux/tree/fde78b7eec5ca6abad76197c03bb237b1236f82d/tools/fcmcpvterm
 
 The CSI and string-fragment guards follow fixes in Vim's bundled libvterm.
 The width code in libvterm's `src/unicode.c` carries this notice:

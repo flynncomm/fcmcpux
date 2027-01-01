@@ -188,14 +188,18 @@ and run the [focused desktop suite](../README.md#checks) against it.
 
 ## Verify a packaged SDK
 
-Use the checkout that produced the package. For an archive built by the
-shipping commands above:
+Use the checkout that produced the package. The shipping checks above
+put both files in `build/compare/`. For a [downloaded SDK](../README.md#sharing-and-upgrading),
+use the directory containing the archive and checksum instead. Stop if
+the checksum fails.
 
 ```sh
 shasum -a 256 tools/vterm/*.patch
-cd build/compare
-shasum -a 256 -c fcmcpux-sdk.tar.gz.sha256
-tar -xOzf fcmcpux-sdk.tar.gz fcmcpux-starter/fcmcpux/manifest.json
+(
+    cd build/compare &&
+    shasum -a 256 -c fcmcpux-sdk.tar.gz.sha256 &&
+    tar -xOzf fcmcpux-sdk.tar.gz fcmcpux-starter/fcmcpux/manifest.json
+)
 ```
 
 Check `terminal.engine` (`libvterm`), `dependencies.libvterm` (`VTERM_REV`)

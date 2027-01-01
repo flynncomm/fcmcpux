@@ -1,7 +1,15 @@
 # Your FCMCPUx console
 
-Run these commands here on a Mac matching `fcmcpux/manifest.json` with
-Xcode Command Line Tools. The project builds offline.
+Start in the generated project or unpacked `fcmcpux-starter/` directory,
+beside `main.c` and the managed `fcmcpux/` folder. If you're reading
+`tools/starter/` in the [framework checkout](https://github.com/flynncomm/fcmcpux),
+run `make -j4 new APP=../my-console` from the checkout root and then
+`cd ../my-console`. Choose a new directory for `APP`.
+
+Use a Mac with Xcode Command Line Tools. Compare `uname -m` and
+`sw_vers -productVersion` with `architectures` and `minimum_macos` in
+`fcmcpux/manifest.json`. Once generated or unpacked, the project builds
+offline.
 
 ```sh
 make verify   # Check the files listed in fcmcpux/SHA256SUMS
@@ -9,6 +17,10 @@ make check    # Verify the SDK, compile, and test without a display
 make run      # Open a local scratch pad. Type ASCII; Esc exits.
 make bundle   # Build and verify build/Console.app for local use
 ```
+
+`make check` should print `PASS: FCMCPUx layout and terminal, no window or shell`.
+If `make verify` reports a missing or changed file, save your edits and
+restore the complete SDK from a trusted copy before rebuilding.
 
 ## Edit the scratch pad
 
