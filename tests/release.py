@@ -24,6 +24,7 @@ history = apk.release_history(android, info)
 latest = max(history, key=apk.version_code)
 assert history["1.0.0"] == "6ccb53ef840a89902b757a119acab9c56fc49e2f5158ed7f9aa3cd4cabbb3422"
 assert history["1.0.1"] == "456ae3f72fc73bd0701ebac97761ffb1a2527914af24fc2be0149853d02f72fb"
+assert history["1.1.1"] == "5a082530e7e3fb7434793f4bee49d8c315a6104670d75e6fc4f7c72d8fb15c9b"
 assert sha256((app / "sky_v1.inc").read_bytes()).hexdigest() == (
     "7275f18e27208ad4e614e5d53a8f25e0607bbecc7eab59567e923765d6a9bd27")
 

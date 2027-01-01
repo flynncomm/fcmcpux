@@ -464,7 +464,7 @@ The three package IDs have separate storage and can coexist. All Studio
 scenes share one test installation. Display and Showcase replace each
 other. The standalone release has its own version and signing identity.
 
-The Observatory 1.1.1 candidate (version code `10101`) uses the final
+Observatory 1.1.1 (version code `10101`) uses the final
 finger position for quick drags on mission timelines, the antenna and
 solar radio controls. Swiping across a landmark pans the zoomed location
 map, even near the poles. Tap to select the landmark. [Falcon 9 replay](MISSIONS.md#falcon-9-replay)
@@ -476,16 +476,15 @@ or label. The app converts saved Sky selections from 1.0.x to catalog IDs.
 
 ### Install the signed APK
 
-1. On the phone, sign in to GitHub with an account that can read this
-   private repository. Open [Releases](https://github.com/flynncomm-llc/fcmcpux/releases)
-   and choose the latest **Observatory** release.
-2. Under **Assets**, download `Observatory-<version>-arm64-v8a.apk`.
-   To verify the download on a Mac, put the APK and its `.sha256` file
-   in the same folder. Run `shasum -a 256 -c Observatory-1.0.1-arm64-v8a.apk.sha256`
-   there, replacing `1.0.1` with the version you downloaded. Look for `OK`.
+1. On the phone, [download the signed Observatory 1.1.1 APK](https://github.com/flynncomm/fcmcpux/releases/download/observatory-v1.1.1/Observatory-1.1.1-arm64-v8a.apk).
+   [GitHub Releases](https://github.com/flynncomm/fcmcpux/releases) also lists earlier versions.
+2. To verify the download on a Mac, put the APK and its
+   [checksum](https://github.com/flynncomm/fcmcpux/releases/download/observatory-v1.1.1/Observatory-1.1.1-arm64-v8a.apk.sha256)
+   in the same folder. Run `shasum -a 256 -c Observatory-1.1.1-arm64-v8a.apk.sha256`
+   there and look for `OK`.
 3. Open the APK from Downloads. Android may ask you to allow installs
    from the app that opened the file. Review the source, tap **Install**
-   and revoke that app's installation permission afterward.
+   or **Update**, and revoke that app's installation permission afterward.
 4. Open **Observatory** in landscape. The release has a globe with an
    amber satellite and a **Display** button showing the version. If the
    Studio test app is also installed, its footer says **USB / Studio**.

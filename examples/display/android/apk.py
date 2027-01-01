@@ -183,7 +183,7 @@ def verify_candidate(evidence):
     verify_release(tools, apk, info)
     run(tools / "zipalign", "-c", "-P", "16", "4", apk)
     pages = json.loads(subprocess.check_output(["gh", "api", "--paginate", "--slurp",
-                                               "repos/flynncomm-llc/fcmcpux/releases"]))
+                                               "repos/flynncomm/fcmcpux/releases"]))
     check_published(history, [release for page in pages for release in page])
     print(f"Verified {apk.name}, {digest}, upgrade record and {len(history)} rollback releases")
 

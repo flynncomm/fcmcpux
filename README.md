@@ -19,11 +19,12 @@ See [Footprint](#footprint) for measured code sizes, memory use and downloads.
 
 ## Install Observatory on Android
 
-Sign in to GitHub with repository access and open
-[Releases](https://github.com/flynncomm-llc/fcmcpux/releases). Download
-`Observatory-<version>-arm64-v8a.apk` and open it on an Android 8.0 or newer
-ARM64 phone. The signed app runs independently of Studio and remembers
-your applied location and view settings. See the
+[Download Observatory 1.1.1](https://github.com/flynncomm/fcmcpux/releases/download/observatory-v1.1.1/Observatory-1.1.1-arm64-v8a.apk)
+for ARM64 phones running Android 8.0 or later. Open the APK and choose
+**Install** or **Update**. The signed app runs independently of Studio.
+Update in place to keep your location and view settings. See the
+[release notes and checksum](https://github.com/flynncomm/fcmcpux/releases/tag/observatory-v1.1.1)
+or the
 [installation and update guide](examples/observatory/README.md#install-the-signed-apk).
 
 ## Run Observatory in Studio
