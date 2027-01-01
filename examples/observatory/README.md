@@ -447,7 +447,10 @@ Use `--no-open` to print the loopback URL without launching a browser,
 (default 30). Stop with Ctrl+C. The UI and phone sockets listen on IPv4
 loopback only. Use a trusted machine. A scene is native code running with
 your permissions; process isolation lets Studio recover from a stopped
-renderer when you save a correction. Only build sources you trust.
+renderer when you save a correction. Studio keeps the latest download
+for each product while the renderer is down. If the renderer rejects a
+refresh, Studio keeps the last accepted data and retries that product
+when requested again after its retry interval. Only build sources you trust.
 
 ## On an Android phone
 
@@ -461,10 +464,15 @@ The three package IDs have separate storage and can coexist. All Studio
 scenes share one test installation. Display and Showcase replace each
 other. The standalone release has its own version and signing identity.
 
-Observatory 1.1.0 (version code `10100`) adds [in-app mission videos](#launch)
-and pairs line icons with smaller labels on the tabs and controls. Tap
-anywhere on a button, including its icon or label. Updating from 1.0.x
-keeps your settings and converts saved Sky selections to catalog IDs.
+The Observatory 1.1.1 candidate (version code `10101`) uses the final
+finger position for quick drags on mission timelines, the antenna and
+solar radio controls. Swiping across a landmark pans the zoomed location
+map, even near the poles. Tap to select the landmark. [Falcon 9 replay](MISSIONS.md#falcon-9-replay)
+requires readings for at least 400 distinct seconds.
+
+This update includes the [in-app mission videos](#launch) and compact
+button labels from 1.1.0. Tap anywhere on a button, including its icon
+or label. The app converts saved Sky selections from 1.0.x to catalog IDs.
 
 ### Install the signed APK
 
@@ -473,8 +481,8 @@ keeps your settings and converts saved Sky selections to catalog IDs.
    and choose the latest **Observatory** release.
 2. Under **Assets**, download `Observatory-<version>-arm64-v8a.apk`.
    To verify the download on a Mac, put the APK and its `.sha256` file
-   in the same folder. Run `shasum -a 256 -c Observatory-1.1.0-arm64-v8a.apk.sha256`
-   there, replacing `1.1.0` with the version you downloaded. Look for `OK`.
+   in the same folder. Run `shasum -a 256 -c Observatory-1.0.1-arm64-v8a.apk.sha256`
+   there, replacing `1.0.1` with the version you downloaded. Look for `OK`.
 3. Open the APK from Downloads. Android may ask you to allow installs
    from the app that opened the file. Review the source, tap **Install**
    and revoke that app's installation permission afterward.
@@ -599,7 +607,7 @@ Keep `com.flynncomm.observatory` and its signing certificate stable. Change
 `version` in [android/release.json](android/release.json) before each new
 publication. Use `major.minor.patch` with a major version from 1 to 99,999
 and minor and patch versions from 0 to 99. Omit leading zeroes. The Android
-version code is `major × 10000 + minor × 100 + patch` (1.1.0 → 10100).
+version code is `major × 10000 + minor × 100 + patch` (1.1.1 → 10101).
 Increase it for every update, including a rollback built from older sources.
 The offline tests check [published versions and digests](android/published.json).
 Signing requires a higher version than every entry and refuses to overwrite
@@ -694,7 +702,8 @@ no pointers, handles or memory owned by the old executable. Studio transfers
 up to 256 KiB of state between builds when title, schema and size match.
 Increment the schema after changing a layout or field meaning. A reload
 resets the stage's transient gesture capture and waits for a held contact
-to lift before accepting the next press. The app should draw a complete
+to lift before accepting the next press, even if the contact began while
+the renderer was down. The app should draw a complete
 frame. By default Android reserves the lower right (`950 ≤ x < 1160`,
 `y ≥ 473`) for USB connection control.
 
@@ -706,6 +715,9 @@ owns the framebuffer and zero-initialized `FcmStage`. Call `fcm_begin`,
 draw through `stage.canvas`, then call `fcm_end`. Optional `fcm_region`
 entries take stable unique string IDs and rectangular bounds. Check
 `FCM_PRESS`, `FCM_HIT` (including drags outside) and `FCM_RELEASE`.
+The last position of a fast drag may arrive with `FCM_RELEASE` alone.
+Observatory treats a release at `(0,0)` as having no position for
+compatibility with older recordings.
 `fcm_button`, `fcm_scope` and `fcm_gauge` are examples of reusable widgets.
 No window system or heap is required for this layer. The full Observatory
 scene assumes a contiguous, unrotated frame and a math library.

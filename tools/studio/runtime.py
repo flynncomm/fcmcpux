@@ -175,8 +175,8 @@ class Worker:
         self.restored = False
         # The replacement stage has no capture. A held physical contact cannot
         # start a second gesture, even across multiple consecutive reloads.
-        self.held = False
-        self.wait_for_lift = bool(old and old.held)
+        self.held = bool(old and old.held)
+        self.wait_for_lift = self.held
         try:
             with child:
                 fd = child.fileno()
@@ -187,8 +187,14 @@ class Worker:
                 raise RuntimeError("App state must occupy 1–262144 bytes")
             self.restored = bool(old and len(old.state) == size and
                                  all(old.app[k] == self.app[k] for k in ("name", "schema", "size")))
-            self.products = dict(old.products) if old and self.app["weather"] else {}
-            self.sync = set(self.products)
+            # Keep the last accepted snapshot separate from unacknowledged
+            # downloads. Each kind needs at most one pending replacement.
+            self.products = {}
+            self.pending = {}
+            if old and self.app["weather"]:
+                self.products.update(old.products)
+                self.pending.update(old.products)
+                self.pending.update(old.pending)
             self.socket.sendall(old.state if self.restored else bytes(size))
         except BaseException:
             self.close()
@@ -199,6 +205,18 @@ class Worker:
         if not line.endswith(b"\n"):
             raise RuntimeError("Scene stopped. Check the C output and application state size.")
         return json.loads(line)
+
+    def receive(self, values):
+        """Remember physical contact and downloads even with no live socket."""
+        self.held = values[3] == 1
+        if self.app["weather"]:
+            for encoded in values[15:]:
+                if isinstance(encoded, list):  # optional location response
+                    continue
+                packet = base64.b64decode(encoded, validate=True)
+                if not packet or packet[0] >= len(URLS) or len(packet) > MAX_PACKET:
+                    raise ValueError("Invalid weather packet")
+                self.pending[packet[0]] = packet
 
     def frame(self, values):
         place = [0, 0, 0]
@@ -212,25 +230,13 @@ class Worker:
         if not self.app["weather"]:
             values = values[:13]
             utc = failed = 0
-        updates = {}
-        for encoded in values[15:]:
-            packet = base64.b64decode(encoded, validate=True)
-            if not packet or packet[0] >= len(URLS) or len(packet) > MAX_PACKET:
-                raise ValueError("Invalid weather packet")
-            updates[packet[0]] = packet
-        self.products.update(updates)
+        self.receive(values)
         minute, second = divmod(round(utc*60), 60)
-        if self.sync and utc:
-            # A wall-clock correction before reload can put a cached packet
-            # beyond weather_update's five-minute tolerance. Defer that
-            # product alone until UTC catches up or a new packet replaces it.
-            for kind in self.sync:
-                packet = self.products[kind]
-                if int.from_bytes(packet[1:5], "big") <= minute+5:
-                    updates[kind] = packet
-            self.sync.difference_update(updates)
+        # Defer a product beyond weather_update's five-minute tolerance
+        # after a wall-clock correction, including while the scene was down.
+        updates = {kind: packet for kind, packet in self.pending.items()
+                   if utc and int.from_bytes(packet[1:5], "big") <= minute+5}
         header = [*values[:13], minute, failed, len(updates), *place, second]
-        self.held = values[3] == 1
         if self.wait_for_lift:
             self.wait_for_lift = self.held
             header[3] = 0
@@ -245,6 +251,16 @@ class Worker:
         data = self.reader.read(size)
         if len(data) != size:
             raise RuntimeError("Incomplete frame from renderer")
+        for kind, packet in updates.items():
+            del self.pending[kind]
+            if not meta["rejected"] & (1 << kind):
+                self.products[kind] = packet
+            elif self.products.get(kind) == packet:
+                # A new build may no longer understand an old snapshot.
+                del self.products[kind]
+            elif kind in self.products and not meta["updated"][kind]:
+                # A rejected update superseded the restore on the first frame.
+                self.pending[kind] = self.products[kind]
         self.state = state
         return meta, data
 
@@ -356,7 +372,7 @@ def test(args, program):
             if expected is not None and zlib.crc32(data) != expected:
                 raise RuntimeError(f"Frame {count} differs from the recording")
             if meta["overflow"]:
-                raise RuntimeError(f"Frame {count} exceeded FCM_STAGE_REGIONS")
+                raise RuntimeError(f"Frame {count} exceeded FCM_STAGE_REGIONS or FCM_STAGE_ID_MAX")
             controls.update({k: meta[k] for k in KEYS})
             screen.update(data)
             total += meta["ns"]

@@ -229,18 +229,20 @@ static void move(FcmStage *s, SiteEditor *edit)
     }
     int x=s->input.touch.x, y=s->input.touch.y;
     if (ev&FCM_PRESS) {
+        edit->spin=(GlobeSpin){.origin=edit->center};
         edit->press_x=x;
         edit->press_y=y;
         edit->moved=false;
-    } else if (ev&FCM_HIT) {
-        int dx=x-(edit->moved ? s->previous.x : edit->press_x);
-        int dy=y-(edit->moved ? s->previous.y : edit->press_y);
-        if (!edit->moved && abs(dx)<=4 && abs(dy)<=4) return;
-        edit->moved=true;
-        double scale=fmax(R,hypot(dx,dy)+.001);
-        Site center=place_pick(edit->center,range,-dx/scale,-dy/scale);
-        site_fill(edit,center,edit->zoom,"MAP AIM","TAP OR DRAG TO MOVE");
-    } else if ((ev&FCM_RELEASE) && !edit->moved) {
+    } else if (obs_drag_sample(s,ev)) {
+        int dx=x-edit->press_x, dy=y-edit->press_y;
+        if (edit->moved || abs(dx)>4 || abs(dy)>4) {
+            edit->moved=true;
+            /* Project once from the press, independent of the sample rate. */
+            Site center=place_pan(edit->spin.origin,range,-dx/(double)R,-dy/(double)R);
+            site_fill(edit,center,edit->zoom,"MAP AIM","TAP OR DRAG TO MOVE");
+        }
+    }
+    if ((ev&FCM_RELEASE) && !edit->moved) {
         x=edit->press_x;
         y=edit->press_y;
         Markers map={.x=(float)x,.y=(float)y,.best=11*11};

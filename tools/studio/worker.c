@@ -68,9 +68,10 @@ static void quote(FILE *out, const char *p)
     fputc('"', out);
 }
 
-static void report(FILE *out, const FcmStage *s, uint64_t elapsed, size_t bytes, const Weather *w)
+static void report(FILE *out, const FcmStage *s, uint64_t elapsed, size_t bytes, const Weather *w,
+                   unsigned rejected)
 {
-    fprintf(out, "{\"controls\":%u,\"videos\":[",w ? w->controls : 0);
+    fprintf(out, "{\"rejected\":%u,\"controls\":%u,\"videos\":[",rejected,w ? w->controls : 0);
     if (w && w->webcast>0 && w->webcast<=w->missions.count) {
         const Launch *launch=&w->missions.launches[w->webcast-1];
         for (int i=0; i<launch->videos; ++i) {
@@ -144,10 +145,17 @@ static int render(FILE *in, FILE *out, void *state)
             weather->place_lat = lat;
             weather->place_lon = lon;
         }
+        unsigned rejected = 0;
         for (unsigned i=0; i<count; ++i) {
             if (fread(tiles,1,4,in) != 4) return 1;
             unsigned n = weather_u32(tiles);
-            if (n>MAX_UPDATE || fread(tiles,1,n,in)!=n || !weather_update(weather,tiles,n)) return 1;
+            if (!n || n>MAX_UPDATE || fread(tiles,1,n,in)!=n || tiles[0]>=PRODUCTS) return 1;
+            /* A bad product leaves its previous snapshot intact. The rest
+             * of this frame, including other downloads, can still render. */
+            if (!weather_update(weather,tiles,n)) {
+                rejected |= 1u<<tiles[0];
+                weather->failed |= 1u<<tiles[0];
+            }
         }
         /* A disconnected input device must not turn a pending tap into a click. */
         if (down == 2) fcm_cancel(&s);
@@ -173,7 +181,7 @@ static int render(FILE *in, FILE *out, void *state)
         }
         s.retained = !s.inspecting && !s.overflow;
         first = false;
-        report(out, &s, elapsed, size, weather);
+        report(out, &s, elapsed, size, weather, rejected);
         fwrite(state, 1, fcm_app.state_size, out);
         fwrite(tiles, 1, size, out);
         if (fflush(out) != 0) break;

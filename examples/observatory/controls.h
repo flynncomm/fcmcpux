@@ -23,6 +23,15 @@ typedef struct {
 /* Apply after fitting the label. Icons and button geometry use the design size. */
 static inline float obs_caption_height(float size) { return size-2; }
 
+/* The last drag sample can arrive with finger-up. Older recordings use
+ * (0,0) for a release without coordinates. Do not apply a position twice. */
+static inline bool obs_drag_sample(const FcmStage *s, int event)
+{
+    FcmStageTouch t=s->input.touch;
+    return (event&FCM_HIT) || ((event&FCM_RELEASE) && (t.x || t.y) &&
+                               (t.x!=s->previous.x || t.y!=s->previous.y));
+}
+
 /* Center the symbol and label as one unit. The caller owns the background
  * and hit region, including the translucent panels on the star chart. */
 void obs_caption(FcmCanvas *c, float cx, float cy, int width, int size, uint32_t ink,

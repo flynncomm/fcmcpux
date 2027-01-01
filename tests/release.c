@@ -183,6 +183,25 @@ static void edges(void)
     assert(row[raster_x(&c,44)]==0xa5a5);
 }
 
+static void location_swipe(void)
+{
+    Observatory *scene=state;
+    double p[PREF_COUNT];
+    tap(410,505);
+    assert(scene->editor.open);
+    Site boston=place_zip("02108");
+    site_fill(&scene->editor,boston,SITE_CLOSE,"ZIP 02108","");
+    /* Swipe from Logan Airport between frames. Only Apply may save the pan. */
+    draw(622,230,true,.033f);
+    draw(682,230,false,.033f);
+    assert(!strcmp(scene->editor.label,"MAP AIM"));
+    assert(observatory_save(&stage,state,p) && !p[HAS_SITE]);
+    tap(1075,430);
+    Site expected=place_pick(boston,10,-60./151,0);
+    assert(observatory_save(&stage,state,p) && p[HAS_SITE]);
+    assert(fabs(p[LATITUDE]-expected.lat)<=.0000005 && fabs(p[LONGITUDE]-expected.lon)<=.0000005);
+}
+
 static void display(int width, int height, int offset)
 {
     assert(view_size(width,height));
@@ -212,10 +231,16 @@ static void display(int width, int height, int offset)
     tap(840,30);
     tap(595,30);
     tap(707,505); /* Physical spectrogram rows */
+    SolarRadio *signal=&((Observatory *)state)->signal;
+    draw(434,361,true,.033f);
+    assert(signal->cursor==0 && signal->channel==0);
+    draw(1125,111,false,.033f);
+    assert(signal->cursor==RADIO_BINS-1 && signal->channel==RADIO_CHANNELS-1);
     tap(472,30);
     tap(530,505);
     double p[PREF_COUNT];
     assert(observatory_save(&stage,state,p) && p[FLAT]==1 && p[ORBIT_VIEW]==TRACK);
+    location_swipe();
     if (width==2400) preferences();
     for (int y=0; y<height; ++y)
         for (size_t x=width; x<stride; ++x) assert(pixels[y*stride+x]==0xa5a5);
@@ -245,6 +270,6 @@ int main(void)
     display(2811,1253,-46);
     display(3840,1440,53);
     free(state);
-    puts("PASS: adaptive RGB565, padded stride, focus, globe, sky, spectrogram and map across nine surfaces");
+    puts("PASS: adaptive RGB565, padded stride, focus, globe, sky, spectrogram and map swipes across nine surfaces");
     return 0;
 }

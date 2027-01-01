@@ -345,6 +345,23 @@ class Client:
             stamp, packet = 0, None
         self.finished.put((kind, stamp, packet, time.monotonic()))
 
+    def rejected(self, mask, products):
+        """Roll back freshness to the renderer's last accepted data and retry."""
+        self.failed |= mask
+        now = time.monotonic()
+        for kind in range(len(URLS)):
+            if not mask & (1 << kind):
+                continue
+            packet = products.get(kind, b"")
+            self.last[kind] = int.from_bytes(packet[1:5], "big")
+            if kind == SPECTRUM:
+                self.spectrum_ms = int.from_bytes(packet[5:13], "big")
+            if kind == DSN:
+                self.dsn_time = int.from_bytes(packet[5:9], "big")
+            # Respect an orbital provider's existing retry window.
+            if not (GP <= kind < WIND or kind in (LAUNCHES, FLEET)):
+                self.due[kind] = now + 60
+
     def inputs(self, request):
         """Local sky always needs UTC. Only new weather packets enter the replay log."""
         now, utc = time.monotonic(), int(time.time()) / 60

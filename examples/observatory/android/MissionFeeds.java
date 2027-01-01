@@ -251,6 +251,9 @@ final class MissionFeeds {
                 b.putShort(start+4*i+2,(short)Math.round(v*10));
             }
         }
+        int valid = 0;
+        for (int distance : nearest) if (distance<=100) ++valid;
+        if (valid<400) throw new IOException("Insufficient booster coverage");
         return 25787011;
     }
 

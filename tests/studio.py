@@ -1,5 +1,6 @@
 """End-to-end Studio regression. Localhost only; no browser, adb or Android tools."""
 from http.client import HTTPConnection
+from concurrent.futures import Future
 from contextlib import ExitStack, suppress
 from datetime import datetime, timezone
 import base64
@@ -410,6 +411,13 @@ def radio_packets(utc):
     return [packet, archive], (index, recent, burst, bad)
 
 
+def booster_report(seconds):
+    # Fill exactly seconds buckets at 1 Hz, then leave a gap until the
+    # original recording's final sample (which rounds past the last bucket).
+    times = [round(i*(seconds-1)/12591, 3) for i in range(12592)] + [426.967]
+    return json.dumps(dict(time=times, altitude=[11.3]*12593, velocity=[350.25]*12593))
+
+
 def mission_packets(utc):
     timestamp = "2026-12-25T02:35:00Z"
     row = dict(id="00000000-0000-0000-0000-000000000001", status=dict(id=3),
@@ -449,11 +457,10 @@ def mission_packets(utc):
                   INCLINATION=51.6323, RA_OF_ASC_NODE=67.7086, ARG_OF_PERICENTER=170.2665,
                   MEAN_ANOMALY=189.8454, BSTAR=.00010363506)
     fleet = json.dumps([record, dict(record, OBJECT_ID="2026-293B", NORAD_CAT_ID=101793, ECCENTRICITY=.2)])
-    times = [round(i/30, 3) for i in range(12592)]+[426.967]
-    flight = json.dumps(dict(time=times, altitude=[11.3]*12593, velocity=[350.25]*12593))
+    flight = booster_report(400)
     good = [launches, dsn, fleet, flight]
     invalid = [json.dumps(dict(results=[row, row])), dsn.replace('azimuthAngle="234"', 'azimuthAngle="361"'),
-               json.dumps([dict(record, OBJECT_ID="2026-293")]), "{}"]
+               json.dumps([dict(record, OBJECT_ID="2026-293")]), booster_report(399)]
     packets = []
     for k, text in enumerate(good, weather.LAUNCHES):
         _, packet = weather.decode(k, text.encode(), utc)
@@ -465,6 +472,7 @@ def mission_packets(utc):
             continue
         raise AssertionError("Invalid mission feed accepted")
     assert packets[0].find(b"Start") < packets[0].find(b"Liftoff") < packets[0].find(b"SECO")
+    assert sum(h != 65535 for h, v in struct.iter_unpack(">HH", packets[-1][5:])) == 400
     assert b"Vandenberg" in packets[0]
     assert packets[0][5] == 130 and packets[0].count(b"aBCD_67-901") == 2
     assert b"Earlier report" in packets[0] and b"Omit this" not in packets[0] and b"unsafe" not in packets[0]
@@ -780,6 +788,144 @@ def check_android(jar, feeds, invalid, packets, utc, samples, raw):
                          "com.flynncomm.fcmcpux.observatory.WeatherTest", work, str(utc)], check=True)
 
 
+def gesture_endpoints(program, utc, packets):
+    """Compare actual tiles starting from the same paused scene in each run."""
+    cases = (
+        ((140, 880), "Flight time", (427, 220), (1108, 220)),
+        ((140, 642), "Plan time", (445, 420), (752, 420)),
+        ((251, 430), "Antenna", (510, 225), (641, 225)),
+        ((595,), "Radio time", (423, 435), (1120, 435)),
+        ((595,), "Frequency", (64, 420), (348, 420)),
+        ((595,), "Gain", (108, 230), (314, 230)),
+        ((595,), "Waterfall", (451, 261), (1030, 143)),
+        ((595, 710), "Spectrogram", (451, 261), (1030, 143)),
+    )
+    for pages, label, start, end in cases:
+        with ExitStack() as cleanup:
+            scene = rt.Worker(program)
+            cleanup.callback(scene.close)
+            controls = rt.DEFAULTS.copy()
+
+            def draw(worker, touch, dt=0, extra=()):
+                values = rt.frame_input(dt, touch, False, False, controls) + [utc, 0, *extra]
+                meta, tiles = worker.frame(values)
+                controls.update({k: meta[k] for k in rt.KEYS})
+                screen.update(tiles)
+                return meta
+
+            screen = rt.Screen()
+            draw(scene, studio.IDLE, .1, [base64.b64encode(p).decode() for p in packets])
+            for _ in range(23):
+                draw(scene, studio.IDLE, .1)
+            for i, x in enumerate(pages):
+                # Antenna is reached via the station list.
+                y = 30 if not i else 442 if label == "Antenna" else 505
+                for pressed in (1, 0):
+                    draw(scene, (x, y, pressed), .1)
+            controls["paused"] = 1
+            for _ in range(22):
+                meta = draw(scene, studio.IDLE, .1)
+            assert label in {r["id"] for r in meta["regions"]}, label
+            saved = controls.copy()
+
+            def render(up, move=None, cancel=False):
+                controls.update(saved)
+                worker = rt.Worker(program, scene)
+                try:
+                    draw(worker, studio.IDLE)
+                    draw(worker, (*start, 1))
+                    if move:
+                        draw(worker, (*move, 1))
+                    draw(worker, (*up, 2 if cancel else 0))
+                    for _ in range(8 if label == "Gain" else 4):
+                        draw(worker, studio.IDLE, .1 if label == "Gain" else 0)
+                    return screen.full()
+                finally:
+                    worker.close()
+
+            mid = tuple((a+b)//2 for a, b in zip(start, end))
+            tap, full = render(start), render(end, end)
+            assert tap != full and render(end) == render(end, mid) == full, label
+            assert render((0, 0)) == render(end, cancel=True) == tap, label
+    print("PASS: eight Observatory controls, coalesced and partial drags, taps, cancellation and positionless up")
+
+
+def product_recovery(program, utc, wind):
+    kind = weather.BOOSTER
+    bit = 1 << kind
+    idle = rt.frame_input(.05, studio.IDLE, False, False, rt.DEFAULTS)
+    good = booster_report(400).encode()
+    at, packet = weather.decode(kind, good)
+    # Give native validation a well-framed product with only 399 seconds,
+    # bypassing the Python decoder, alongside a healthy unrelated product.
+    bad = packet[:5] + b"\xff"*4 + packet[9:]
+    with ExitStack() as stack, patch.object(rt, "compile_app", return_value=0), \
+            patch.object(weather, "background") as jobs, patch.object(weather.time, "time", return_value=utc*60):
+        builds = studio.Builds(rt.DEFAULT_APP, program, stack)
+        client = weather.Client()
+
+        def draw(inputs=None):
+            pair = builds.draw(idle + (inputs or client.inputs(0)))
+            if pair:
+                meta = pair[0]
+                if meta["rejected"]:
+                    client.rejected(meta["rejected"], builds.worker.products)
+                return meta
+
+        def reload():
+            builds.pending = builds.dependencies.copy()
+            builds.build_start = time.time_ns()
+            builds.due = 0
+            builds.future = Future()
+            builds.future.set_result(0)
+
+        def stop():
+            builds.worker.process.terminate()
+            builds.worker.process.wait(timeout=2)
+
+        assert draw()["updated"][kind] == 0
+        client.inputs(bit)
+        jobs.assert_called_once()
+        with patch.object(weather, "read_product", return_value=booster_report(387).encode()):
+            client.download(kind)
+        assert client.inputs(bit)[1:] == [bit] and not client.last[kind]
+        assert 0 < client.due[kind]-time.monotonic() <= 60
+        client.due[kind] = 0
+        client.inputs(bit)
+        assert jobs.call_count == 2
+        client.finished.put((kind, at, bad, time.monotonic()))
+        client.finished.put((weather.WIND, utc, wind, time.monotonic()))
+        meta = draw()
+        assert meta["rejected"] == meta["failed"] == bit and not builds.stalled
+        assert builds.worker.products == {weather.WIND: wind}
+        assert not client.last[kind] and 0 < client.due[kind]-time.monotonic() <= 60
+        reload()
+        meta = draw()
+        assert not meta["rejected"] and not meta["updated"][kind] and meta["updated"][weather.WIND] == utc
+        for during in (True, False):
+            # The download can finish during the outage or on the frame
+            # that discovers the failed transport.
+            stop()
+            if during:
+                assert draw() is None and builds.stalled
+            with patch.object(weather, "read_product", return_value=good):
+                client.download(kind)
+            assert draw() is None and builds.stalled
+            assert client.last[kind] == at and client.due[kind] == float("inf")
+            for _ in range(2):
+                reload()
+                meta = draw(client.inputs(bit))
+                assert builds.worker.restored and not builds.stalled and not meta["rejected"]
+                assert meta["updated"][kind] == at and builds.worker.products[kind] == packet
+            assert jobs.call_count == 2
+            client.finished.put((kind, at, bad, time.monotonic()))
+            assert draw()["rejected"] == bit and builds.worker.products[kind] == packet
+            assert client.last[kind] == at and client.failed & bit
+            reload()
+            assert draw()["updated"][kind] == at and not builds.stalled
+    print("PASS: booster coverage, per-product rejection, retry, transport loss and repeated recovery")
+
+
 def weather_session(root):
     utc, packets, scope, radio = weather_packets()
     client = weather.Client()
@@ -845,6 +991,8 @@ def weather_session(root):
     assert len(objects) == len(rt.SOURCES) + 1 + len(project.load(rt.DEFAULT_APP).sources)
     rt.compile_app(rt.DEFAULT_APP, program, cache)
     assert all(obj.stat().st_mtime_ns == stamp for obj, stamp in objects.items())
+    gesture_endpoints(program, utc, packets + scope + radio + mission_packets(utc)[0])
+    product_recovery(program, utc, scope[0])
     if sys.platform == "darwin":
         flags = shlex.split(os.environ.get("CFLAGS", ""))
         enabled = {s for f in flags if f.startswith("-fsanitize=") for s in f.split("=")[1].split(",")}
@@ -1412,6 +1560,40 @@ def reload_saves(root, app):
         header.unlink()
         builds.watch(builds.check + 1)
         assert not builds.due and not builds.future
+        for outage in ("healthy", "before press", "during press"):
+            preview = studio.Preview()
+            controls = rt.DEFAULTS.copy()
+
+            def touch(event):
+                preview.control(event, "tab")
+                sample = preview.input(controls, studio.IDLE)
+                pair = builds.draw(rt.frame_input(.05, sample, False, True, controls))
+                if pair:
+                    controls.update({k: pair[0][k] for k in rt.KEYS})
+                    return controls["theme"]
+
+            def stop():
+                builds.worker.process.terminate()
+                builds.worker.process.wait(timeout=2)
+                assert not builds.draw(frame) and builds.stalled
+
+            if outage == "before press":
+                stop()
+            touch({"touch": [20, 20, 1]})
+            if outage == "during press":
+                builds.worker.process.terminate()
+                builds.worker.process.wait(timeout=2)
+            touch({"move": [133, 460, 1]})
+            assert builds.stalled == (outage != "healthy")
+            for _ in range(2):
+                number = builds.number
+                app.touch()
+                compile_save()
+                assert touch({"hold": 1}) == 0 and builds.number == number+1 and builds.worker.restored
+            assert touch({"touch": [133, 460, 0]}) == 0
+            assert touch({"touch": [133, 460, 1]}) == 1
+            assert touch({"touch": [133, 460, 0]}) == 1
+        print("PASS: held contacts across healthy reloads and outages before or during a press")
         moved = app.parent.rename(root / "moved")
         try:
             builds.watch(builds.check + 1)

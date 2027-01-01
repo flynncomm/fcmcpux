@@ -24,6 +24,8 @@ Site place_zip(const char *digits);
 /* Orthographic disc. Range is center to rim in km; zero shows a hemisphere.
  * A pick outside the disc returns an inactive site. */
 Site place_pick(Site center, int range, double x, double y);
+/* A pan can extend beyond the map rim. Keep the same projection scale. */
+Site place_pan(Site center, int range, double x, double y);
 /* World: nearest major cities. Local: nearest of each type, then fill by
  * distance, or just the nearest in a filter. Visit all visible markers. */
 int place_near(Site center, int range, int filter, Nearby rows[PLACE_ROWS],

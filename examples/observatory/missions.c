@@ -514,7 +514,7 @@ static void plan(FcmStage *s, LaunchView *v, const FcmTheme *t, const Launch *a)
     if (picked>=0) v->event=picked;
     int ev=fcm_region(s,"Plan time",418,109,366,353);
     int last=a->count-1;
-    if (ev&FCM_HIT) {
+    if (obs_drag_sample(s,ev)) {
         if (s->input.touch.y>398) {
             float f=fmaxf(0,fminf(1,(s->input.touch.x-442.f)/318));
             v->event=(int)roundf(f*last);
@@ -715,7 +715,7 @@ static void replay(FcmStage *s, LaunchView *v, const FcmTheme *t, const Weather 
         v->stopped=!v->stopped;
     }
     int ev=fcm_region(s,"Flight time",X-16,Y-30,W+32,H+98);
-    if (ev&FCM_HIT) {
+    if (obs_drag_sample(s,ev)) {
         v->cursor=fmax(0,fmin(1,(s->input.touch.x-X)/(double)W))*(FLIGHT_SECONDS-1);
         v->stopped=true;
     }
@@ -986,7 +986,7 @@ static void antenna(FcmStage *s, NetworkView *v, const FcmTheme *t, const Link *
 {
     FcmCanvas *c=&s->canvas;
     int ev=fcm_region(s,"Antenna",400,66,407,347);
-    if ((ev&FCM_HIT) && !(ev&FCM_PRESS))
+    if (obs_drag_sample(s,ev) && !(ev&FCM_PRESS))
         v->yaw=remainder(v->yaw+((int)s->input.touch.x-s->previous.x)*.012,360*RAD);
     if (p->az<0 || p->el<0) {
         center(c,CX,246,12,t->muted,"NO POINTING DATA");

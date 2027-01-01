@@ -509,7 +509,9 @@ class Builds:
                     return result
             finally:
                 self.future = None
-        if not self.stalled:
+        if self.stalled:
+            self.worker.receive(values)
+        else:
             try:
                 return self.worker.frame(values)
             except FAILURES as error:
@@ -579,6 +581,8 @@ def dev(args, program):
             result = builds.draw(values)
             if result:
                 meta, delta = result
+                if feeds and meta["rejected"]:
+                    feeds.rejected(meta["rejected"], builds.worker.products)
                 controls.update({k: meta[k] for k in rt.KEYS})
                 if trace:
                     if builds.number > 1:

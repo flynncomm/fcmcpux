@@ -195,6 +195,8 @@ def booster(data):
         if i < 427 and abs(ms-i*1000) < nearest[i]:
             nearest[i] = abs(ms-i*1000)
             struct.pack_into(">HH", samples, 4*i, math.floor(h*10+.5), math.floor(v*10+.5))
+    if sum(distance <= 100 for distance in nearest) < 400:
+        raise ValueError("Insufficient booster coverage")
     return 25787011, samples
 
 

@@ -45,6 +45,11 @@ static double span(int range)
 Site place_pick(Site center, int range, double x, double y)
 {
     if (!(x*x+y*y<=1)) return (Site){0};
+    return place_pan(center,range,x,y);
+}
+
+Site place_pan(Site center, int range, double x, double y)
+{
     if (x==0 && y==0) return center;
     double k=span(range), sn=sin(center.lat*RAD), cs=cos(center.lat*RAD);
     double east=x*k, up=-y*k, z=sqrt(fmax(0,1-east*east-up*up));

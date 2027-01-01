@@ -60,7 +60,7 @@ bool radio_reuse_contact(FcmStage *s)
 static void gain(FcmStage *s, SolarRadio *v)
 {
     int hit=fcm_region(s,"Gain",51,151,318,166);
-    if (hit&FCM_HIT) {
+    if (obs_drag_sample(s,hit)) {
         float x=(float)s->input.touch.x-DIAL_X, y=(float)s->input.touch.y-DIAL_Y;
         if (x*x+y*y>35*35) {
             float angle=atan2f(y,x);
@@ -116,9 +116,9 @@ static void inspect(FcmStage *s, SolarRadio *v, const Spectrum *r)
     float x=s->input.touch.x, y=s->input.touch.y;
     if ((fcm_region(s,"Lower MHz",51,367,55,40)&FCM_PRESS) && v->channel>0) --v->channel;
     if ((fcm_region(s,"Higher MHz",307,367,55,40)&FCM_PRESS) && v->channel+1<r->count) ++v->channel;
-    if (fcm_region(s,"Frequency",51,407,319,45)&FCM_HIT)
+    if (obs_drag_sample(s,fcm_region(s,"Frequency",51,407,319,45)))
         v->channel=nearest(r,unit((x-62)/289));
-    if (fcm_region(s,v->flat?"Spectrogram":"Waterfall",389,103,765,290)&FCM_HIT) {
+    if (obs_drag_sample(s,fcm_region(s,v->flat?"Spectrogram":"Waterfall",389,103,765,290))) {
         if (v->flat) {
             v->cursor=bin_at(r,s->input.touch.x);
             v->channel=nearest(r,unit(1-(y-Y)/H));
@@ -128,7 +128,7 @@ static void inspect(FcmStage *s, SolarRadio *v, const Spectrum *r)
             v->target=.25f+1.75f*unit(1-(y-Y)/H);
         }
     }
-    if (fcm_region(s,"Radio time",394,394,758,72)&FCM_HIT) {
+    if (obs_drag_sample(s,fcm_region(s,"Radio time",394,394,758,72))) {
         v->cursor=bin_at(r,s->input.touch.x);
         s->paused=true;
     }

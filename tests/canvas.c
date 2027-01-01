@@ -679,6 +679,53 @@ static void map_gestures(void)
         map_touch(&s,&edit,release);
         assert(!strcmp(edit.label,"BOS / BOSTON LOGAN INTL") && edit.zoom==SITE_CLOSE);
     }
+    /* Finger-up may be the first sample past the tap threshold, or the
+     * final part of a pan. Do not click the marker under the press. */
+    Site origin=place_zip("02108");
+    const int travel[]={4,5,60};
+    for (size_t i=0; i<sizeof travel/sizeof *travel; ++i) {
+        int dx=travel[i];
+        Site expected=place_pick(origin,10,-dx/151.,0);
+        for (int variant=0; variant<4; ++variant) {
+            site_fill(&edit,origin,SITE_CLOSE,"ZIP 02108","");
+            map_touch(&s,&edit,boston[1]);
+            uint16_t x=(uint16_t)(622+dx);
+            if (variant) {
+                uint16_t move_x=variant==1 ? (uint16_t)(622+dx/2) : x;
+                map_touch(&s,&edit,(FcmTouch){move_x,230,true});
+            }
+            Site result=map_touch(&s,&edit,variant==3?release:(FcmTouch){x,230,false});
+            if (dx<=4) assert(!edit.moved && !strcmp(edit.label,"BOS / BOSTON LOGAN INTL"));
+            else {
+                assert(edit.moved && !strcmp(edit.label,"MAP AIM"));
+                assert(edit.center.lat==expected.lat && edit.center.lon==expected.lon);
+                /* The editor exposes coordinates to six decimal places. */
+                assert(fabs(result.lat-expected.lat)<=.0000005 && fabs(result.lon-expected.lon)<=.0000005);
+            }
+        }
+    }
+    site_fill(&edit,origin,SITE_CLOSE,"ZIP 02108","");
+    map_touch(&s,&edit,boston[1]);
+    fcm_cancel(&s);
+    Site unchanged=map_touch(&s,&edit,(FcmTouch){682,230,false});
+    assert(unchanged.lat==origin.lat && unchanged.lon==origin.lon && !strcmp(edit.label,"ZIP 02108"));
+    /* The regional map is a magnified part of the orthographic globe.
+     * Crossing its rim must not change the direction or scale of a pan. */
+    Site polar={89,-71,true};
+    const int offsets[]={150,151,152,302};
+    for (int streamed=0; streamed<=1; ++streamed) {
+        site_fill(&edit,polar,SITE_REGION,"SITE","");
+        map_touch(&s,&edit,(FcmTouch){550,242,true});
+        for (size_t i=0; i<sizeof offsets/sizeof *offsets; ++i) {
+            int dx=offsets[i];
+            bool down=dx<302;
+            if (down && !streamed) continue;
+            map_touch(&s,&edit,(FcmTouch){(uint16_t)(550+dx),242,down});
+            Site expected=place_pick(polar,0,-dx/151.*sin(200./6371.),0);
+            assert(edit.moved && fabs(edit.center.lat-expected.lat)<1e-9 &&
+                   fabs(edit.center.lon-expected.lon)<1e-9);
+        }
+    }
 }
 
 static void site_controls(void)

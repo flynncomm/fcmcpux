@@ -100,6 +100,7 @@ time is inferred.
 
 The archive has 12,593 readings through T+426.967 s. For each whole
 second from 0 through 426 we keep the nearest sample within 100 ms.
+Studio and Android require readings for at least 400 of those seconds.
 Altitude in km and speed in m/s are rounded to tenths. The lines stop
 at gaps (194–196 s and 253–255 s). As a transcription of a webcast,
 the data can include display rounding, delays and reading errors.
