@@ -34,7 +34,7 @@ directory. With Python 3.9+ you can also run `./fcm test --frames 30`.
 The kit includes the example Makefiles and `./fcm`.
 The top-level `make` targets, desktop terminal and macOS btop host require
 the full FCMCPUx checkout. `manifest.json` lists the display and graphics
-sources and the data notices to keep when redistributing them.
+sources, link flags and protocol version.
 
 **Kit 0.4.0:** clean and recompile all stage users, including the host and
 app. `FcmStage` grew to store the active region name. `APP_ABI` is now 3
@@ -44,47 +44,158 @@ canvas settings for all objects. Region IDs and button labels accept up to
 receive no events. `fcm_clip` takes logical coordinates; call
 `fcm_reset_clip` to restore the entire physical frame at any scale.
 
-## Studio and Observatory
+## Your first instrument
 
-For the standalone Android app, follow the
-[signed APK installation guide](../observatory/README.md#install-the-signed-apk).
-The Studio test builds below use their own application ID and signing key.
+```sh
+./fcm new ../meter
+./fcm dev --app ../meter
+./fcm test --app ../meter --frames 60 --out meter.png
+```
 
-Run `./fcm dev` in the repository or the extracted kit to edit a C scene
-with live preview. [Observatory](../observatory/README.md) uses a
-1200 × 540 RGB565 canvas in Studio, antialiased geometry, stroke lettering,
-five themes and an optional USB link. With the Android tools below,
-`./fcm build` and `make -C examples/display/android observatory` build
-the 2400 × 1080 test APK with [Vulkan globe acceleration](../observatory/README.md#on-an-android-phone).
-Use `./fcm build --render-scale 1` for 1200 × 540. Observatory has its own
-app ID and can coexist with Showcase.
-Its **Orbit** tab tracks selected spacecraft using CelesTrak elements
-and includes USGS WRS-2 scenes for Landsat. See the
-[Orbit calculations and credits](../observatory/ORBIT.md).
-Its **Sky** tab includes an offline chart and a rotatable comparison of
-galactic and solar planes. See `examples/observatory/SKY.md` for catalog
-credits and the separate CC BY-SA 4.0 data license.
-[Launch](../observatory/MISSIONS.md) shows launch schedules, recent
-orbits and an archived Falcon 9 flight.
-[DSN](../observatory/README.md#deep-space-network) shows NASA antenna
-reports and keeps active signals visible when a rate or power reading is missing.
-[Signal](../observatory/README.md#signal) replays e-CALLISTO solar radio
-observations, including a catalogued Type III burst from Birr, Ireland.
-The [Scope charts](../observatory/README.md#scope) show predicted satellite
-Doppler shift, GOES solar activity and solar wind measurements.
-Its **Weather** tab fetches NOAA aurora, radio absorption, space weather
-and surface station data on demand. These tabs share an optional
-[observer location](../observatory/README.md#observer-location). Tap the
-globe for nearby cities, zoom to transport landmarks or U.S. ZIP areas,
-or tap a coordinate to type it. The [offline place index](../observatory/PLACES.md)
-includes GeoNames data under CC BY 4.0. Address search uses Photon on request.
-`./fcm dev --offline` disables weather, orbit and address requests in Studio.
-The portable display and graphics libraries do no networking.
+The new directory contains `app.c` and `fcm.json`. Pass the same `--app`
+directory or C file to `build`, `dev`, `test` or `inspect`. Keep this kit
+as the build tool. To split out the dial code, for example, create a
+sibling `dial.c` and add it to the project:
 
-The optional graphics sources are `src/canvas.c` and `src/stage.c`.
-They use C math functions and caller-owned storage. Include
-`fcmcpux_stage.h` and link with `-lm`. Existing firmware can continue
-building just `src/display.c`.
+```json
+{
+  "schema": 1,
+  "sources": ["dial.c"],
+  "services": [],
+  "usb_button": true
+}
+```
+
+`sources` lists additional C filenames in that directory. The host and
+Android build use the same list. Add `"host_stats"` to `services` for Mac
+CPU and RAM samples. A project without `fcm.json` enables host samples and
+the USB button by default. Disabling `usb_button` frees the lower-right
+area on Android. Use `./fcm dev -s "$phone" --app ../meter` to connect and
+stop the host to disconnect. Remove the corresponding label from your scene.
+
+Studio watches the descriptor, the listed sources, sibling `.h` and `.inc`
+files, the shared application headers and the framework sources. It also
+tracks compiler-reported project includes, including nested headers. The initial
+build must compile successfully. During a session Studio compiles up to
+four files at once. It reuses object files when compiler options and
+preprocessed C match, so unchanged files need no recompilation.
+The temporary objects go away when Studio exits. The host compiler accepts `CC`,
+`CPPFLAGS`, `CFLAGS` (default `-O2`) and `LDFLAGS`. For example, use
+`CFLAGS="-O1 -g -fsanitize=address,undefined" ./fcm test --frames 30`.
+
+Include `fcmcpux_app.h`. `FCM_APPLICATION("Meter", 1, Meter, draw)` declares a title, state schema,
+state type and draw function. State starts zeroed. Keep it self-contained:
+no pointers, handles or memory owned by the old executable. Studio transfers
+up to 256 KiB of state between builds when title, schema and size match.
+Increment the schema after changing a layout or field meaning. A reload
+resets the stage's transient gesture capture and waits for a held contact
+to lift before accepting the next press, even if the contact began while
+the renderer was down. The app should draw a complete
+frame. By default Android reserves the lower right (`950 ≤ x < 1160`,
+`y ≥ 473`) for USB connection control.
+
+Studio and custom Android scenes use a 1200 × 540 `FcmFrame`. Other targets can
+use the graphics library independently with their own sizes, strides and
+clockwise rotation. Include `fcmcpux_stage.h` and compile `src/canvas.c`
+and `src/stage.c` with C11 and `-lm`, or link the macOS SDK. The caller
+owns the framebuffer and zero-initialized `FcmStage`. Call `fcm_begin`,
+draw through `stage.canvas`, then call `fcm_end`. Optional `fcm_region`
+entries take stable unique string IDs and rectangular bounds. Check
+`FCM_PRESS`, `FCM_HIT` (including drags outside) and `FCM_RELEASE`.
+The last position of a fast drag may arrive with `FCM_RELEASE` alone.
+`fcm_button`, `fcm_scope` and `fcm_gauge` are examples of reusable widgets.
+No window system or heap is required for this layer. Existing firmware
+can continue building just `src/display.c`.
+
+### Preview and replay
+
+Run `./fcm dev` without `--app` to try Meter directly from the kit. Drag the
+dial, choose **Inspect** to locate a control in source, or turn on **Changes**
+to see which 20 × 20 tiles changed. Use `--no-open` to print the local URL,
+`--port 8080` to fix the port or `--fps 30` to set the host frame cap.
+The browser and phone share one active gesture. Ctrl+C ends the session.
+
+```sh
+./fcm dev --app ../meter --record demo.jsonl
+./fcm test --app ../meter --replay demo.jsonl --out replay.png
+```
+
+Use a new recording path. Studio captures input, settings, host samples and
+frame checksums until the first successful reload or exit. Replay offline
+with the same code, compiler and machine. The first mismatch exits nonzero.
+
+Only run trusted projects. Rendering commands execute native C and, for
+projects declaring `"studio_adapter": true`, load the project's
+`studio_adapter.py` in the Studio process. That module supplies a
+`studio.Preview` subclass named `Preview` and a matching worker with
+`adapter = True`. Its `frame` method calls `exchange` with a header and
+optional payload. In `studio_adapter.h`, `read_services` decodes the extra
+header fields and payload into an app-owned `FcmServices` object. After
+drawing, `report_services` writes additional JSON fields followed by a comma.
+See `project_adapter` in `tests/studio.py` for a complete example. Restart
+Studio after changing the Python code or adapter
+setting. `--offline` asks the adapter to disable network requests. A custom
+adapter needs its own Android host. Ordinary `FCM_APPLICATION` callbacks
+receive only stage and state; a hand-written `FcmApplication.frame` takes
+an opaque `FcmServices *` as its third parameter. Recompile both sides with
+the same header.
+
+### Studio on Android
+
+Use the [Android tools](#android-touchscreen) below, JDK 17 and an ARM64
+phone running Android 8 or later. Select an authorized device explicitly:
+
+```sh
+./fcm devices
+phone=REPLACE_WITH_SERIAL
+./fcm build --app ../meter
+./fcm deploy -s "$phone"
+./fcm dev --app ../meter -s "$phone"
+```
+
+The generic test host uses `com.flynncomm.fcmcpux.studio`. All ordinary
+scenes share this installation. `build` writes `build/studio/Studio.apk`;
+keep the local `build/studio/debug.p12` private for updates. `deploy` installs
+the latest test APK with `adb install -r`. `dev` starts a USB preview without
+installing anything. Use `-t TRANSPORT_ID` instead of `-s` if preferred.
+Tap **USB / Disconnect** to return to native rendering. **USB / Studio**
+reconnects to the host while the session is open. ADB maps device TCP
+47683 to a temporary host port. Stop Studio with Ctrl+C to free the mapping.
+
+Studio v1 uses a separate connection from the embedded 64-byte protocol.
+`FCS1` and a big-endian 32-bit length precede a 203-byte tile bitmap
+(row-major, low bit first) and one 20 × 20 little-endian RGB565 block per
+set bit. The first frame contains all 1,620 tiles. Every message, including
+an unchanged bitmap, gets one big-endian touch reply: bit 31 down, bits
+30–16 X and bits 15–0 Y. The reserved out-of-bounds value `0x7fffffff`
+cancels an interrupted Android gesture. Older Studio hosts disconnect on
+that value. Only one frame is in flight. During a slow reply
+Studio continues rendering, combines pending tile changes and sends their
+latest pixels after the acknowledgement. Reconnecting starts with a full image.
+
+### Timing and reusing frames
+
+Pass the full elapsed interval to `fcm_begin`. The stage keeps it in
+`stage->elapsed` and limits `stage->input.seconds` to 0.1 s for UI motion.
+For a simulation, store a `double` in the app state and call
+`time = fcm_advance(stage, time, 86400)` each tick. This applies pause and
+speed, wrapping once per simulated day. A period of zero disables wrapping.
+
+If your scene is unchanged, call `fcm_reuse(stage)` before registering
+regions or drawing. On success, return from the app callback. Otherwise,
+draw normally. The app decides when data, animations or settings require a
+redraw. Studio and Android preserve the previous pixels and skip tile
+comparison or surface presentation on reuse. For other adapters, set
+`stage->retained` before `fcm_begin` only while the previous pixels and
+region strings remain valid. Clear it after a surface change, an Inspect
+overlay or a failed presentation. Call `fcm_cancel(stage)` between frames
+if a contact is interrupted. Always finish a frame with `fcm_end`.
+
+`fcm_reuse` requires no contact in either of the last two samples. To
+reuse a frame while a finger rests on a particular control, call
+`fcm_reuse_contact(stage, id)` with its region ID. It accepts only a
+stationary press already captured by that region. Keep any gesture timers
+or velocity updates running and redraw when their visible effects change.
 
 ## Try the displays without a board
 
@@ -472,8 +583,7 @@ idf.py -C examples/display/p4 -DFCM_INPUT="$mode" build
   `idf.py -C examples/display/p4 -DFCM_INPUT="$mode" -p PORT flash monitor`.
   Never force a revision mismatch.
 
-The board examples use the MIT-licensed display module. Observatory's
-separately licensed sky catalog is outside the firmware builds. Vendor
+The board examples use the MIT-licensed display module. Vendor
 SDKs, startup code, drivers and libraries carry their own licenses.
 Review their redistribution terms before shipping firmware.
 

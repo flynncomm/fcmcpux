@@ -1,5 +1,4 @@
 """Offline maintenance checks. Use fixtures only; never open the research tree."""
-from hashlib import sha256
 import os
 from pathlib import Path
 import plistlib
@@ -9,10 +8,8 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-import gazetteer
 import research
 import sdk
-from string_pool import StringPool
 
 
 class Maintenance(unittest.TestCase):
@@ -124,46 +121,6 @@ class Maintenance(unittest.TestCase):
 
         with patch.object(os, "fsync", side_effect=fail), self.assertRaisesRegex(OSError, "flush failed"):
             research.compare(src, dest, research.walk(src), True)
-
-    def test_cache(self):
-        path = self.root / "places"
-        good = b"pinned data"
-        pin = (path.name, sha256(good).hexdigest())
-        with patch.object(gazetteer, "INPUTS", {path.name: pin}), \
-             patch.object(gazetteer, "download", side_effect=lambda url, out: out.write(b"bad")) as fetch:
-            with self.assertRaisesRegex(ValueError, "differs"):
-                gazetteer.inputs(self.root, True)
-            self.assertEqual(list(self.root.iterdir()), [])
-            path.write_bytes(b"old, mismatched data")
-            with self.assertRaises(ValueError):
-                gazetteer.inputs(self.root, False)
-            self.assertEqual(fetch.call_count, 1)
-            with self.assertRaises(ValueError):
-                gazetteer.inputs(self.root, True)
-            self.assertEqual(path.read_bytes(), b"old, mismatched data")
-            fetch.side_effect = lambda url, out: out.write(good)
-            gazetteer.inputs(self.root, True)
-            gazetteer.inputs(self.root, True)
-            gazetteer.inputs(self.root, False)
-            self.assertEqual(path.read_bytes(), good)
-            self.assertEqual(fetch.call_count, 3)
-
-    def test_string_pool(self):
-        pool = StringPool()
-        # Fill the first C literal exactly. Empty fields and a leading digit
-        # in the next block must survive implicit and explicit terminators.
-        self.assertEqual(pool.offset("A" * 4094), 0)
-        self.assertEqual(pool.offset(""), 4095)
-        self.assertEqual(pool.offset("M31"), 4096)
-        self.assertEqual(pool.offset("007"), 4100)
-        self.assertEqual(pool.offset(""), 4095)
-        self.assertEqual(pool.offset("M31"), 4096)
-        self.assertEqual(pool.size, 4104)
-        source = list(pool.definition("TestStrings", "strings"))
-        self.assertEqual(source[-6:-2], ['"' + "A"*4094 + r'\0"', '"",', r'"M31\0"', '"007",'])
-        for invalid in ("A\0B", "é", '"', "\\", "A"*4096):
-            with self.assertRaises(ValueError):
-                pool.offset(invalid)
 
 
 if __name__ == "__main__":

@@ -4,7 +4,6 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "tiles.h"
-#include "weather.h"
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,6 +12,10 @@
 #ifdef __APPLE__
 #include <mach/mach.h>
 #include <sys/sysctl.h>
+#endif
+
+#ifndef FCM_APP_HOST_STATS
+#define FCM_APP_HOST_STATS 1
 #endif
 
 static uint64_t now_ns(void)
@@ -68,24 +71,19 @@ static void quote(FILE *out, const char *p)
     fputc('"', out);
 }
 
-static void report(FILE *out, const FcmStage *s, uint64_t elapsed, size_t bytes, const Weather *w,
-                   unsigned rejected)
+#ifdef FCM_STUDIO_ADAPTER
+#include "studio_adapter.h"
+#endif
+
+static void report(FILE *out, const FcmStage *s, uint64_t elapsed, size_t bytes, const FcmServices *services)
 {
-    fprintf(out, "{\"rejected\":%u,\"controls\":%u,\"videos\":[",rejected,w ? w->controls : 0);
-    if (w && w->webcast>0 && w->webcast<=w->missions.count) {
-        const Launch *launch=&w->missions.launches[w->webcast-1];
-        for (int i=0; i<launch->videos; ++i) {
-            fputs(i ? ",[" : "[",out);
-            quote(out,launch->video[i].title);
-            fputc(',',out);
-            quote(out,launch->video[i].url);
-            fputc(']',out);
-        }
-    }
-    fprintf(out, "],\"place_prompt\":%d,\"weather\":%u,\"failed\":%u,\"updated\":[",
-            w ? w->place_prompt : 0, w ? w->request : 0, w ? w->failed : 0);
-    for (int i=0; w && i<PRODUCTS; ++i) fprintf(out, "%s%u", i ? "," : "", w->at[i]);
-    fprintf(out, "],\"bytes\":%zu,\"ns\":%" PRIu64 ",\"calls\":%u,\"selected\":%d,\"reused\":%d,"
+    fputc('{', out);
+#ifdef FCM_STUDIO_ADAPTER
+    report_services(out, services);
+#else
+    (void)services;
+#endif
+    fprintf(out, "\"bytes\":%zu,\"ns\":%" PRIu64 ",\"calls\":%u,\"selected\":%d,\"reused\":%d,"
             "\"overflow\":%d,\"cpu\":%.9g,\"ram\":%.9g,\"theme\":%u,\"speed\":%.9g,"
             "\"scale\":%.9g,\"paused\":%d,\"inspect\":%d,\"regions\":[",
             bytes, elapsed, s->canvas.calls, s->selected, s->reused, s->overflow,
@@ -105,8 +103,8 @@ static void report(FILE *out, const FcmStage *s, uint64_t elapsed, size_t bytes,
 
 static int render(FILE *in, FILE *out, void *state)
 {
-    fprintf(out, "{\"schema\":%u,\"size\":%zu,\"weather\":%d,\"name\":",
-            fcm_app.schema, fcm_app.state_size, FCM_APP_WEATHER);
+    fprintf(out, "{\"schema\":%u,\"size\":%zu,\"name\":",
+            fcm_app.schema, fcm_app.state_size);
     quote(out, fcm_app.name);
     fputs("}\n", out);
     fflush(out);
@@ -115,48 +113,23 @@ static int render(FILE *in, FILE *out, void *state)
     _Static_assert(RASTER_SCALE == 1, "Studio v1 encodes a 1200 x 540 frame");
     static uint16_t pixels[VIEW_PIXELS], previous[VIEW_PIXELS];
     static uint8_t tiles[MAX_FRAME];
-#if FCM_APP_WEATHER
-    static Weather cache;
-    Weather *weather = &cache;
-#else
-    Weather *weather = NULL;
-#endif
     FcmStage s = {.clock_ns = now_ns};
     bool first = true;
     char line[512];
     while (fgets(line, sizeof line, in)) {
         FcmInput input = {0};
         int down, remote, studio, paused, inspect;
-        unsigned utc, failed, count, second;
-        int ticket;
-        double lat, lon;
-        if (sscanf(line, "%f %hu %hu %d %d %d %f %f %u %f %f %d %d %u %u %u %d %lf %lf %u", &input.seconds,
+        int offset = 0;
+        if (sscanf(line, "%f %hu %hu %d %d %d %f %f %u %f %f %d %d%n", &input.seconds,
                    &input.touch.x, &input.touch.y, &down, &remote, &studio, &input.cpu,
-                   &input.ram, &s.theme, &s.speed, &s.scale, &paused, &inspect,
-                   &utc, &failed, &count, &ticket, &lat, &lon, &second) != 20 ||
-            second>=60 || count > PRODUCTS || (count && !weather)) return 1;
-        if (weather) {
-            weather->now = utc;
-            weather->second = second;
-            weather->failed = failed;
-            weather->request = 0;
-            weather->webcast = 0;
-            weather->place_reply = ticket;
-            weather->place_lat = lat;
-            weather->place_lon = lon;
-        }
-        unsigned rejected = 0;
-        for (unsigned i=0; i<count; ++i) {
-            if (fread(tiles,1,4,in) != 4) return 1;
-            unsigned n = weather_u32(tiles);
-            if (!n || n>MAX_UPDATE || fread(tiles,1,n,in)!=n || tiles[0]>=PRODUCTS) return 1;
-            /* A bad product leaves its previous snapshot intact. The rest
-             * of this frame, including other downloads, can still render. */
-            if (!weather_update(weather,tiles,n)) {
-                rejected |= 1u<<tiles[0];
-                weather->failed |= 1u<<tiles[0];
-            }
-        }
+                   &input.ram, &s.theme, &s.speed, &s.scale, &paused, &inspect, &offset) != 13) return 1;
+        FcmServices *services = NULL;
+#ifdef FCM_STUDIO_ADAPTER
+        services = read_services(in, line + offset, tiles);
+        if (!services) return 1;
+#else
+        if (line[offset] != '\n') return 1;
+#endif
         /* A disconnected input device must not turn a pending tap into a click. */
         if (down == 2) fcm_cancel(&s);
         input.touch.pressed = down == 1;
@@ -170,7 +143,7 @@ static int render(FILE *in, FILE *out, void *state)
         s.inspecting = inspect != 0;
         uint64_t start = now_ns();
         if (!fcm_begin(&s, view_frame(pixels), input)) return 1;
-        fcm_app.frame(&s, state, weather);
+        fcm_app.frame(&s, state, services);
         fcm_end(&s);
         uint64_t elapsed = now_ns() - start;
         size_t size = MAP_BYTES;
@@ -181,7 +154,7 @@ static int render(FILE *in, FILE *out, void *state)
         }
         s.retained = !s.inspecting && !s.overflow;
         first = false;
-        report(out, &s, elapsed, size, weather, rejected);
+        report(out, &s, elapsed, size, services);
         fwrite(state, 1, fcm_app.state_size, out);
         fwrite(tiles, 1, size, out);
         if (fflush(out) != 0) break;

@@ -4,7 +4,7 @@ import faulthandler
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, ExitStack
-from http.client import HTTPException
+import importlib.util
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -22,10 +22,9 @@ import webbrowser
 
 import runtime as rt
 import project
-import places
-import weather
+import android_build
 
-PACKAGE = "com.flynncomm.fcmcpux.observatory"
+COMPONENT = "com.flynncomm.fcmcpux.studio/.StudioActivity"
 PORT = 47683
 IDLE = (0, 0, 0)
 CANCEL = (0, 0, 2)
@@ -50,20 +49,21 @@ def adb(args):
     return cmd
 
 
-def launch(cmd, studio):
-    subprocess.run([*cmd, "shell", "am", "start", "-n", PACKAGE + "/.ObservatoryActivity",
+def launch(cmd, studio, component=COMPONENT):
+    subprocess.run([*cmd, "shell", "am", "start", "-n", component,
                     "--ez", "studio", str(studio).lower()], check=True, timeout=15)
 
 
 @contextmanager
 def reverse(args, listener):
     cmd = adb(args)
-    if not subprocess.check_output([*cmd, "shell", "pm", "path", PACKAGE], timeout=10).strip():
-        raise ValueError("Install Observatory with fcm deploy first")
+    package = args.component.split("/")[0]
+    if not subprocess.check_output([*cmd, "shell", "pm", "path", package], timeout=10).strip():
+        raise ValueError(f"Install {package} with fcm deploy first")
     target, local = f"tcp:{PORT}", f"tcp:{listener.getsockname()[1]}"
     subprocess.run([*cmd, "reverse", "--no-rebind", target, local], check=True, timeout=10)
     try:
-        launch(cmd, True)
+        launch(cmd, True, args.component)
         yield
     finally:
         # Another session could have acquired the port after a physical reconnect.
@@ -162,6 +162,24 @@ class Device:
 
 
 class Preview:
+    worker = rt.Worker
+    component = COMPONENT
+
+    def page(self):
+        return (rt.HERE / "index.html").read_bytes()
+
+    def decorate(self, frame):
+        """Add project metadata while holding the preview lock."""
+
+    def post(self, handler, data):
+        raise ValueError
+
+    def inputs(self, controls, meta, offline):
+        return []
+
+    def acknowledge(self, meta, worker):
+        """Handle optional project inputs accepted by a successful draw."""
+
     def __init__(self):
         self.mutex = threading.Lock()
         self.pending = {}
@@ -176,34 +194,16 @@ class Preview:
         self.info = b""
         self.delta = bytes(rt.MAP)
         self.screen = rt.Screen()
-        self.place_prompt = 0
-        self.videos = []
-        self.video_seq = 0
-        self.next_search = 0
 
     def update(self, info, delta):
         with self.mutex:
             self.seq += 1
-            self.place_prompt = info.get("place_prompt", 0)
-            # A response can arrive while this frame is rendering. Never
-            # reopen its ticket to a second tab, or record a superseded reply.
-            if "place" in self.pending:
-                if self.pending["place"][0] == self.place_prompt:
-                    self.place_prompt = 0
-                else:
-                    del self.pending["place"]
             self.screen.update(delta)
             self.delta = delta
             self.history.append(int.from_bytes(delta[:rt.MAP], "little"))
             # Preserve the true change map even if a slow browser needs a full image.
             frame = dict(info, seq=self.seq, changed=delta[:rt.MAP].hex())
-            # A browser may skip the press frame. Keep this offer for the
-            # same 60-frame window as the tile history. Never open it here.
-            if info.get("videos") and not info.get("offline"):
-                self.videos, self.video_seq = info["videos"], self.seq
-            if self.seq-self.video_seq >= 60 or self.place_prompt or info.get("offline"):
-                self.videos = []
-            frame.update(videos=self.videos, video_seq=self.video_seq)
+            self.decorate(frame)
             self.info = json.dumps(frame, separators=(",", ":")).encode() + b"\n"
 
     def snapshot(self, after):
@@ -234,22 +234,6 @@ class Preview:
         if self.browser is not None and now >= self.expires:
             self.cancel_browser()
 
-    def search(self, values):
-        if not isinstance(values, dict):
-            raise ValueError
-        query = values.get("query")
-        if (type(values.get("ticket")) is not int or not isinstance(query, str) or
-                not 2 <= len(query.strip()) <= 160):
-            raise ValueError
-        with self.mutex:
-            now = time.monotonic()
-            if (not self.place_prompt or values.get("ticket") != self.place_prompt or
-                    now < self.next_search):
-                raise ValueError
-            self.next_search = now + 1
-        # Run on the HTTP request thread, without holding the render lock.
-        return places.search(query.strip())
-
     def control(self, values, client=""):
         if not isinstance(values, dict) or not values:
             raise ValueError
@@ -257,12 +241,6 @@ class Preview:
         with self.mutex:
             now = time.monotonic()
             self.expire(now)
-            if set(values) == {"place"}:
-                if not rt.valid_place(values["place"]) or values["place"][0] != self.place_prompt:
-                    raise ValueError
-                self.pending.update(values)
-                self.place_prompt = 0
-                return
             if values == {"hold": 1} or values == {"cancel": 1}:
                 if self.browser == client:
                     if "cancel" in values:
@@ -373,7 +351,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/" and self.allowed(page=True):
-            self.reply((rt.HERE / "index.html").read_bytes(), "text/html; charset=utf-8")
+            self.reply(self.server.preview.page(), "text/html; charset=utf-8")
         elif self.path.startswith("/frame/") and self.allowed() and len(self.path) < 24:
             frame = self.path[7:]
             if frame.isascii() and frame.isdigit():
@@ -387,7 +365,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= (1024 if self.path == "/places" else 512):
+            if not 0 < length <= (512 if self.path == "/control" else 1024):
                 self.close_connection = True
                 raise ValueError
             data = self.rfile.read(length)
@@ -396,17 +374,9 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError
             if not self.allowed():
                 raise ValueError
-            if self.path == "/places" and not self.server.offline:
-                try:
-                    matches = self.server.preview.search(json.loads(data))
-                except (OSError, HTTPException, ValueError, KeyError, TypeError, RecursionError):
-                    # Never echo a query URL or provider exception into logs.
-                    self.reply(status=503)
-                    return
-                self.reply(json.dumps(matches).encode(), "application/json")
-                return
             if self.path != "/control":
-                raise ValueError
+                self.server.preview.post(self, data)
+                return
             client = self.headers.get("X-FCM-Client", "")
             if len(client) > 64:
                 raise ValueError
@@ -418,16 +388,17 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class Builds:
-    def __init__(self, app, program, stack):
+    def __init__(self, app, program, stack, worker=rt.Worker):
         self.app, self.program = app, program
         self.pool = stack.enter_context(ThreadPoolExecutor(max_workers=1))
         self.objects = {}
         self.dependencies = set()
         self.build_start = time.time_ns()
-        self.ms = rt.compile_app(app, program, self.objects, self.dependencies)
+        self.worker_type = worker
+        self.ms = rt.compile_app(app, program, self.objects, self.dependencies, worker.adapter)
         if os.environ.get("FCM_STUDIO_TRACE"):
             print(f"Studio: compiled and linked in {self.ms} ms; starting worker", file=sys.stderr, flush=True)
-        self.worker = rt.Worker(program)
+        self.worker = self.worker_type(program)
         stack.callback(self.close)
         self.number = 1
         self.check = self.due = 0
@@ -470,7 +441,8 @@ class Builds:
             # Only publish new dependencies on the render thread.
             self.pending = self.dependencies.copy()
             self.build_start = time.time_ns()
-            self.future = self.pool.submit(rt.compile_app, self.app, self.program, self.objects, self.pending)
+            self.future = self.pool.submit(rt.compile_app, self.app, self.program, self.objects, self.pending,
+                                           self.worker_type.adapter)
 
     def ready(self):
         if not self.future or not self.future.done():
@@ -487,7 +459,7 @@ class Builds:
             candidate = None
             try:
                 ms = self.future.result()
-                candidate = rt.Worker(self.program, self.worker)
+                candidate = self.worker_type(self.program, self.worker)
                 result = candidate.frame(values)
                 lines = self.source_lines()
                 self.observe(time.monotonic())
@@ -532,7 +504,7 @@ class Builds:
                     error=self.error, name=self.worker.app["name"], source=snippet)
 
 
-def dev(args, program):
+def dev(args, program, preview_type=Preview):
     stop = threading.Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: stop.set())
@@ -540,17 +512,17 @@ def dev(args, program):
         if os.environ.get("FCM_STUDIO_TRACE"):
             faulthandler.dump_traceback_later(rt.COMPILER_TIMEOUT)
             print("Studio: starting initial build", file=sys.stderr, flush=True)
-        builds = Builds(args.app, program, stack)
+        builds = Builds(args.app, program, stack, preview_type.worker)
         if os.environ.get("FCM_STUDIO_TRACE"):
             print("Studio: worker ready; binding preview server", file=sys.stderr, flush=True)
         trace = stack.enter_context(args.record.open("x")) if args.record else None
         server = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", args.port), Handler))
-        server.preview = preview = Preview()
+        server.preview = preview = preview_type()
         server.offline = args.offline
         threading.Thread(target=server.serve_forever, daemon=True).start()
         stack.callback(server.shutdown)
+        args.component = preview.component
         device = Device(stack, args)
-        feeds = None
         url = f"http://{authority(server.server_port)}/"
         if os.environ.get("FCM_STUDIO_TRACE"):
             faulthandler.cancel_dump_traceback_later()
@@ -569,20 +541,12 @@ def dev(args, program):
             device.accept()
             touch = preview.input(controls, device.touch)
             values = rt.frame_input(min(86400, now-last), touch, bool(device.peer), True, controls)
-            if builds.worker.app["weather"]:
-                if feeds is None:
-                    feeds = weather.Client(args.offline)
-                values.extend(feeds.inputs(meta.get("weather", 0)))
-            else:
-                feeds = None
-            if "place" in controls:
-                values.append(controls.pop("place"))
+            values.extend(preview.inputs(controls, meta, args.offline))
             last = now
             result = builds.draw(values)
             if result:
                 meta, delta = result
-                if feeds and meta["rejected"]:
-                    feeds.rejected(meta["rejected"], builds.worker.products)
+                preview.acknowledge(meta, builds.worker)
                 controls.update({k: meta[k] for k in rt.KEYS})
                 if trace:
                     if builds.number > 1:
@@ -622,86 +586,107 @@ def positive(string):
     return n
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("devices", help="list ADB devices and transport IDs")
-    release = commands.add_parser("release", help="sign the adaptive Observatory APK with its pinned release key")
-    release.add_argument("--verify-recovery", action="store_true", help="test a separately restored key without publishing")
-    verify = commands.add_parser("verify-release", help="check a candidate and existing GitHub rollback releases")
-    verify.add_argument("evidence", type=Path, help="JSON record of install and upgrade checks")
-    new = commands.add_parser("new", help="create an editable C scene in a new folder")
-    new.add_argument("directory", type=Path)
+def preview_for(app):
+    """Only rendering commands load a trusted project's Python/C adapter."""
+    if not project.load(app).studio_adapter:
+        return Preview
+    source = app.with_name("studio_adapter.py")
+    spec = importlib.util.spec_from_file_location("studio_adapter", source)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    if not isinstance(getattr(module, "Preview", None), type) or not issubclass(module.Preview, Preview):
+        raise ValueError(f"{source}: expected a studio.Preview subclass")
+    return module.Preview
+
+
+def deploy(args, apk, component=COMPONENT):
+    cmd = adb(args)
+    if not apk.is_file():
+        raise ValueError("Run fcm build first")
+    subprocess.run([*cmd, "install", "-r", apk], check=True, timeout=90)
+    launch(cmd, False, component)
+
+
+def add_device(parser, required=False):
+    target = parser.add_mutually_exclusive_group(required=required)
+    target.add_argument("-s", "--serial", help="ADB serial")
+    target.add_argument("-t", "--transport", type=positive, help="ADB transport ID")
+
+
+def add_app(parser, app=None):
+    if app is None:
+        parser.add_argument("--app", type=Path, default=rt.DEFAULT_APP, help="C source or project directory (default: Meter)")
+    else:
+        parser.set_defaults(app=app)
+
+
+def add_preview_commands(commands, app=None):
+    """Application launchers may bind the same preview commands to one scene."""
+    devices = commands.add_parser("devices", help="list ADB devices and transport IDs")
+    devices.set_defaults(handler=devices_list)
     for name, help_text in (("dev", "watch C sources and start Studio"), ("inspect", "start in inspection mode"),
-                            ("test", "render offline or verify a recording"), ("build", "build an ARM64 APK"),
-                            ("deploy", "install and open the last built APK on the selected device")):
+                            ("test", "render offline or verify a recording")):
         p = commands.add_parser(name, help=help_text)
-        if name != "deploy":
-            p.add_argument("--app", type=Path, default=rt.DEFAULT_APP, help="C source or project directory (default: Observatory)")
-        if name == "build":
-            p.add_argument("--render-scale", type=int, choices=(1, 2),
-                           help="1 = 1200x540 (custom scenes), 2 = 2400x1080 (Observatory default)")
-            p.add_argument("--cpu-only", action="store_true",
-                           help="omit Vulkan globe acceleration from a 2x Observatory build")
-        if name in ("dev", "inspect", "deploy"):
-            target = p.add_mutually_exclusive_group(required=name == "deploy")
-            target.add_argument("-s", "--serial", help="ADB serial")
-            target.add_argument("-t", "--transport", type=positive, help="ADB transport ID")
+        p.set_defaults(handler=render)
+        add_app(p, app)
         if name in ("dev", "inspect"):
+            add_device(p)
             p.add_argument("--fps", type=positive, default=30, help="frame cap (1–120)")
             p.add_argument("--port", type=int, default=0, help="Studio HTTP port (default: automatic)")
             p.add_argument("--no-open", action="store_true", help="print URL without opening a browser")
-            p.add_argument("--offline", action="store_true", help="disable weather, orbit and address requests")
+            p.add_argument("--offline", action="store_true", help="disable network requests in project adapters")
             p.add_argument("--record", type=Path, help="save inputs and frame checksums to a new JSONL file")
-        if name == "test":
+        else:
             mode = p.add_mutually_exclusive_group()
             mode.add_argument("--frames", type=positive, default=1)
             mode.add_argument("--replay", type=Path)
             p.add_argument("--out", type=Path, help="save last frame to PNG")
+
+
+def devices_list(args):
+    subprocess.run([*adb(args), "devices", "-l"], check=True)
+
+
+def source(path):
+    return (path / "app.c" if path.is_dir() else path).resolve(strict=True)
+
+
+def render(args):
+    args.app = source(args.app)
+    preview = preview_for(args.app)
+    with tempfile.TemporaryDirectory(prefix="fcm-studio-") as directory:
+        program = Path(directory) / "scene"
+        if args.command == "test":
+            rt.test(args, program, preview.worker)
+        else:
+            if args.fps > 120 or not 0 <= args.port <= 65535:
+                raise ValueError("Use --fps 1–120 and --port 0–65535")
+            dev(args, program, preview)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    add_preview_commands(commands)
+    new = commands.add_parser("new", help="create an editable C scene in a new folder")
+    new.add_argument("directory", type=Path)
+    add_app(commands.add_parser("build", help="build an ARM64 test APK"))
+    install = commands.add_parser("deploy", help="install and open the last built APK on the selected device")
+    add_device(install, required=True)
     args = parser.parse_args()
     try:
-        if hasattr(args, "app"):
-            if args.app.is_dir():
-                args.app /= "app.c"
-            args.app = args.app.resolve(strict=True)
         if args.command == "new":
             args.directory.mkdir(parents=True)
             path = args.directory / "app.c"
             shutil.copyfile(rt.HERE / "starter.c", path)
             project.new(args.directory)
             print(f"Created {path}. Run ./fcm dev --app \"{args.directory}\"")
-        elif args.command == "devices":
-            subprocess.run([*adb(args), "devices", "-l"], check=True)
-        elif args.command == "release":
-            flags = ["--verify-recovery"] if args.verify_recovery else []
-            subprocess.run([sys.executable, "-B", "apk.py", "release", *flags], check=True, cwd=rt.ANDROID)
-        elif args.command == "verify-release":
-            subprocess.run([sys.executable, "-B", "apk.py", "verify-release", args.evidence.resolve(strict=True)],
-                           check=True, cwd=rt.ANDROID)
         elif args.command == "build":
-            # Custom scenes can write raw pixels with a fixed 1200-pixel stride.
-            scale = args.render_scale or (2 if args.app == rt.DEFAULT_APP else 1)
-            mode = "observatory"
-            if scale == 2:
-                mode = "observatory-2x-cpu" if args.cpu_only else "observatory-2x"
-            subprocess.run([sys.executable, "-B", "apk.py", mode, args.app],
-                           check=True, cwd=rt.ANDROID)
+            android_build.build(source(args.app))
         elif args.command == "deploy":
-            cmd = adb(args)
-            apk = rt.ANDROID / "build/Observatory.apk"
-            if not apk.is_file():
-                raise ValueError("Run fcm build first")
-            subprocess.run([*cmd, "install", "-r", apk], check=True, timeout=90)
-            launch(cmd, False)
+            deploy(args, android_build.APK)
         else:
-            with tempfile.TemporaryDirectory(prefix="fcm-studio-") as directory:
-                program = Path(directory) / "scene"
-                if args.command == "test":
-                    rt.test(args, program)
-                else:
-                    if args.fps > 120 or not 0 <= args.port <= 65535:
-                        parser.error("Use --fps 1–120 and --port 0–65535")
-                    dev(args, program)
+            args.handler(args)
     except FAILURES as error:
         sys.exit(f"fcm: {error}")
     except KeyboardInterrupt:

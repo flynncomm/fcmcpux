@@ -64,38 +64,7 @@ pre {overflow:auto;font:12px/1.65 ui-monospace,Menlo,monospace;white-space:pre-w
 #code {margin-top:17px;padding:16px 20px;background:#101822;border-radius:12px;border:1px solid var(--line)}
 #code b {color:var(--accent)}
 #rec {color:#ff9b88}
-dialog {width:min(520px,94vw);padding:22px;border:1px solid #38536a;border-radius:14px;background:var(--panel);color:var(--ink)}
-dialog::backdrop {background:rgba(2,8,16,.78)}
-dialog h2 {font-size:18px}
-dialog input {padding:12px;font:inherit;color:var(--ink);background:#09121d;border:1px solid #45657d;border-radius:7px;cursor:text}
-dialog p {margin-top:12px;font-size:13px}
-dialog a {color:var(--accent)}
 button:disabled,input:disabled {opacity:.48;cursor:default}
-#videos :is(a,button) {display:block;width:100%;text-align:left;padding:13px 12px;margin-top:10px;border:1px solid var(--line);border-radius:8px;background:#0c151f;color:var(--ink);font:inherit;text-decoration:none;overflow-wrap:anywhere}
-#videos :is(a,button):hover {background:#192b37;border-color:#527082}
-#videos small {display:block;margin-top:4px;color:var(--dim)}
-#videos button small,#watch a {color:var(--accent)}
-#watch:not([hidden]) {display:flex;flex-direction:column;background:#080f17}
-#watch .row {padding:8px 12px 8px 16px;background:var(--panel);border-bottom:1px solid var(--line)}
-#watch h2 {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#watch a {flex:none;font-size:13px;text-underline-offset:3px}
-#watch iframe {display:block;border:0;width:100%;aspect-ratio:16/9;min-height:200px;max-height:100%}
-#player {flex:1;min-height:0;display:grid;place-items:center;background:#000}
-@container (min-width:720px) {
-  /* Hide the two inactive toolbars and leave the launch card visible. */
-  #view[inert] {clip-path:inset(12% 0 13%)}
-  #watch:not([hidden]) {position:absolute;inset:0 0 0 34%;border-left:1px solid var(--line)}
-}
-@container (max-width:460px) {
-  #watch .row {flex-wrap:wrap}
-  #watch h2 {flex-basis:100%}
-  #watch a {margin-right:auto;margin-left:0}
-}
-dialog .row {flex-wrap:wrap}
-#place-results button {display:block;width:100%;margin-top:8px;text-align:left;overflow-wrap:anywhere}
-#place-results small {display:block;color:var(--accent);margin-top:3px}
-#place-status {color:var(--accent)}
-#place-warning {color:#ffbe89}
 footer {padding-top:18px}
 @media(max-width:1000px){.layout{grid-template-columns:1fr}aside{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr))}aside>div{border-top:0}header .tag{display:none}}
 @media(max-width:660px){nav h1{width:100%}nav .push{margin-left:0}button{padding:7px 8px;gap:5px}.metrics{grid-template-columns:1fr 1fr;gap:16px}.metrics>div{border-left:0}header{gap:8px}.logo{font-size:15px}.chart .dim{display:none}}
@@ -117,14 +86,6 @@ footer {padding-top:18px}
       <section>
         <div id="stage">
           <canvas id="view" width="1200" height="540" tabindex="-1" aria-label="Interactive RGB565 preview"></canvas>
-          <div id="watch" role="region" aria-labelledby="watch-title" hidden>
-            <div class="row">
-              <h2 id="watch-title"></h2>
-              <a id="watch-external" class="push" target="_blank" rel="noopener noreferrer">Open on YouTube ↗</a>
-              <button id="watch-close">Close</button>
-            </div>
-            <div id="player"></div>
-          </div>
         </div>
         <div class="metrics">
           <div><small>Preview FPS</small><b id="fps" class="cyan">—</b></div>
@@ -161,23 +122,6 @@ footer {padding-top:18px}
   </div>
   <footer class="row"><small>1200 × 540 · RGB565</small><small id="host"></small><small class="push" id="frames"></small></footer>
 </main>
-<dialog id="webcast" aria-labelledby="video-title">
-  <div class="row"><h2 id="video-title">Mission videos</h2><button class="push" id="video-close">Cancel</button></div>
-  <div id="videos"></div>
-</dialog>
-<dialog id="place" aria-labelledby="place-title">
-  <div class="row"><h2 id="place-title">Observer location</h2><button class="push" id="place-close">Cancel</button></div>
-  <p class="dim">Paste decimal latitude, longitude for offline use, or enter a street address, landmark or city.</p>
-  <input id="place-input" type="text" maxlength="160" aria-label="Address or coordinates" autocomplete="off"
-         spellcheck="false" placeholder="34.1182, -118.3003">
-  <p class="row"><button id="pair">Use coordinates</button><button id="lookup">Search online</button></p>
-  <p class="dim" id="place-info">Search online sends your text to Photon. Choose a match, then review the pin and tap Apply.</p>
-  <p id="place-warning" hidden>Recording is on. The trace will include the selected coordinates.</p>
-  <p role="status" id="place-status"></p>
-  <div id="place-results"></div>
-  <p class="dim">Search by <a href="https://photon.komoot.io/" target="_blank" rel="noreferrer">Photon</a>
-    · © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a></p>
-</dialog>
 <script>
 "use strict";
 const $=id=>document.getElementById(id), view=$("view"), ctx=view.getContext("2d",{alpha:false});
@@ -191,127 +135,6 @@ function send(changes){
   pending=pending.then(()=>fetch("/control",{method:"POST",headers,body:JSON.stringify(changes)}))
     .catch(()=>{$("link").textContent="Disconnected"});
 }
-const place=$("place"), query=$("place-input"), results=$("place-results"), statusLine=$("place-status");
-let videoSeq=0;
-const webcast=$("webcast"), watch=$("watch"), player=$("player");
-$("video-close").onclick=()=>webcast.close();
-function closeVideo(){
-  if(watch.hidden)return;
-  player.replaceChildren();
-  watch.hidden=true;
-  view.inert=false;
-}
-$("watch-close").onclick=()=>{closeVideo();view.focus()};
-$("watch-external").onclick=closeVideo;
-window.addEventListener("pagehide",closeVideo);
-window.addEventListener("keydown",e=>{if(e.key==="Escape"&&!watch.hidden)$("watch-close").click()});
-function watchVideo(title,id){
-  webcast.close();
-  $("watch-title").textContent=title;
-  $("watch-external").href="https://www.youtube.com/watch?v="+id;
-  view.inert=true;
-  watch.hidden=false;
-  const frame=document.createElement("iframe");
-  frame.title=title;
-  frame.allow="encrypted-media; fullscreen; picture-in-picture";
-  frame.referrerPolicy="strict-origin-when-cross-origin";
-  frame.src="https://www.youtube.com/embed/"+id+"?playsinline=1";
-  player.replaceChildren(frame);
-  $("watch-close").focus({preventScroll:true});
-  watch.scrollIntoView({block:"nearest"});
-}
-function videoPrompt(m){
-  if(m.offline||m.place_prompt){if(webcast.open)webcast.close();closeVideo();return}
-  if(!m.videos?.length||videoSeq===m.video_seq)return;
-  videoSeq=m.video_seq;
-  closeVideo();
-  $("videos").replaceChildren();
-  for(const [title,url] of m.videos){
-    // Only embed the canonical URL produced by webcast_url() after a selection.
-    const youtube=/^https:\/\/www\.youtube\.com\/watch\?v=([A-Za-z0-9_-]{11})$/.exec(url);
-    const external=/^https:\/\/(?:x\.com\/i\/broadcasts\/[a-zA-Z0-9]{1,39}|weibo\.com\/l\/wblive\/p\/show\/1022:[0-9]{1,39})$/.test(url);
-    if(!youtube&&!external)continue;
-    const item=document.createElement(youtube?"button":"a"),host=document.createElement("small");
-    item.textContent=title||"Webcast";
-    if(youtube){
-      host.textContent="YouTube · Watch here";
-      item.onclick=()=>watchVideo(title||"Webcast",youtube[1]);
-    }else{
-      item.href=url;item.rel="noopener noreferrer";item.target="_blank";
-      host.textContent=item.hostname+" · Opens in a new tab";
-      item.onclick=()=>webcast.close();
-    }
-    item.append(host);
-    $("videos").append(item);
-  }
-  if($("videos").childElementCount&&!webcast.open){cancel();webcast.showModal()}
-}
-let ticket=0, request=null;
-function resetLookup(){
-  request?.abort();request=null;
-  $("lookup").disabled=!!meta.offline;
-  results.replaceChildren();statusLine.textContent="";
-}
-function locationPrompt(m){
-  if(m.place_prompt===ticket)return;
-  ticket=m.place_prompt;
-  if(place.open)place.close();
-  resetLookup();query.value="";
-  if(!ticket)return;
-  $("place-warning").hidden=!m.recording;
-  $("place-info").textContent=m.offline?"Studio is offline. Enter coordinates or use the map.":
-    "Search online sends your text to Photon. Choose a match, then review the pin and tap Apply.";
-  place.showModal();query.focus();
-}
-function choosePlace(lat,lon){
-  if(!place.open || !ticket)return;
-  send({place:[ticket,lat,lon]});
-  place.close();
-}
-query.oninput=resetLookup;
-place.onclose=()=>{if(!place.open){resetLookup();query.value=""}};
-function dismissPlace(){
-  if(place.open && ticket)send({place:[ticket]});
-  place.close();
-}
-$("place-close").onclick=dismissPlace;
-place.oncancel=e=>{e.preventDefault();dismissPlace()};
-function coordinates(){
-  const match=query.value.trim().replace(/−/g,"-").match(/^([+-]?(?:\d+\.?\d*|\.\d+))(?:\s*,\s*|\s+)([+-]?(?:\d+\.?\d*|\.\d+))$/);
-  if(match && Math.abs(+match[1])<=90 && Math.abs(+match[2])<=180)choosePlace(+match[1],+match[2]);
-  else statusLine.textContent="Enter latitude −90 to 90, then longitude −180 to 180.";
-}
-$("pair").onclick=coordinates;
-const numericPair=text=>/^[\d\s.,+−-]+$/.test(text) && /[.,\s+−-]/.test(text);
-query.onkeydown=e=>{if(e.key==="Enter" && !e.isComposing) {
-  if(meta.offline || numericPair(query.value.trim()))coordinates();
-  else statusLine.textContent="Select Search online to send this address.";
-}};
-$("lookup").onclick=async()=>{
-  const text=query.value.trim();
-  if(meta.offline || request)return;
-  if(numericPair(text)){coordinates();return}
-  if(text.length<2){statusLine.textContent="Enter an address or a place name.";return}
-  resetLookup();
-  const controller=request=new AbortController();
-  $("lookup").disabled=true;statusLine.textContent="Searching…";
-  try {
-    const response=await fetch("/places",{method:"POST",headers,body:JSON.stringify({ticket,query:text}),signal:controller.signal});
-    if(!response.ok)throw Error();
-    const items=await response.json();
-    if(request!==controller)return;
-    statusLine.textContent=items.length?"Choose a match to preview.":"No matches. Try adding the city or country.";
-    for(const [name,lat,lon] of items){
-      const b=document.createElement("button"), point=document.createElement("small");
-      b.textContent=name;point.textContent=`${lat.toFixed(6)}, ${lon.toFixed(6)}`;
-      b.append(point);b.onclick=()=>choosePlace(lat,lon);results.append(b);
-    }
-  }catch(error){
-    if(request===controller)statusLine.textContent="Search unavailable. Try again later or use coordinates.";
-  }finally{
-    if(request===controller){request=null;$("lookup").disabled=false}
-  }
-};
 function choices(id,values,key) {
   values.forEach((v,i)=>{
     const b=document.createElement("button");
@@ -373,8 +196,7 @@ function draw(data) {
   }
 }
 function details(m) {
-  locationPrompt(m);
-  videoPrompt(m);
+  window.studioFrame?.(m);
   $("name").textContent=m.name;
   $("build").textContent=m.building?"Compiling…":`Build ${m.build} · ${m.ms} ms`;
   $("link").className="";$("link").textContent=m.usb?"USB connected":"Local preview";
@@ -384,7 +206,7 @@ function details(m) {
   $("theme").textContent=themes[m.theme];$("percent").textContent=Math.round(m.scale*100)+"%";
   if(!$("scale").matches(":active"))$("scale").value=Math.round(m.scale*100);
   [...$("themes").children].forEach((b,i)=>pressed(b,i===m.theme));
-  const rates=m.controls&8?[1,10,30]:m.controls&16?[15,30,60]:[1,2,4];
+  const rates=m.rates||[1,2,4];
   [...$("speeds").children].forEach((b,i)=>{
     pressed(b,2**i===m.speed);b.disabled=!!(m.controls&2);
     if(b.textContent!==rates[i]+"×")b.textContent=rates[i]+"×";
@@ -449,4 +271,5 @@ async function frame(){
 }
 frame();
 </script>
+<!-- studio-extension -->
 </html>

@@ -17,25 +17,12 @@ from headers import HEADERS, verify
 
 STUDIO = ("fcm", "include/fcmcpux_canvas.h", "include/fcmcpux_stage.h", "include/fcmcpux_app.h", "src/canvas.c",
           "src/stage.c", "tools/studio/worker.c", "tools/studio/starter.c",
-          "tools/studio/runtime.py", "tools/studio/studio.py", "tools/studio/weather.py", "tools/studio/download.py",
-          "tools/studio/callisto.py", "tools/studio/missions.py", "tools/studio/launch_schedule.py",
-          "tools/studio/index.html", "tools/studio/project.py", "tools/studio/places.py", "tools/sky.py", "tools/gazetteer.py",
-          "tools/string_pool.py", "tools/studio/wrs.py", "tests/canvas.c", "tests/studio.py", "tests/WeatherTest.java",
-          "tests/require_assert.h", "tests/release.c", "tests/release.py")
-OBSERVATORY = ("README.md", "app.c", "app.h", "fcm.json", "land.inc", "tiles.h", "weather.h",
-               "controls.h", "motion.h", "preferences.h", "state.h", "sky.h", "sky_v1.inc",
-               "catalog.inc", "SKY.md", "observer.h",
-               "gazetteer.h", "gazetteer.inc", "PLACES.md", "elements.h", "SGP4.h", "orbit.h", "tracking.h",
-               "scope.h", "solar_radio.h", "RADIO.md", "wrs.inc", "ORBIT.md",
-               "missions.h", "mission_data.h", "MISSIONS.md",
-               "android/AndroidManifest.xml", "android/native.c", "android/MissionFeeds.java", "android/LaunchSchedule.java",
-               "android/globe.h", "android/globe.c", "android/globe.comp",
-               "android/ObservatoryActivity.java", "android/YouTubeDialog.java", "android/WeatherFeeds.java",
-               "android/Callisto.java", "android/Contacts.java",
-               "android/FrameClock.java", "android/Places.java", "android/res/drawable/orbit.xml",
-               "android/Viewport.java", "android/release.json", "android/published.json", "android/res/xml/extraction_rules.xml",
-               "android/res/mipmap-anydpi-v26/observatory.xml", "android/res/mipmap-anydpi-v33/observatory.xml",
-               "android/res/drawable/armillary.xml", "android/res/drawable/night.xml", "android/res/drawable/silhouette.xml")
+          "tools/studio/view.h", "tools/studio/tiles.h", "tools/studio/runtime.py", "tools/studio/studio.py",
+          "tools/studio/index.html", "tools/studio/project.py", "tools/studio/android_build.py",
+          "tools/studio/android/AndroidManifest.xml", "tools/studio/android/surface.h", "tools/studio/android/StudioLink.java",
+          "tools/studio/android/StudioActivity.java", "tools/studio/android/Contacts.java",
+          "tools/studio/android/native.c", "tools/studio/android/res/drawable/meter.xml",
+          "tests/canvas.c", "tests/studio.py", "tests/require_assert.h")
 DISPLAY = ("demo.c", "pattern.h", "nucleo/.gitignore", "nucleo/Makefile",
            "nucleo/main.c", "nucleo/memory.ld", "p4/.gitignore", "p4/CMakeLists.txt",
            "p4/sdkconfig.defaults", "p4/dependencies.lock", "p4/main/CMakeLists.txt",
@@ -187,24 +174,13 @@ def starter(sdk):
 
 
 def display_kit(version):
-    from studio.project import observatory_sources
-
     files = {name: Path(name).read_bytes() for name in (
         "LICENSE", "include/fcmcpux_display.h", "src/display.c", "tests/display.c", *STUDIO)}
-    files["README.md"] = Path("examples/display/README.md").read_bytes().replace(
-        b"](../observatory/", b"](examples/observatory/")
+    files["README.md"] = Path("examples/display/README.md").read_bytes()
     for item in DISPLAY:
         path = Path("examples/display") / item
         files[path.as_posix()] = path.read_bytes()
-    for item in (*OBSERVATORY, *observatory_sources()):
-        path = Path("examples/observatory") / item
-        files[path.as_posix()] = path.read_bytes()
     manifest = {"schema": 1, "name": "FCMCPUx Display", "version": version,
-                "catalog": {"license": "CC-BY-SA-4.0", "notice": "examples/observatory/SKY.md"},
-                "gazetteer": {"license": "CC-BY-4.0", "notice": "examples/observatory/PLACES.md"},
-                "orbit": {"notice": "examples/observatory/ORBIT.md"},
-                "radio": {"notice": "examples/observatory/RADIO.md"},
-                "missions": {"notice": "examples/observatory/MISSIONS.md"},
                 "project_license": "MIT", "protocol": 1, "packet_bytes": 64,
                 "include": "include", "sources": ["src/display.c"],
                 "graphics": {"sources": ["src/canvas.c", "src/stage.c"], "ldflags": ["-lm"]},

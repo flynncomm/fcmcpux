@@ -30,9 +30,10 @@ Make 3.81 and Python's standard library.
   the S3 panel image separately. Host tests cannot verify wiring.
 - `make BUILD=build/agent test-canvas test-studio` runs offline. `./fcm dev`
   opens a local Studio preview; `./fcm test --frames 30` stays headless.
-  `./fcm build` creates the separate Observatory test APK. Always specify
+  `./fcm build` creates the Studio test APK for Meter. Pass `--app` for
+  another project. Always specify
   an authorized serial or transport ID for device work. See the
-  [Studio guide](examples/observatory/README.md).
+  [Studio guide](examples/display/README.md#your-first-instrument).
 - `make -C examples/display/android check` tests the Android panel and
   host protocol offline. `apk` needs the Android SDK, NDK and JDK 17.
   Never package the local test signing key or install on an implicit device.
@@ -60,13 +61,13 @@ Make 3.81 and Python's standard library.
 - Check documentation in the extracted kits too. `tools/starter/README.md`
   goes beside `main.c`; `NOTICE.md` goes into `fcmcpux/licenses/`. Use
   revision links for checkout-only files in the notice. The portable kit
-  uses `examples/display/README.md` at its root and rewrites links to
-  `examples/observatory/`. Run `make check-sdk` after editing these files.
+  uses `examples/display/README.md` at its root. Run `make check-sdk`
+  after editing these files. Keep application data, adapters and release
+  tooling in the consuming application, outside this repository.
 - Pins and `SDK_VERSION` live in `Makefile`. For a pin change, review the
   corresponding `tools/vterm/`, `tools/fcmcpvterm/` or `tools/glfw/` patches,
   notice ranges in `tools/notices.py`, and `NOTICE.md`. Keep `.deps/`
-  checkouts pristine. The [Observatory release version](examples/observatory/android/release.json)
-  is independent of the SDK and portable kit version.
+  checkouts pristine.
   Run the [cold-build and relink checks](README.md#checks) for build changes.
 - Ship only the generated package and checksum. Keep license notices.
   Exclude example artwork, fonts, local data and `.git/research/`.

@@ -118,25 +118,6 @@ assert not (work / ".deps").exists()
 for name in ("remote", "capture", "overlay"):
     assert (build / f"{name}.ppm").stat().st_size == 800 * 480 * 3 + 15
 assert (build / "s3.ppm").stat().st_size == 368 * 448 * 3 + 15
-# Make must track the list itself, including backdated removals and restores.
-descriptor = work / "examples/observatory/fcm.json"
-original = descriptor.read_bytes()
-project = json.loads(original)
-inputs = build / "test-canvas.inputs"
-linked = inputs.read_bytes()
-assert b"build/obs-preferences.o\n" in linked
-project["sources"].remove("preferences.c")
-restore(descriptor, json.dumps(project).encode())
-run("make", "build/test-canvas")
-assert inputs.read_bytes() == linked.replace(b"build/obs-preferences.o\n", b"")
-restore(descriptor, b"{")
-run("make", "test-display")
-for goal in ("build/test-canvas", "strict"):
-    assert "Cannot load the bundled Observatory" in run("make", "-j4", goal, fails=True)
-restore(descriptor, original)
-run("make", "test-canvas")
-assert inputs.read_bytes() == linked and not (work / ".deps").exists()
-print("PASS: backdated Observatory source removal, invalid descriptor isolation and restoration")
 (work / clay).mkdir(parents=True)
 run("make", "verify-clay", settings=dict(env, GIT_ALLOW_PROTOCOL="none"), fails=True)
 attempt, = (work / ".deps").glob("clay-*.attempt.*")
@@ -403,18 +384,6 @@ for initial, changed, restored in zip(*packages):
 run("make", "-j4", "desktop-tests", *("build/" + name for name in artifacts))
 assert {f: sha(build / f) for f in artifacts} == default
 print("PASS: backdated terminal, development and Cocoa patches invalidate generated sources and packages")
-# Run the same preference bytes against a different catalog order. Keep
-# this change confined to the matrix so the ordinary release test exercises
-# exactly the catalog included in the APK.
-catalog = work / "examples/observatory/catalog.inc"
-old = catalog.read_bytes()
-rows = old.splitlines(keepends=True)
-first = rows.index(b"const SkyObject sky_objects[] = {\n") + 1
-rows[first:first+2] = reversed(rows[first:first+2])
-catalog.write_bytes(b"".join(rows))
-assert "schema 1 Sky migration" in run(sys.executable, "-B", "tests/release.py")
-catalog.write_bytes(old)
-print("PASS: published Sky selection survives catalog reorder")
 run("make", "-j4", "new", "APP=My console")
 run("make", "-C", "My console", "check")
 run("make", "update", "APP=My console")

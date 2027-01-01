@@ -10,116 +10,37 @@ See [Footprint](#footprint) for measured code sizes, memory use and downloads.
 
 | Start here | What you'll need |
 | --- | --- |
-| [Install Observatory](#install-observatory-on-android) or [preview it in Studio](#run-observatory-in-studio) | An ARM64 Android phone for the release, or a C11 compiler, Python 3.9+ and a browser for Studio |
+| [Build an instrument in Studio](#run-studio) | A C11 compiler, Python 3.9+ and a browser for interactive preview |
 | [Make a console](#create-your-first-console) or [embed the SDK](#embedding) | macOS and Xcode Command Line Tools; source builds also need Git and Python 3.9+ |
 | [Try the terminal API](tools/starter/README.md#try-the-terminal-without-a-window) | A generated or unpacked macOS starter; the example runs without a window or shell |
 | [Run the live terminal](#run-the-live-terminal-on-macos) | A macOS desktop; this starts a Bash login session |
 | [Simulate an embedded display](examples/display/README.md#try-the-displays-without-a-board) | A C11 compiler; the simulation works without a board |
 | [Run the checks](#checks) or [compare terminal engines](docs/terminal.md) | The source checkout; only the optional engine needs a local fcmcpvterm clone |
 
-## Install Observatory on Android
+## Run Studio
 
-[Download Observatory 1.1.1](https://github.com/flynncomm/fcmcpux/releases/download/observatory-v1.1.1/Observatory-1.1.1-arm64-v8a.apk)
-for ARM64 phones running Android 8.0 or later. Open the APK and choose
-**Install** or **Update**. The signed app runs independently of Studio.
-Update in place to keep your location and view settings. See the
-[release notes and checksum](https://github.com/flynncomm/fcmcpux/releases/tag/observatory-v1.1.1)
-or the
-[installation and update guide](examples/observatory/README.md#install-the-signed-apk).
-
-## Run Observatory in Studio
+Run `./fcm dev` for a local preview of **Meter**. Drag the dial to change
+the trace. Choose **Inspect** and click a control to find the C source
+line that drew it. To start editing your own instrument:
 
 ```sh
-./fcm dev
+./fcm new ../meter
+./fcm test --app ../meter --frames 30
+./fcm dev --app ../meter
 ```
 
-With a C11 compiler and Python 3.9+, this opens a local preview of
-Observatory. **Orbit** starts on the ISS ground track. Tap the spacecraft
-name to choose a satellite, select **Location** for predicted passes,
-or choose Landsat 8 or 9 to explore WRS-2 scenes. [Tracking guide](examples/observatory/README.md#satellite-tracking)
-· [Data and accuracy](examples/observatory/ORBIT.md)
+Edit `../meter/app.c` and save. Studio recompiles in the background and
+retains compatible state. The [Studio guide](examples/display/README.md#your-first-instrument)
+covers `fcm.json`, input, recording, replay and the optional ARM64 test APK.
+Studio is included in the portable display kit and works offline.
 
-In **Orbit → Globe**, flick Earth to spin it and touch to stop. Drag a
-place to the crosshair and choose **Use center**, or tap a point to open
-its location preview.
+## Install Observatory on Android
 
-Choose **Inspect** and click a control to find the source line that drew
-it. Edit [app.c](examples/observatory/app.c) and save. Studio
-builds the change in the background and retains compatible application state.
-No desktop dependency checkout or Android SDK is needed for this preview.
-
-![ISS ground track, footprint and predicted pointing angles at Griffith Observatory](assets/observatory.png)
-
-Tap a row in **Passes** to follow the predicted arc across the Sky
-catalog. The preview shows rise, peak, set and which parts of the orbit
-are in Earth's shadow. Drag the time bar to see where to look.
-
-![Predicted ISS pass across the local sky at Griffith Observatory](assets/orbit-pass.png)
-
-Open **Sky** to explore 22,846 catalog entries offline. Toggle the
-Milky Way, ecliptic and solar equator, then use **Find** to center a
-galaxy, star, cluster or nebula. **Disks** selects the 2,621 galaxies
-with both position angle and inclination. **Compare planes** lets you
-rotate the diagram and see both possible tilts for Andromeda.
-[Controls](examples/observatory/README.md#sky-and-galaxy-planes) ·
-[Catalog sources and CC BY-SA 4.0 credits](examples/observatory/SKY.md)
-
-![Observatory Sky showing the Triangulum Galaxy above the local horizon at Griffith Observatory](assets/sky.png)
-
-You can also open **Location** from Sky, Scope or Weather. Spin the globe to see
-the five nearest major cities.
-Pick a city to explore towns, airports, helipads, rail and bus stations,
-or enter a U.S. ZIP code. The map and coordinate keypad work offline.
-You can also search online for an address. Tap **Apply** to share the
-site with Sky, Scope and Weather and center it in Orbit. [Location and privacy](examples/observatory/README.md#observer-location) ·
-[Map sources and GeoNames credits](examples/observatory/PLACES.md)
-
-![Observer Location showing nearby places around Boston ZIP area 02108](assets/location.png)
-
-Sky shows where to look, the next rise, peak and set in UTC, and a
-24-hour altitude plot. **Compare planes** adds the local horizon in violet.
-
-![Andromeda’s modeled disk compared with the local horizon and three reference planes at a common center](assets/planes.png)
-
-Open [**Launch**](examples/observatory/README.md#launch) for worldwide
-launch reports, planned milestones, recent orbits and a Falcon 9 webcast
-replay.
-
-In [**DSN**](examples/observatory/README.md#deep-space-network), choose
-Goldstone, Madrid or Canberra and select a signal to see the antenna's
-pointing angles, data rate and power. A missing rate or power reading
-leaves the other measurements visible. [NASA reports and calculated light times](examples/observatory/MISSIONS.md#nasa-deep-space-network)
-
-Open [**Signal**](examples/observatory/README.md#signal) to explore solar
-radio observations from e-CALLISTO in a 3D waterfall or 2D spectrogram.
-Choose **Recent** for the station, UTC and observation age, or **Burst 2024**
-to replay a catalogued Type III burst recorded in Birr, Ireland.
-
-Open [**Scope**](examples/observatory/README.md#scope) to inspect predicted
-satellite Doppler shift and elevation, GOES solar X-ray activity and reported
-flare peaks, or solar wind speed and magnetic field Bz. Drag the cursor to
-read both traces at the same UTC.
-
-Open **Weather** for NOAA's aurora forecast, modeled HF radio absorption,
-and observed weather at reporting stations. Tap the globe to inspect a
-location. The charts show estimated planetary Kp or measured GOES solar
-X-ray flux. [Layer details and refresh times](examples/observatory/README.md#earth-and-solar-weather)
-explain the UTC timestamps and data gaps. Use `./fcm dev --offline` to
-disable network requests.
-
-![Observatory Weather showing a NOAA aurora forecast over Canada and estimated planetary Kp](assets/weather.png)
-
-The [Studio guide](examples/observatory/README.md) covers the optional
-Motorola USB preview, standalone ARM64 app, creating your own scene,
-recording gestures and comparing rendered frames. The native app and the
-preview share the C scene. On Android, `./fcm build` now draws Observatory
-at 2400 × 1080 and uses [Vulkan for the globe and weather grids](examples/observatory/README.md#on-an-android-phone)
-on supported devices. Studio is included in the display source kit.
-
-To start a separate instrument, run `./fcm new ../meter` and then
-`./fcm dev --app ../meter`. Edit `app.c` or list additional C files in
-[`fcm.json`](examples/observatory/README.md#your-first-instrument).
-The starter runs with host sampling and weather services disabled.
+Observatory now has its own project, `fcobservatory`. The existing
+[Observatory 1.1.1 APK](https://github.com/flynncomm/fcmcpux/releases/download/observatory-v1.1.1/Observatory-1.1.1-arm64-v8a.apk)
+and [release notes and checksum](https://github.com/flynncomm/fcmcpux/releases/tag/observatory-v1.1.1)
+remain here. Update in place to keep your settings. Run `./fcm dev` from
+the Observatory checkout for its preview and `./fcm build` there for its test APK.
 
 ## Create your first console
 
@@ -425,9 +346,9 @@ run separately. Reserve `make check-desktop` for a focused 2× desktop.
 | --- | --- |
 | `make -j4 check-sdk` | Verify the display source kit, macOS starter archive, native linkage, local app signing and safe SDK updates. No window or PTY. |
 | `make test-display` | Check packets, touch, capture, rotated and padded buffers, overlays and P4 recovery after a damaged command. No board or downloads. |
-| `make test-tools` | Check backup drive selection, copy verification, gazetteer retries and catalog string packing with offline fixtures. No research data or external drive needed. |
+| `make test-tools` | Check backup drive selection, copy verification and package rollback with offline fixtures. No research data or external drive needed. |
 | `make test-stage` | Check contact capture, drag, release, frame reuse and Inspect on centered and scaled viewports. No desktop dependencies. |
-| `make test-canvas test-studio` | Test the optional canvas, widgets, Observatory, input ownership, delayed USB replies, tile updates, live recompilation, inspection and deterministic replay. Includes `test-stage`. No phone or browser. |
+| `make test-canvas test-studio` | Test the optional canvas, widgets, input ownership, delayed USB replies, tile updates, live recompilation, inspection and deterministic replay. Includes `test-stage`. No phone or browser. |
 | `make -j4 check strict desktop-tests` | Run headless tests and strict Apple Clang checks; build the window tests without launching them. |
 | `make -j4 check-desktop` | Run the headless and window suites in sequence on a 2× Mac. Keep each window focused. The fault tests deliberately log initialization errors. |
 | `make smoke-input` | Check Cocoa composition and marked pixels at 1× and 2×, 201 reference key cases, 32 foreground colors, clipboard fixtures, directory navigation, measurement, refresh and labels. No shell. |
@@ -462,11 +383,9 @@ entire executables. The [CI workflow](.github/workflows/check.yml) runs
 SDK, headless, ThreadSanitizer, clipboard and Cocoa text checks on a hosted
 Mac. The virtual Mac lacks an accelerated OpenGL pixel format. The 1× and
 2× graphics checks and live PTY suite run on a manually selected desktop Mac.
-An Ubuntu job compares the NOAA, CelesTrak and e-CALLISTO adapters on the same offline samples,
-tests the Android host protocol and physics, and builds and verifies the
-Display, Showcase and Observatory test APKs. It also checks an unsigned
-release build without access to the release identity. The local signing key
-and test APKs stay on that runner.
+An Ubuntu job tests the Android host protocol and physics, then builds and
+verifies Display, Showcase, Studio and a generated Meter project. Local test
+keys and APKs stay on that runner.
 The [board workflow](.github/workflows/boards.yml) cross-compiles three
 Nucleo images, the S3 probe and panel, and three P4 modes for each of
 three minimum chip revisions. It runs when those sources change or by
@@ -522,7 +441,7 @@ the new checksum is in place. If the checksum rename fails, the build
 restores the previous archive. The two renames are separate operations:
 wait for packaging to finish and verify the checksum before sharing.
 The SDK requires a 1:1 canvas. Use a separate `BUILD` for
-`FCM_CANVAS_2X` and adaptive Observatory builds. Successful
+`FCM_CANVAS_2X` and adaptive canvas builds. Successful
 main-branch CI builds save the pair as a workflow artifact. From a directory
 containing both files, with no existing `fcmcpux-starter/`:
 
@@ -889,15 +808,16 @@ for the physical footprint of the running console and its child processes.
 
 ### Source tree and downloads
 
-The 216 tracked files totaled 18,936,444 bytes. Observatory's three generated
-tables accounted for 14,222,083 bytes of C source and `assets/` for another
-3,438,612 bytes. The desktop SDK excludes both. The portable display kit
-includes Studio and the Observatory example with its offline data.
+The desktop SDK includes the native starter. The portable kit includes
+Studio, Meter, the display examples and the Android test hosts. Both
+archives exclude application catalogs, screenshots and signing identities.
+These sizes were measured on macOS arm64 after separating the application
+from the framework:
 
 | Package | Compressed bytes | Sum of unpacked file sizes, bytes |
 | --- | ---: | ---: |
-| `fcmcpux-sdk.tar.gz` with starter | 1,146,130 | 3,099,098 |
-| `fcmcpux-display.tar.gz` | 4,992,132 | 14,888,668 |
+| `fcmcpux-sdk.tar.gz` with starter | 1,151,280 | 3,109,749 |
+| `fcmcpux-display.tar.gz` | 124,067 | 383,492 |
 
 To check sizes on your Mac, build both packages and read the `__text`
 size for each portable object with the Xcode Command Line Tools:
@@ -907,27 +827,6 @@ make -j4 BUILD=build/footprint package display-kit
 wc -c build/footprint/sdk/lib/libfcmcpux.a build/footprint/fcmcpux-*.tar.gz
 size -m build/footprint/display.o build/footprint/canvas.o build/footprint/stage.o
 ```
-
-### Observatory on Android
-
-Offline tables occupied **8,171,375 bytes (96.41%)** of the signed 1× ARM64
-[Observatory test APK](examples/observatory/README.md). The remaining
-304,029 bytes covered code, other data, resources and packaging.
-We matched each compiled table byte for byte against a distinct range
-of the packaged native library built with Android NDK r28c and `-O3 -flto`.
-The [place index](examples/observatory/PLACES.md) and [Sky catalog](examples/observatory/SKY.md)
-each store repeated labels once and refer to them with 32-bit offsets.
-
-| APK contents | Bytes |
-| --- | ---: |
-| 182,755 places and their names | 5,227,830 |
-| ZIP areas, shorelines and land mask | 1,080,548 |
-| 22,846 Sky objects and their labels | 1,853,493 |
-| WRS-2 grid and nine sets of SGP4 input values | 9,504 |
-| Remaining native code, data and library metadata | 219,273 |
-| Android bytecode (`classes.dex`) | 39,956 |
-| Resources, licenses, signing and packaging | 44,800 |
-| **Total** | **8,475,404** |
 
 ## GRID rendering measurements
 
@@ -1329,11 +1228,6 @@ Gabriel “Squared” Saillard created [eDEX-UI](https://github.com/GitSquared/e
 The FLYNNCOMM Globe builds on Robert Scanlon's [globe and hexasphere work][globe].
 
 Original FCMCPUx code and documentation are licensed under [MIT](LICENSE).
-The display kit and Observatory APK include the [adapted Sky catalog](examples/observatory/SKY.md)
-under CC BY-SA 4.0 and an [offline place index](examples/observatory/PLACES.md)
-with GeoNames data under CC BY 4.0. [Orbit credits](examples/observatory/ORBIT.md)
-cover CelesTrak elements, the USGS WRS-2 grid and SGP4. The desktop SDK
-excludes these materials.
 eDEX-UI is licensed under [GPLv3][gpl]. Third-party code, fonts and
 artwork retain their applicable licenses and credits. The starter SDK
 excludes the example logo and fallback font, whose redistribution terms

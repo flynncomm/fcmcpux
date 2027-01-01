@@ -45,8 +45,10 @@ def display_kit(work, version):
     run("shasum", "-a", "256", "-c", "SHA256SUMS", cwd=kit)
     guide = (kit / "README.md").read_text()
     assert "recompile all stage users" in guide and "fcm_reset_clip" in guide
-    for section in ("observer-location", "deep-space-network"):
-        assert f"](examples/observatory/README.md#{section})" in guide
+    assert "## Your first instrument" in guide
+    for path, data in snapshot(kit).items():
+        assert "observatory" not in str(path).lower() and b"observatory" not in data.lower(), path
+        assert path.name not in {"catalog.inc", "gazetteer.inc", "weather.h", "release.json", "published.json"}
     meta = json.loads((kit / "manifest.json").read_text())
     assert meta["version"] == version and meta["protocol"] == 1 and meta["packet_bytes"] == 64
     for path in ("nucleo/main.c", "nucleo/Makefile", "nucleo/memory.ld", "p4/main/panel.c", "p4/main/batch.h",
@@ -70,59 +72,22 @@ def display_kit(work, version):
     assert "engine.py" in run("make", "-n", "freedoom-host", cwd=android)
     assert "--serial" in run(sys.executable, "-B", "usb.py", "--help", cwd=android)
     assert "PASS: Android" in run("make", "check", cwd=android)
-    assert "/fcm build" in run("make", "-n", "observatory", cwd=android)
-    assert "release" in run("./fcm", "--help", cwd=kit)
-    for item in ("examples/observatory/android/WeatherFeeds.java", "examples/observatory/android/Contacts.java",
-                 "examples/observatory/preferences.h", "examples/observatory/android/Viewport.java",
-                 "examples/observatory/android/release.json", "examples/observatory/android/res/xml/extraction_rules.xml",
-                 "examples/observatory/android/res/mipmap-anydpi-v26/observatory.xml",
-                 "examples/observatory/android/res/mipmap-anydpi-v33/observatory.xml",
-                 "examples/observatory/android/res/drawable/armillary.xml",
-                 "examples/observatory/android/res/drawable/night.xml",
-                 "examples/observatory/android/res/drawable/silhouette.xml", "tests/release.c", "tests/release.py",
-                 "examples/observatory/android/globe.h", "examples/observatory/android/globe.c",
-                 "examples/observatory/android/globe.comp",
-                 "examples/observatory/android/FrameClock.java", "tools/studio/download.py",
-                 "examples/observatory/android/Places.java", "tools/studio/places.py",
-                 "examples/observatory/controls.c", "examples/observatory/controls.h",
-                 "examples/observatory/motion.c", "examples/observatory/motion.h",
-                 "examples/observatory/observer.c", "examples/observatory/observer.h",
-                 "examples/observatory/scope.c", "examples/observatory/scope.h",
-                 "examples/observatory/solar_radio.c", "examples/observatory/solar_radio.h",
-                 "examples/observatory/android/Callisto.java", "tools/studio/callisto.py", meta["radio"]["notice"],
-                 "examples/observatory/missions.c", "examples/observatory/missions.h",
-                 "examples/observatory/mission_data.h", "examples/observatory/android/MissionFeeds.java",
-                 "examples/observatory/android/LaunchSchedule.java", "examples/observatory/android/YouTubeDialog.java",
-                 "tools/studio/missions.py", meta["missions"]["notice"],
-                 "examples/observatory/locator.c", "examples/observatory/gazetteer.c",
-                 "examples/observatory/gazetteer.h", "examples/observatory/gazetteer.inc",
-                 "tools/gazetteer.py", "tools/string_pool.py", meta["gazetteer"]["notice"],
-                 "tools/studio/wrs.py", "examples/observatory/wrs.inc", meta["orbit"]["notice"],
-                 "examples/observatory/fcm.json", "tests/WeatherTest.java", "include/fcmcpux_app.h",
-                 "examples/observatory/android/published.json", "tools/studio/launch_schedule.py",
-                 "examples/observatory/sky_v1.inc", "examples/observatory/preferences.c", "examples/observatory/state.h",
-                 "examples/observatory/catalog.inc", "tools/sky.py", meta["catalog"]["notice"]):
-        assert (kit / item).is_file()
-    assert meta["catalog"]["license"] == "CC-BY-SA-4.0"
-    assert meta["gazetteer"]["license"] == "CC-BY-4.0"
-    for script in ("tools/gazetteer.py", "tools/sky.py"):
-        assert "--check" in run(sys.executable, "-B", script, "--help", cwd=kit)
+    assert "release" not in run("./fcm", "--help", cwd=kit)
+    for item in ("AndroidManifest.xml", "StudioActivity.java", "StudioLink.java", "Contacts.java",
+                 "surface.h", "native.c", "res/drawable/meter.xml"):
+        assert (kit / "tools/studio/android" / item).is_file()
     assert "--offline" in run("./fcm", "dev", "--help", cwd=kit)
     graphics = meta["graphics"]
     run("cc", "-std=c11", "-I", meta["include"], "-DFCM_CANVAS_LOGICAL_WIDTH=800",
         "-DFCM_CANVAS_LOGICAL_HEIGHT=480", *graphics["sources"], root / "tests/stage.c",
         *graphics["ldflags"], "-o", "stage", cwd=kit)
     assert "PASS: stage" in run("./stage", cwd=kit)
-    obs = Path("examples/observatory")
-    project = json.loads((kit / obs / "fcm.json").read_text())
-    run("cc", "-std=c11", "-O2", "-I", meta["include"], "-Iexamples/observatory",
-        *graphics["sources"], obs / "app.c", *(obs / path for path in project["sources"]), "tests/canvas.c",
-        *graphics["ldflags"], "-o", "canvas", cwd=kit)
+    run("cc", "-std=c11", "-O2", "-I", meta["include"], "-Itools/studio",
+        *graphics["sources"], "tests/canvas.c", *graphics["ldflags"], "-o", "canvas", cwd=kit)
     assert "PASS:" in run("./canvas", cwd=kit)
-    assert "PASS: Observatory" in run("./fcm", "test", "--out", "frame.png", cwd=kit)
+    assert "PASS: Meter" in run("./fcm", "test", "--out", "frame.png", cwd=kit)
     assert (kit / "frame.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
     assert "PASS:" in run(sys.executable, "-B", "tests/studio.py", cwd=kit)
-    assert "PASS:" in run(sys.executable, "-B", "tests/release.py", cwd=kit)
     flags = ["cc", "-std=c11", "-I", meta["include"], "-Iexamples/display", *meta["sources"]]
     run(*flags, "tests/display.c", "-o", "test", cwd=kit)
     assert "PASS:" in run("./test", cwd=kit)

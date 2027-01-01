@@ -9,14 +9,15 @@ extern "C" {
 
 /* Shared by Studio and the native Android adapter. Persistent state starts
  * zeroed and must be self-contained. Increment schema when changing its
- * meaning. The optional weather adapter is opaque to ordinary applications. */
+ * meaning. A host adapter may pass its own services object for the duration
+ * of a frame. Hosts without an adapter pass NULL. */
 enum { APP_ABI = 3, FCM_APP_STATE_LIMIT = 262144 };
-struct Weather;
+typedef struct FcmServices FcmServices;
 typedef struct {
     unsigned abi, schema;
     size_t stage_size, state_size;
     const char *name;
-    void (*frame)(FcmStage *, void *, struct Weather *);
+    void (*frame)(FcmStage *, void *, FcmServices *);
 } FcmApplication;
 extern const FcmApplication fcm_app;
 
@@ -28,8 +29,8 @@ static inline bool fcm_application_valid(const FcmApplication *app)
 }
 
 #define FCM_APPLICATION(title, schema, type, draw) \
-    static void render_frame(FcmStage *s, void *state, struct Weather *weather) { \
-        (void)weather; draw(s, (type *)state); \
+    static void render_frame(FcmStage *s, void *state, FcmServices *services) { \
+        (void)services; draw(s, (type *)state); \
     } \
     const FcmApplication fcm_app = {APP_ABI, schema, sizeof(FcmStage), sizeof(type), title, render_frame}
 

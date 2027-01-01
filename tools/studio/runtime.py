@@ -1,5 +1,4 @@
 """Compile, supervise and replay a native Studio scene without a device."""
-import base64
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 import json
@@ -13,13 +12,10 @@ import subprocess
 import time
 import zlib
 import project
-from weather import MAX_PACKET, URLS
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-SCENE = ROOT / "examples/observatory"
-DEFAULT_APP = SCENE / "app.c"
-ANDROID = ROOT / "examples/display/android"
+DEFAULT_APP = HERE / "starter.c"
 SOURCES = ("src/canvas.c", "src/stage.c", "src/display.c", "tools/studio/worker.c")
 WIDTH, HEIGHT, TILE = 1200, 540, 20
 COUNT = WIDTH * HEIGHT // (TILE * TILE)
@@ -31,16 +27,8 @@ DEFAULTS = dict(zip(KEYS, (0, 1, 1, 0, 0)))
 COMPILER_TIMEOUT = 45
 
 
-def valid_place(value):
-    """A ticket alone dismisses the dialog. A selection adds latitude, longitude."""
-    return (isinstance(value, list) and len(value) in (1, 3) and
-            type(value[0]) is int and 0 < value[0] < 2**31 and
-            all(type(v) in (float, int) and -limit <= v <= limit
-                for v, limit in zip(value[1:], (90, 180))))
-
-
 def sources(app):
-    paths = [app, SCENE / "app.h", SCENE / "tiles.h", SCENE / "weather.h", *(ROOT / s for s in SOURCES)]
+    paths = [app, HERE / "view.h", HERE / "tiles.h", *(ROOT / s for s in SOURCES)]
     descriptor = app.with_name("fcm.json")
     if descriptor.exists():
         paths.append(descriptor)
@@ -93,16 +81,20 @@ def compiler(args):
     return result.stdout
 
 
-def compile_app(app, output, cache=None, dependencies=None):
+def compile_app(app, output, cache=None, dependencies=None, adapter=None):
     start = time.monotonic()
     config = project.load(app)
+    if adapter is not None and adapter != config.studio_adapter:
+        raise ValueError("Restart Studio after changing studio_adapter in fcm.json")
     pending = output.with_suffix(".next")
     cc = shlex.split(os.environ.get("CC", "cc"))
     if not cc:
         raise ValueError("CC must name a compiler")
     flags = shlex.split(os.environ.get("CFLAGS", "-O2"))
     command = [*cc, *shlex.split(os.environ.get("CPPFLAGS", "")), *flags, "-std=c11", "-Wall",
-               "-Wextra", "-Werror", "-Iinclude", "-Iexamples/observatory", *config.flags()]
+               "-Wextra", "-Werror", "-Iinclude", "-Itools/studio", *config.flags()]
+    if config.studio_adapter:
+        command.extend(["-DFCM_STUDIO_ADAPTER", "-iquote", app.parent])
     inputs = [*SOURCES, *("./" + os.path.relpath(p, ROOT) for p in (app, *config.sources))]
     link = [*shlex.split(os.environ.get("LDFLAGS", "")), "-lm", "-o", pending]
     if cache is None:
@@ -166,6 +158,8 @@ def compile_app(app, output, cache=None, dependencies=None):
 
 class Worker:
     """Each successful build owns a new process. State contains no native pointers."""
+    adapter = False
+
     def __init__(self, program, old=None):
         self.socket, child = socket.socketpair()
         self.socket.settimeout(1.5)
@@ -187,14 +181,6 @@ class Worker:
                 raise RuntimeError("App state must occupy 1–262144 bytes")
             self.restored = bool(old and len(old.state) == size and
                                  all(old.app[k] == self.app[k] for k in ("name", "schema", "size")))
-            # Keep the last accepted snapshot separate from unacknowledged
-            # downloads. Each kind needs at most one pending replacement.
-            self.products = {}
-            self.pending = {}
-            if old and self.app["weather"]:
-                self.products.update(old.products)
-                self.pending.update(old.products)
-                self.pending.update(old.pending)
             self.socket.sendall(old.state if self.restored else bytes(size))
         except BaseException:
             self.close()
@@ -207,42 +193,24 @@ class Worker:
         return json.loads(line)
 
     def receive(self, values):
-        """Remember physical contact and downloads even with no live socket."""
+        """Remember physical contact even while the renderer is unavailable."""
         self.held = values[3] == 1
-        if self.app["weather"]:
-            for encoded in values[15:]:
-                if isinstance(encoded, list):  # optional location response
-                    continue
-                packet = base64.b64decode(encoded, validate=True)
-                if not packet or packet[0] >= len(URLS) or len(packet) > MAX_PACKET:
-                    raise ValueError("Invalid weather packet")
-                self.pending[packet[0]] = packet
+
+    @staticmethod
+    def valid_extra(values):
+        return not values
 
     def frame(self, values):
-        place = [0, 0, 0]
-        if isinstance(values[-1], list):
-            values, place = values[:-1], values[-1]
-            if not valid_place(place):
-                raise ValueError("Invalid location response")
-            if len(place) == 1:
-                place = [-place[0], 0, 0]
-        utc, failed = values[13:15] if len(values)>13 else (0, 0)
-        if not self.app["weather"]:
-            values = values[:13]
-            utc = failed = 0
         self.receive(values)
-        minute, second = divmod(round(utc*60), 60)
-        # Defer a product beyond weather_update's five-minute tolerance
-        # after a wall-clock correction, including while the scene was down.
-        updates = {kind: packet for kind, packet in self.pending.items()
-                   if utc and int.from_bytes(packet[1:5], "big") <= minute+5}
-        header = [*values[:13], minute, failed, len(updates), *place, second]
+        return self.exchange(values.copy())
+
+    def exchange(self, header, payload=b""):
         if self.wait_for_lift:
             self.wait_for_lift = self.held
             header[3] = 0
         self.socket.sendall((" ".join(map(str, header)) + "\n").encode("ascii"))
-        for packet in updates.values():
-            self.socket.sendall(struct.pack(">I", len(packet)) + packet)
+        if payload:
+            self.socket.sendall(payload)
         meta = self.message()
         size = meta["bytes"]
         if not MAP <= size <= MAP + COUNT * BLOCK:
@@ -251,16 +219,6 @@ class Worker:
         data = self.reader.read(size)
         if len(data) != size:
             raise RuntimeError("Incomplete frame from renderer")
-        for kind, packet in updates.items():
-            del self.pending[kind]
-            if not meta["rejected"] & (1 << kind):
-                self.products[kind] = packet
-            elif self.products.get(kind) == packet:
-                # A new build may no longer understand an old snapshot.
-                del self.products[kind]
-            elif kind in self.products and not meta["updated"][kind]:
-                # A rejected update superseded the restore on the first frame.
-                self.pending[kind] = self.products[kind]
         self.state = state
         return meta, data
 
@@ -332,7 +290,7 @@ def record(file, values, meta, data):
     print(json.dumps([values, zlib.crc32(data)], separators=(",", ":")), file=file, flush=True)
 
 
-def replay(file):
+def replay(file, worker=Worker):
     # Contact 2 cancels capture without dispatching a release (e.g. a lost tab).
     limits = [(0, 86400), (0, WIDTH-1), (0, HEIGHT-1), (0, 2), (0, 1), (0, 1),
               (-1, 1), (-1, 1), (0, 4), (.01, 100), (.01, 100), (0, 1), (0, 1)]
@@ -342,14 +300,7 @@ def replay(file):
             if not (isinstance(item, list) and len(item)==2 and isinstance(item[0], list)):
                 raise ValueError(f"Invalid recording at frame {n}")
             values = item[0]
-            if values and valid_place(values[-1]):
-                values = values[:-1]
-            products = (15 <= len(values) <= 15+len(URLS) and type(values[13]) in (int, float) and
-                        0 < values[13] < 2**31 and type(values[14]) is int and
-                        0 <= values[14] < 1 << len(URLS) and
-                        all(isinstance(p, str) and len(p) <= 4*((MAX_PACKET+2)//3)
-                            for p in values[15:]))
-            if not ((len(values) == len(limits) or products)
+            if not (len(values) >= len(limits) and worker.valid_extra(values[len(limits):])
                     and type(item[1]) is int
                     and all(type(v) in (int, float) and lo <= v <= hi
                             for v, (lo, hi) in zip(values, limits))
@@ -358,14 +309,14 @@ def replay(file):
             yield item
 
 
-def test(args, program):
-    compile_app(args.app, program)
+def test(args, program, worker_type=Worker):
+    compile_app(args.app, program, adapter=worker_type.adapter)
     screen = Screen()
     controls = DEFAULTS.copy()
-    worker = Worker(program)
+    worker = worker_type(program)
     count = total = 0
     try:
-        frames = replay(args.replay) if args.replay else (
+        frames = replay(args.replay, worker_type) if args.replay else (
             (frame_input(1/60, (0, 0, 0), False, False, controls), None) for _ in range(args.frames))
         for count, (values, expected) in enumerate(frames, 1):
             meta, data = worker.frame(values)

@@ -141,24 +141,8 @@ $(BUILD):
 public-headers: | $(BUILD)
 	@python3 -B tools/headers.py prepare $(PUBLIC)
 
-# Load the example only for goals that compile it. A descriptor being
-# edited must not block unrelated SDK, terminal or display builds.
-ifneq ($(filter check check-desktop strict test-canvas $(BUILD)/test-canvas $(BUILD)/obs-%.o,$(MAKECMDGOALS)),)
-    OBSERVATORY_SOURCES := $(shell python3 -B tools/studio/project.py)
-    ifeq ($(OBSERVATORY_SOURCES),)
-        $(error Cannot load the bundled Observatory source list from examples/observatory/fcm.json)
-    endif
-    OBSERVATORY_OBJECTS := $(addprefix $(BUILD)/obs-,$(OBSERVATORY_SOURCES:.c=.o))
-    # Removing or reordering sources can leave every prerequisite older
-    # than the executable. Compare with the actual previous link.
-    ifneq ($(wildcard $(BUILD)/test-canvas.inputs),)
-        ifneq ($(OBSERVATORY_OBJECTS),$(filter $(BUILD)/obs-%.o,$(shell cat $(BUILD)/test-canvas.inputs)))
-            .PHONY: $(BUILD)/test-canvas
-        endif
-    endif
-endif
-OBJECTS := $(VTERM_OBJS) $(FCMVT_OBJS) $(RAY_OBJS) $(OBSERVATORY_OBJECTS) $(addprefix $(BUILD)/,clay.o layout.o row.o row-portable.o \
- surface.o display.o display-demo.o test-display.o canvas.o stage.o test-canvas.o observatory.o \
+OBJECTS := $(VTERM_OBJS) $(FCMVT_OBJS) $(RAY_OBJS) $(addprefix $(BUILD)/,clay.o layout.o row.o row-portable.o \
+ surface.o display.o display-demo.o test-display.o canvas.o stage.o test-canvas.o \
  preview.o test.o benchmark.o terminal.o test-terminal.o test-grid.o \
  session.o live-session.o btop-host.o input.o grid.o type.o dashboard.o console.o window.o failure-window.o console_check.o render-test.o \
   test-consumer.o test-allocation.o test-session.o test-input.o test-files.o \
@@ -192,7 +176,7 @@ link = $(produce) link $(inputs) $(CC) $(CFLAGS) $(LDFLAGS) $(filter %.o,$^) $(f
 # invocation and retire even unrequested products for future partial builds.
 ifeq ($(wildcard $(CONFIG)),)
     PREVIOUS := $(sort $(wildcard $(PRODUCTS) $(OBJECTS:.o=.d) $(addsuffix .inputs,$(LINKS)) \
-                                  $(BUILD)/obs-*.o $(BUILD)/obs-*.d $(BUILD)/.config-*))
+                                  $(BUILD)/.config-*))
     .PHONY: $(PRODUCTS) $(GENERATED)
 endif
 $(CONFIG): | $(BUILD)
@@ -273,18 +257,13 @@ $(BUILD)/test-stage: $(BUILD)/test-stage.o $(BUILD)/adaptive-stage.o $(BUILD)/ad
 test-stage: $(BUILD)/test-stage
 	$<
 $(BUILD)/test-canvas.o: tests/canvas.c | $(BUILD)
-	$(C11) -Iexamples/observatory -c $<
-$(BUILD)/observatory.o: examples/observatory/app.c | $(BUILD)
-	$(C11) -c $<
-$(OBSERVATORY_OBJECTS): $(BUILD)/obs-%.o: examples/observatory/%.c | $(BUILD)
-	$(C11) -c $<
-$(BUILD)/test-canvas: $(BUILD)/test-canvas.o $(BUILD)/observatory.o $(OBSERVATORY_OBJECTS) $(BUILD)/stage.o $(BUILD)/canvas.o
+	$(C11) -Itools/studio -c $<
+$(BUILD)/test-canvas: $(BUILD)/test-canvas.o $(BUILD)/stage.o $(BUILD)/canvas.o
 	$(call link,-lm)
 test-canvas: $(BUILD)/test-canvas test-stage
 	$<
 test-studio:
 	python3 -B tests/studio.py
-	python3 -B tests/release.py
 $(BUILD)/test-display.o: tests/display.c | $(BUILD)
 	$(C11) -Iexamples/display -c $<
 $(BUILD)/display-demo.o: examples/display/demo.c | $(BUILD)
@@ -610,8 +589,7 @@ strict: $(VT_DIR)/vterm.h $(RAYLIB)/raylib.h $(CLAY)/clay.h
 	    -Wshorten-64-to-32 -Wdouble-promotion -Wfloat-conversion -Iinclude -Iexamples \
 	    -isystem $(CLAY) -isystem $(RAYLIB) -isystem $(RAYLIB)/external/glfw/include \
 	    src/layout.c src/row.c src/terminal.c src/surface.c src/display.c \
-	    -Iexamples/observatory src/canvas.c src/stage.c examples/observatory/app.c \
-	    $(addprefix examples/observatory/,$(OBSERVATORY_SOURCES)) \
+	    -Itools/studio src/canvas.c src/stage.c \
 	    tools/studio/worker.c tools/studio/starter.c tests/canvas.c tests/stage.c \
 	    examples/*.c -Iexamples/display examples/display/demo.c examples/display/android/btop.c \
 	    tests/display.c
@@ -649,11 +627,11 @@ help:
 	    '  package         Bundle SDK and starter as $(BUILD)/fcmcpux-sdk.tar.gz' \
 	    '  check-sdk       Test the package outside the source tree, without a display' \
 	    '  test-display    Check SPI, capture, overlays and S3 touch drawing offline' \
-	    '  test-canvas     Check graphics, input, Observatory and Studio tiles offline' \
+	    '  test-canvas     Check graphics, input and Studio tiles offline' \
 	    '  test-stage      Check contact routing and adaptive Inspect overlays offline' \
 	    '  test-studio     Check live C rebuilds, inspection and replay without a device' \
-	    '  test-tools      Check backup and gazetteer handling with offline fixtures' \
-	    '  ./fcm dev       Start Studio with Observatory; ./fcm devices lists USB targets' \
+	    '  test-tools      Check backup and package handling with offline fixtures' \
+	    '  ./fcm dev       Start Studio with Meter; ./fcm devices lists USB targets' \
 	    '  demo-display    Save remote.ppm, capture.ppm, overlay.ppm and s3.ppm in $(BUILD)/' \
 	    '  display-kit     Package the C11 display sources, board projects and Android sample' \
 	    '  btop-host       Build the macOS USB monitor for the Android showcase' \
