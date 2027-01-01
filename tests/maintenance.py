@@ -11,6 +11,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import gazetteer
 import research
+import sdk
 from string_pool import StringPool
 
 
@@ -19,6 +20,33 @@ class Maintenance(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
+
+    def test_package_rollback(self):
+        replace = Path.replace
+
+        def fail_checksum(src, dest):
+            if dest == checksum:
+                self.assertNotEqual(archive.read_bytes(), original)
+                raise PermissionError("checksum blocked")
+            return replace(src, dest)
+
+        for name in ("fcmcpux-sdk", "fcmcpux-display"):
+            archive = self.root / (name + ".tar.gz")
+            checksum = archive.with_suffix(".gz.sha256")
+            original = None
+            with patch.object(Path, "replace", fail_checksum), self.assertRaisesRegex(PermissionError, "blocked"):
+                sdk.package(self.root, {"README.md": b"first"}, name)
+            self.assertFalse(archive.exists() or checksum.exists())
+            sdk.package(self.root, {"README.md": b"first"}, name)
+            original = archive.read_bytes()
+            with patch.object(Path, "replace", fail_checksum), self.assertRaisesRegex(PermissionError, "blocked"):
+                sdk.package(self.root, {"README.md": b"next"}, name)
+            self.assertEqual(archive.read_bytes(), original)
+            self.assertEqual(checksum.read_bytes(), sdk.sums({archive.name: original}))
+            sdk.package(self.root, {"README.md": b"next"}, name)
+            self.assertNotEqual(archive.read_bytes(), original)
+            self.assertEqual(checksum.read_bytes(), sdk.sums({archive.name: archive.read_bytes()}))
+        self.assertFalse(any(p.is_dir() for p in self.root.iterdir()))
 
     def test_drives(self):
         def apfs(*stores):

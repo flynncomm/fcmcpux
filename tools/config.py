@@ -31,7 +31,7 @@ def identity():
     if sys.platform == "darwin":
         add(subprocess.check_output(["xcrun", "--show-sdk-path"]))
         add(subprocess.check_output(["xcrun", "--show-sdk-build-version"]))
-    for source in ("Makefile", "tools/config.py", "tools/precise.py", "tools/produce.sh"):
+    for source in ("Makefile", "tools/config.py", "tools/headers.py", "tools/precise.py", "tools/produce.sh"):
         add(Path(source).read_bytes())
     # precise.py checks each applied patch against its own build copy.
     return digest.hexdigest()

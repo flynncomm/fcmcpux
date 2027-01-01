@@ -3,6 +3,7 @@ import gzip
 from hashlib import sha256
 import io
 import json
+import os
 from pathlib import Path
 import re
 import shlex
@@ -11,11 +12,9 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-from studio.project import observatory_sources
+from headers import HEADERS, verify
 
 
-HEADERS = ("fcmcpux.h", "fcmcpux_terminal.h", "fcmcpux_raylib.h", "fcmcpux_display.h",
-           "fcmcpux_canvas.h", "fcmcpux_stage.h", "fcmcpux_app.h")
 STUDIO = ("fcm", "include/fcmcpux_canvas.h", "include/fcmcpux_stage.h", "include/fcmcpux_app.h", "src/canvas.c",
           "src/stage.c", "tools/studio/worker.c", "tools/studio/starter.c",
           "tools/studio/runtime.py", "tools/studio/studio.py", "tools/studio/weather.py", "tools/studio/download.py",
@@ -99,9 +98,13 @@ def assemble(build, version, flags, patched, *checkouts):
         "include": "include", "archive": ARCHIVE, "graphics_ldflags": shlex.split(flags),
     }
     files = {f"include/{name}": (Path("include") / name).read_bytes() for name in HEADERS}
+    headers = {Path(name).name: sha256(data).hexdigest() for name, data in files.items()}
+    files[ARCHIVE] = library.read_bytes()
+    _, record = verify(library, Path(str(library) + ".inputs"), files[ARCHIVE], headers)
+    if record["patches"] != digests:
+        raise ValueError(f"terminal patches for {library} changed during the build; rerun make")
     files.update({f"licenses/{name}": (build / name).read_bytes() for name in NOTICES})
     files["include/raylib.h"] = (roots["raylib"] / "src/raylib.h").read_bytes()
-    files[ARCHIVE] = library.read_bytes()
     files["manifest.json"] = (json.dumps(manifest, sort_keys=True, indent=2) + "\n").encode()
     files["fcmcpux.mk"] = f"""FCMCPUX_DIR ?= fcmcpux
 FCMCPUX_MINIMUM_MACOS := {manifest["minimum_macos"]}
@@ -184,6 +187,8 @@ def starter(sdk):
 
 
 def display_kit(version):
+    from studio.project import observatory_sources
+
     files = {name: Path(name).read_bytes() for name in (
         "LICENSE", "include/fcmcpux_display.h", "src/display.c", "tests/display.c", *STUDIO)}
     files["README.md"] = Path("examples/display/README.md").read_bytes().replace(
@@ -213,8 +218,10 @@ def package(build, files, stem="fcmcpux-sdk", folder="fcmcpux-starter"):
     # Fixed order, modes, owner and timestamps. No filesystem metadata,
     # working-copy paths, extra build products or example assets.
     dest = build / (stem + ".tar.gz")
-    with tempfile.TemporaryDirectory(dir=build) as tmp:
-        output = Path(tmp) / dest.name
+    tmp = Path(tempfile.mkdtemp(dir=build))
+    previous = tmp / "previous"
+    try:
+        output = tmp / dest.name
         with gzip.GzipFile(output, "wb", mtime=0) as stream:
             with tarfile.open(fileobj=stream, mode="w") as tar:
                 for name, data in sorted(files.items()):
@@ -225,8 +232,32 @@ def package(build, files, stem="fcmcpux-sdk", folder="fcmcpux-starter"):
                     tar.addfile(entry, io.BytesIO(data))
         digest = output.with_suffix(".gz.sha256")
         digest.write_bytes(sums({dest.name: output.read_bytes()}))
-        output.replace(dest)
-        digest.replace(build / digest.name)
+        # Each rename is atomic, but the filesystem cannot replace both
+        # names at once. Keep the old inode until the checksum is in place.
+        if dest.is_symlink() or (build / digest.name).is_symlink():
+            raise ValueError(f"refusing linked package destination for {dest}")
+        if dest.exists():
+            if not dest.is_file():
+                raise ValueError(f"expected a regular file at {dest}")
+            os.link(dest, previous)
+        try:
+            output.replace(dest)
+        except OSError:
+            previous.unlink(missing_ok=True)
+            raise
+        try:
+            digest.replace(build / digest.name)
+        except OSError:
+            if previous.exists():
+                previous.replace(dest)
+            else:
+                dest.unlink()
+            raise
+        previous.unlink(missing_ok=True)
+    finally:
+        # Keep the original for recovery if the rollback itself failed.
+        if not previous.exists():
+            shutil.rmtree(tmp)
     print(f"Package: {dest} and {dest}.sha256")
 
 

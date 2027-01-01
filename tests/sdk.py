@@ -44,6 +44,7 @@ def display_kit(work, version):
     kit = work / "fcmcpux-display"
     run("shasum", "-a", "256", "-c", "SHA256SUMS", cwd=kit)
     guide = (kit / "README.md").read_text()
+    assert "recompile all stage users" in guide and "fcm_reset_clip" in guide
     for section in ("observer-location", "deep-space-network"):
         assert f"](examples/observatory/README.md#{section})" in guide
     meta = json.loads((kit / "manifest.json").read_text())
@@ -108,6 +109,10 @@ def display_kit(work, version):
         assert "--check" in run(sys.executable, "-B", script, "--help", cwd=kit)
     assert "--offline" in run("./fcm", "dev", "--help", cwd=kit)
     graphics = meta["graphics"]
+    run("cc", "-std=c11", "-I", meta["include"], "-DFCM_CANVAS_LOGICAL_WIDTH=800",
+        "-DFCM_CANVAS_LOGICAL_HEIGHT=480", *graphics["sources"], root / "tests/stage.c",
+        *graphics["ldflags"], "-o", "stage", cwd=kit)
+    assert "PASS: stage" in run("./stage", cwd=kit)
     obs = Path("examples/observatory")
     project = json.loads((kit / obs / "fcm.json").read_text())
     run("cc", "-std=c11", "-O2", "-I", meta["include"], "-Iexamples/observatory",
@@ -152,6 +157,7 @@ def test(work):
     (work / "fcmcpux-starter").rename(app)
     sdk = app / "fcmcpux"
     info = json.loads((sdk / "manifest.json").read_text())
+    assert info["version"] == "0.4.0" and "recompile all stage users" in (app / "README.md").read_text()
     assert info["schema"] == 1 and info["project_license"] == "MIT"
     assert info["platform"] == "macOS" and info["minimum_macos"] and info["architectures"]
     assert info["canvas"] == {"pixels_per_unit": 1}
@@ -160,6 +166,13 @@ def test(work):
     assert info["terminal"]["patches_sha256"] == {
         p.name: sha256(p.read_bytes()).hexdigest() for p in (root / "tools/vterm").glob("*.patch")}
     assert (sdk / info["archive"]).read_bytes() == (build / "libfcmcpux_sdk.a").read_bytes()
+    # The wrapper and each engine member must agree with the archived ABI.
+    engine = {name: sha256((build / "vterm" / name).read_bytes()).hexdigest()
+              for name in ("vterm.h", "vterm_keycodes.h", "vterm_internal.h")}
+    for path in (build / "libfcmcpux_sdk.a.inputs", build / "terminal.d", *build.glob("vt-*.d")):
+        record = json.loads(path.read_text().splitlines()[-1].split("# fcm-inputs ")[1])
+        expected = {k: v for k, v in engine.items() if path.name != "terminal.d" or k != "vterm_internal.h"}
+        assert record["engine"] == expected, path
     assert not any(p.name.startswith(("fcmvt-", "compat-")) for p in
                    map(Path, run("ar", "t", sdk / info["archive"]).splitlines()))
     assert set(p.name for p in sdk.iterdir()) == {
@@ -209,9 +222,20 @@ def test(work):
 
     # The link contract works without Make, pkg-config or private headers.
     inc, lib = sdk / info["include"], sdk / info["archive"]
+    # A caller compiled before the stage grew must fail to link, even if
+    # it bypasses the application descriptor and calls just one function.
+    symbols = set(run("nm", "-gU", lib).split())
+    for name in ("begin", "advance", "cancel", "reuse", "reuse_contact", "region_at",
+                 "profile_at", "end", "button_at"):
+        assert f"_fcm_{name}_v3" in symbols and f"_fcm_{name}" not in symbols
+    assert f'Version: {info["version"]}\n' in (sdk / "lib/pkgconfig/fcmcpux.pc").read_text()
+    print("PASS: stage ABI 3 exports, kit versions and clean rebuild instructions")
     run("cc", "-std=c11", "-I", inc, root / "tests/terminal.c", lib, "-o", "terminal-test", cwd=work)
     assert "terminal checks, no PTY" in run("./terminal-test", cwd=work)
     print("PASS: shipping terminal profile from the packaged archive")
+    run("cc", "-std=c11", "-I", inc, root / "tests/stage.c", lib, "-lm", "-o", "stage-test", cwd=work)
+    assert "PASS: stage" in run("./stage-test", cwd=work)
+    print("PASS: stage input and Inspect in both extracted kits")
     for compiler, language, standard in (("cc", "c", "c11"), ("c++", "c++", "c++17")):
         diagnostic = run(compiler, "-x", language, "-std=" + standard, "-DNDEBUG", "-I", inc,
                          "-fsyntax-only", root / "tests/consumer.c", cwd=work, fails=True)

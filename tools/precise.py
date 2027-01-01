@@ -1,16 +1,17 @@
-"""Track applied patch contents and supplement Make 3.81 timestamps.
+"""Track applied patches and public headers and supplement Make 3.81 timestamps.
 
 Only existing build products matter. Normal Make rules handle missing
 files, new checkouts and edits crossing a second boundary. All project
 paths in the compiler depfiles are relative to the working directory.
 """
 from pathlib import Path
-import shlex
 import sys
+from headers import ENGINE_API, snapshot, verify
 
 config, clay, raylib, engine, fcmcpvterm, *products = map(Path, sys.argv[1:])
 build = config.parent
 stale = set()
+headers = snapshot()
 
 
 def check(target, inputs):
@@ -39,7 +40,7 @@ for name, checkout in (("vterm", engine), ("fcmcpvterm", fcmcpvterm)):
     for path in (build / name).glob("*"):
         if path.suffix not in (".c", ".h"):
             continue
-        parent = "include" if path.name == "vterm.h" else "src"
+        parent = "include" if path.name in ENGINE_API else "src"
         patch = Path("tools") / name / (path.name + ".patch")
         source = checkout / parent / path.name
         if patch.exists():
@@ -63,15 +64,19 @@ for name, source in (("libvterm.LICENSE", engine / "LICENSE"),
 for obj in products:  # Objects, then archives, then programs (dependency order).
     link = obj.suffix != ".o"
     dep = Path(str(obj) + ".inputs") if link else obj.with_suffix(".d")
-    if not dep.is_file():
-        if obj.is_file():
-            stale.add(obj)
+    if not obj.is_file():
         continue
-    if link:
+    if not dep.is_file():
+        stale.add(obj)
+        continue
+    if link and obj.name != "libfcmcpux_sdk.a":
         check(obj, map(Path, dep.read_text().splitlines()))
         continue
-    first = dep.read_text().replace("\\\n", " ").partition("\n")[0]
-    files = [Path(p) for p in shlex.split(first.partition(":")[2])]
+    try:
+        files, _ = verify(obj, dep, obj.read_bytes(), headers)
+    except (ValueError, KeyError, TypeError, FileNotFoundError):
+        stale.add(obj)
+        continue
     if obj.name in ("layout.o", "clay.o"):
         files.append(clay / "clay.h")
     check(obj, files)

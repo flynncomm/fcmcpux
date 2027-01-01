@@ -13,18 +13,29 @@ sidecar=
 case $kind in
     compile)
         sidecar=${target%.o}.d
-        "$@" -MMD -MP -MT "$target" -MF "$tmp/deps" -o "$out"
+        # A forced system include can set a guard before the project header
+        # opens. -MMD would then list only the skipped project header.
+        deps=-MMD
+        for flag do
+            case $flag in -include*|-imacros*|-Wp,*|@*) deps=-MD; break ;; esac
+        done
+        "$@" "$deps" -MP -MT "$target" -MF "$tmp/deps" -o "$out"
+        test -s "$tmp/deps"
+        python3 -B tools/headers.py record "$target" "$tmp/deps" "$out"
         ;;
-    link|archive)
+    link|archive|sdk-archive)
         # Make supplies a list of relative paths with no whitespace.
         sidecar=$target.inputs
         printf '%s\n' $1 > "$tmp/deps"
         shift
-        if test "$kind" = archive; then
+        if test "$kind" != link; then
             objects=$1
             shift
             # Always start empty: ar rcs alone retains obsolete members.
             ZERO_AR_DATE=1 "$@" rcs "$out" $objects
+            if test "$kind" = sdk-archive; then
+                python3 -B tools/headers.py archive "$target" "$tmp/deps" "$out"
+            fi
         else
             "$@" -o "$out"
         fi

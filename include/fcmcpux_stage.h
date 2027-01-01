@@ -9,7 +9,7 @@ extern "C" {
 
 /* Optional immediate-mode input and inspection. Zero-initialize one stage per
  * view. All pointers are borrowed. Labels and IDs must survive the frame. */
-enum { FCM_STAGE_REGIONS = 48, FCM_HIT = 1, FCM_PRESS = 2, FCM_RELEASE = 4 };
+enum { FCM_STAGE_REGIONS = 48, FCM_STAGE_ID_MAX = 255, FCM_HIT = 1, FCM_PRESS = 2, FCM_RELEASE = 4 };
 typedef struct {
     const char *id, *file;
     int line, x, y, w, h;
@@ -45,11 +45,26 @@ typedef struct {
     bool overflow;
     uint64_t started;
     uint32_t first_call;
-    uint32_t capture, selected_id;
+    bool capture, selected_id;
     float elapsed; /* Full finite frame interval for simulation clocks. */
     int previous_count;
     bool retained, reused;
+    /* Capture and Inspect are mutually exclusive. Never keep a borrowed
+     * name alive across frames just to identify the owner. */
+    char active_id[FCM_STAGE_ID_MAX + 1];
 } FcmStage;
+
+/* The stage is caller-allocated. Give every function that takes one a
+ * distinct link name so the linker rejects objects using the old layout. */
+#define fcm_begin         fcm_begin_v3
+#define fcm_advance       fcm_advance_v3
+#define fcm_cancel        fcm_cancel_v3
+#define fcm_reuse         fcm_reuse_v3
+#define fcm_reuse_contact fcm_reuse_contact_v3
+#define fcm_region_at     fcm_region_at_v3
+#define fcm_profile_at    fcm_profile_at_v3
+#define fcm_end           fcm_end_v3
+#define fcm_button_at     fcm_button_at_v3
 
 bool fcm_begin(FcmStage *s, FcmFrame frame, FcmInput input);
 /* Advance a caller-owned simulation clock by elapsed * speed unless paused.
@@ -67,7 +82,9 @@ bool fcm_reuse(FcmStage *s);
  * The app must still advance any time-dependent gesture state on reuse. */
 bool fcm_reuse_contact(FcmStage *s, const char *id);
 /* Each region measures the calls up to the next region or fcm_end. Use
- * stable unique names. FCM_HIT stays set on a drag beyond the original box.
+ * stable unique names of at most FCM_STAGE_ID_MAX bytes excluding the NUL.
+ * Longer region IDs or button labels set overflow and receive no events.
+ * FCM_HIT stays set on a drag beyond the original box.
  * The first matching region wins, including in Inspect mode. Inspect selects
  * that region without dispatching its gesture to the app. */
 int fcm_region_at(FcmStage *s, const char *id, int x, int y, int w, int h,

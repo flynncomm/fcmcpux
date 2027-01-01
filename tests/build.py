@@ -156,7 +156,8 @@ source = work / "Local engine"
 run("git", "init", "-q", "--object-format=sha256", source)
 (source / "LICENSE").write_text("pinned\n")
 (source / "include").mkdir()
-(source / "include/vterm.h").write_text("#define BASE 0\n")
+(source / "include/vterm.h").write_text('#define BASE 0\n#include "vterm_keycodes.h"\n')
+(source / "include/vterm_keycodes.h").write_text("/* local fixture */\n")
 (source / "src").mkdir()
 fixture = ('#include "vterm_internal.h"\nint fixture = BASE + EXTRA + 0;\n'
            '#ifdef FCM_VTERM_COMPAT\nint fixed_rows = 1;\n#endif\n')
@@ -191,10 +192,10 @@ for value, extra, base in ((1, 10, 100), (2, 10, 100), (2, 20, 100), (2, 20, 200
     run("make", "-j4", "BUILD=dev", "FCMCPVTERM_REV=" + pin, missing, "dev/fcmvt-state.o", "dev/compat-state.o")
     assert (work / "dev/fcmcpvterm/state.c").read_text() == fixture.replace("+ 0", f"+ {value}")
     assert (work / "dev/fcmcpvterm/vterm_internal.h").read_text() == internal.replace("EXTRA 0", f"EXTRA {extra}")
-    assert (work / "dev/fcmcpvterm/vterm.h").read_text() == f"#define BASE {base}\n"
+    assert (work / "dev/fcmcpvterm/vterm.h").read_text() == f'#define BASE {base}\n#include "vterm_keycodes.h"\n'
     assert (cached / "src/state.c").read_text() == fixture
     assert (cached / "src/vterm_internal.h").read_text() == internal
-    assert (cached / "include/vterm.h").read_text() == "#define BASE 0\n"
+    assert (cached / "include/vterm.h").read_text() == '#define BASE 0\n#include "vterm_keycodes.h"\n'
     objects.append((sha(work / "dev/fcmvt-state.o"), sha(work / "dev/compat-state.o")))
 assert objects[0] == objects[-1] and len({digest for pair in objects for digest in pair}) == 8
 for path, data in originals.items():
@@ -218,6 +219,147 @@ restore(shipping, old + b"\n")
 assert "changed during the build" in run("python3", "-B", "tools/sdk.py", "build", "build",
                                         "fixture", "", "pen.c", *paths, fails=True)
 restore(shipping, old)
+# Restored timestamps must not pair the current header with stale objects.
+# Also try SDK assembly directly, as if the edit happened after compilation.
+header = work / "include/fcmcpux_terminal.h"
+original = header.read_bytes()
+modified = original.replace(b"FCM_DEFAULT_BG = 32", b"FCM_DEFAULT_BG = 64")
+assert original != modified
+stamp = header.stat().st_mtime_ns
+package = build / "fcmcpux-sdk.tar.gz"
+baseline = sha(package)
+unrelated = (build / "stage.o").stat().st_mtime_ns
+for data in (modified, original):
+    header.write_bytes(data)
+    os.utime(header, ns=(stamp, stamp))
+    assert "fcmcpux_terminal.h changed during the build" in run(
+        "python3", "-B", "tools/sdk.py", "build", "build", "fixture", "", "pen.c", *paths, fails=True)
+    # The loose dependency record now describes the new header, while
+    # the library still contains the old member. Direct assembly must fail.
+    run("make", "-j4", "build/terminal.o")
+    assert "fcmcpux_terminal.h changed during the build" in run(
+        "python3", "-B", "tools/sdk.py", "build", "build", "fixture", "", "pen.c", *paths, fails=True)
+    run("make", "-j4", "package")
+    assert (sha(package) == baseline) == (data == original)
+    assert (build / "stage.o").stat().st_mtime_ns == unrelated
+    run("tar", "-xzf", package)
+    sdk = work / "fcmcpux-starter/fcmcpux"
+    assert (sdk / "include" / header.name).read_bytes() == data
+    run("cc", "-std=c11", "-I", sdk / "include", "tests/terminal.c", sdk / "lib/libfcmcpux.a",
+        "-o", "header-test")
+    assert "terminal checks, no PTY" in run("./header-test")
+print("PASS: preserved header timestamps, packaged model and byte-identical restoration")
+
+
+def packaged_model(name, expected):
+    kit = work / name
+    run("tar", "-xzf", kit / package.name, "-C", kit)
+    extracted = kit / "fcmcpux-starter/fcmcpux"
+    assert (extracted / "include" / header.name).read_bytes() == expected
+    run("cc", "-std=c11", "-I", extracted / "include", "tests/terminal.c",
+        extracted / "lib/libfcmcpux.a", "-o", "header-test")
+    assert "terminal checks, no PTY" in run("./header-test")
+
+
+for name, flags in (("absolute", '-I"' + str(header.parent) + '"'), ("system", "-isystem include"),
+                    ("shadow", '-I"' + str(sdk / "include") + '"')):
+    command = ("make", "-j4", "BUILD=" + name, "CPPFLAGS=" + flags, "package")
+    if name != "shadow":
+        run(*command)
+        packaged_model(name, original)
+    restore(header, modified)
+    run(*command)
+    packaged_model(name, modified)
+    restore(header, original)
+    run(*command)
+    assert sha(work / name / package.name) == baseline
+print("PASS: absolute, system and earlier SDK include paths; extracted terminal model")
+
+# A quoted include can take precedence over -I. Reject a build using it.
+assert "unexpected public header" in run("make", "BUILD=quoted",
+    'CPPFLAGS=-iquote "' + str(sdk / "include") + '"', "quoted/terminal.o", fails=True)
+assert "missing compiler dependencies" in run("make", "BUILD=omitted",
+    "CPPFLAGS=-isystem omitted/public", "omitted/terminal.o", fails=True)
+print("PASS: shadowed and omitted dependencies fail closed")
+
+# A private header can change a wrapper's ABI without changing a public
+# header or the union of patches reported by the engine objects.
+other = work / "other"
+other.mkdir()
+for name in ("vterm.h", "vterm_internal.h", "vterm_keycodes.h"):
+    (other / name).write_text('#error "competing engine header"\n')
+run("make", "-j4", "BUILD=mixed", "CPPFLAGS=-Iother -iquote other", "package")
+assert sha(work / "mixed" / package.name) == baseline
+packaged_model("mixed", original)
+run("make", "-C", "mixed/fcmcpux-starter", "check")
+for obj in ("terminal", "vt-screen", "vt-state"):
+    deps = (work / "mixed" / (obj + ".d")).read_text().replace("\\\n", " ").splitlines()[0].split()
+    assert [d for d in deps if d.endswith("/vterm.h")] == ["mixed/vterm/vterm.h"]
+    assert [d for d in deps if d.endswith("/vterm_keycodes.h")] == ["mixed/vterm/vterm_keycodes.h"]
+# An explicitly included copy can override normal include search. Even an
+# identical copy must fail: it is outside the patch/dependency records.
+for name in ("vterm.h", "vterm_keycodes.h"):
+    shutil.copyfile(build / "vterm" / name, other / name)
+assert "unexpected engine header" in run("make", "BUILD=forced",
+    "CPPFLAGS=-include other/vterm.h", "forced/terminal.o", fails=True)
+assert "missing engine headers" in run("make", "BUILD=hidden",
+    f"CPPFLAGS=-isystem hidden/vterm -isystem {vt}/include", "hidden/terminal.o", fails=True)
+# Even if the regular header appears in the depfile, a forced system
+# header can define its guard and supply the declarations instead.
+shutil.copytree(other, work / "private/engine")
+for name in ("vterm.h", "vterm_keycodes.h"):
+    output = "guarded/terminal.o"
+    assert "unexpected engine header" in run("make", "BUILD=guarded",
+        "CPPFLAGS=-isystem private -include engine/" + name, output, fails=True)
+    assert not (work / output).exists()
+assert not (work / "forced/terminal.o").exists() and not (work / "hidden/terminal.o").exists()
+# A stale archive record must be rejected independently of the loose objects.
+record = build / "libfcmcpux_sdk.a.inputs"
+saved = record.read_bytes()
+digest = sha(build / "vterm/vterm.h").encode()
+assert saved.count(digest) == 1
+restore(record, saved.replace(digest, b"0"*64))
+assert "engine headers for" in run("python3", "-B", "tools/sdk.py", "build", "build",
+                                   "fixture", "", "pen.c", *paths, fails=True)
+run("make", "-j4", "package")
+assert sha(package) == baseline and digest in record.read_bytes()
+print("PASS: competing engine paths, forced includes, omitted dependencies and stale archive records")
+
+# Save a different original only during compilation; restore even the
+# timestamp before the compiler wrapper returns. The compiler must use
+# the same header copy as the build record and the extracted model.
+(work / "edit.py").write_text("""
+from pathlib import Path
+import os, subprocess, sys
+if "src/terminal.c" not in sys.argv:
+    os.execvp("cc", ["cc", *sys.argv[1:]])
+p = Path("include/fcmcpux_terminal.h")
+original, stamp = p.read_bytes(), p.stat().st_mtime_ns
+try:
+    p.write_bytes(original.replace(b"FCM_DEFAULT_BG = 32", b"FCM_DEFAULT_BG = 64"))
+    assert p.read_bytes() != original
+    subprocess.run(["cc", *sys.argv[1:]], check=True)
+    print("compiled during header edit")
+finally:
+    p.write_bytes(original)
+    os.utime(p, ns=(stamp, stamp))
+""")
+command = ("make", "-j4", "BUILD=window", "CC=python3 edit.py", "package")
+assert "compiled during header edit" in run(*command)
+packaged_model("window", original)
+assert " -c " not in run(*command)
+packaged_model("window", original)
+assert sha(work / "window" / package.name) == baseline
+print("PASS: edit during compilation, no-op package and extracted model")
+
+archive = build / "libfcmcpux_sdk.a"
+saved = sha(archive)
+restore(archive, (build / "libfcmcpux.a").read_bytes())
+assert "libfcmcpux_sdk.a changed during the build" in run(
+    "python3", "-B", "tools/sdk.py", "build", "build", "fixture", "", "pen.c", *paths, fails=True)
+run("make", "-j4", "package")
+assert sha(archive) == saved and sha(package) == baseline
+print("PASS: partial builds and replaced archives cannot use a newer object's record")
 run("git", "-C", cached, "update-index", "--skip-worktree", "LICENSE")
 (cached / "LICENSE").write_text("edited\n")
 assert "Unverified dependency" in run(*verify_local, missing, fails=True)
@@ -242,6 +384,11 @@ assert baseline != original
 packages = []
 for data in (original, baseline, original):
     restore(patch, data)
+    if packages:
+        run("make", "-j4", "build/vt-state.o")
+        names = " ".join(p.stem for p in patch.parent.glob("*.patch"))
+        assert "terminal patches for" in run("python3", "-B", "tools/sdk.py", "build",
+            "build", "fixture", "", names, *paths, fails=True)
     run("make", "-j4", "package")
     package = build / "fcmcpux-sdk.tar.gz"
     with tarfile.open(package) as tar:
@@ -310,6 +457,11 @@ print("PASS: hidden index edits, ignored extras and linked checkouts rejected; c
 marker, = build.glob(".config-*")
 run("make", "CC=false", "build/row.o", fails=True)
 assert marker.exists() and sha(build / "row.o") == default["row.o"]
+# A compiler wrapper may exit successfully but omit its dependency list.
+before = sha(build / "row.d")
+run("sh", "tools/produce.sh", "build/row.o", "compile", sys.executable, "-c",
+    "import sys; open(sys.argv[-1], 'wb').write(b'incomplete')", fails=True)
+assert sha(build / "row.o") == default["row.o"] and sha(build / "row.d") == before
 # Exercise patch failure in a separate tree; it should preserve both
 # the previous generated file and its applied input.
 run("make", "BUILD=invalid", "invalid/vterm/pen.c")
@@ -355,7 +507,8 @@ for path, target in ((Path("include/fcmcpux_display.h"), "display.o"),
                       (ray / "src/external/glfw/src/cocoa_window.m", "ray-rglfw.o"),
                       (Path("tools/glfw/cocoa_window.m.patch"), "ray-rglfw.o"),
                       (Path("examples/composition.h"), "type.o"),
-                     (vt / "LICENSE", "libvterm.LICENSE"),
+                      (vt / "LICENSE", "libvterm.LICENSE"),
+                      (vt / "include/vterm_keycodes.h", "terminal.o"),
                      (ray / "LICENSE", "raylib.LICENSE"),
                      (ray / "src/external/glfw/LICENSE.md", "glfw.LICENSE"),
                      (clay / "LICENSE.md", "clay.LICENSE"),

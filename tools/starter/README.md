@@ -93,6 +93,12 @@ first scalar. See `fcmcpux/include/fcmcpux_terminal.h` for the full contract.
 
 ## Bundle and upgrade
 
+**SDK 0.4.0:** clean and recompile all stage users, including the host and
+app. `FcmStage` grew to store the active region name. `APP_ABI` is now 3;
+stage functions use versioned link names. Rebuild with matching headers
+and archive. Region IDs and button labels can contain up to 255 bytes
+before the terminating NUL. Longer names set `overflow` and receive no events.
+
 The default deployment target comes from `FCMCPUX_MINIMUM_MACOS` in
 `fcmcpux/fcmcpux.mk`. You can set `MACOSX_DEPLOYMENT_TARGET` to a newer
 minimum. Each `make bundle` replaces the entire local `Console.app` after

@@ -48,6 +48,12 @@ int main(void)
     FcmInput input={{0,0,false},0,false,false,-1,-1};
     assert(fcm_begin(&stage,panel.frame,input));
     assert(fcm_application_valid(&fcm_app));
+    FcmApplication old=fcm_app;
+    old.abi=2;
+    assert(!fcm_application_valid(&old));
+    old.abi=APP_ABI;
+    --old.stage_size;
+    assert(!fcm_application_valid(&old));
     int state=0;
     fcm_app.frame(&stage,&state,NULL);
     fcm_end(&stage);

@@ -10,7 +10,7 @@ extern "C" {
 /* Shared by Studio and the native Android adapter. Persistent state starts
  * zeroed and must be self-contained. Increment schema when changing its
  * meaning. The optional weather adapter is opaque to ordinary applications. */
-enum { APP_ABI = 2, FCM_APP_STATE_LIMIT = 262144 };
+enum { APP_ABI = 3, FCM_APP_STATE_LIMIT = 262144 };
 struct Weather;
 typedef struct {
     unsigned abi, schema;

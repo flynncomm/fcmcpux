@@ -265,6 +265,15 @@ so removed members disappear. Changing the toolchain, SDK or flags retires
 previous objects and binaries under `build/previous.*`. Beside each patched
 source the build records the exact input in an `.applied` file. Changing or
 restoring a patch rebuilds its consumers even with an older timestamp.
+The compiler reads a copy of the public headers in `$(BUILD)/public`.
+Each `.d` file records the object digest and the public headers it used.
+The terminal wrapper and engine objects also record the private headers
+selected by their build profile. Those paths take precedence over `CPPFLAGS`;
+an unexpected or missing engine header stops compilation.
+Restoring a header with its old timestamp rebuilds its consumers. The SDK
+archive records its own digest, header digests and linked patches at creation. Assembly
+checks the bytes going into the kit against that record, even after a
+partial rebuild. A missing or shadowed SDK header dependency stops the build.
 Development-only patch edits leave the shipping objects in place. Use separate
 `BUILD` directories for concurrent configurations. Project and `APP` paths
 can contain spaces; use a relative `BUILD`
@@ -416,7 +425,8 @@ run separately. Reserve `make check-desktop` for a focused 2× desktop.
 | `make -j4 check-sdk` | Verify the display source kit, macOS starter archive, native linkage, local app signing and safe SDK updates. No window or PTY. |
 | `make test-display` | Check packets, touch, capture, rotated and padded buffers, overlays and P4 recovery after a damaged command. No board or downloads. |
 | `make test-tools` | Check backup drive selection, copy verification, gazetteer retries and catalog string packing with offline fixtures. No research data or external drive needed. |
-| `make test-canvas test-studio` | Test the optional canvas, widgets, Observatory, input ownership, delayed USB replies, tile updates, live recompilation, inspection and deterministic replay. No phone or browser. |
+| `make test-stage` | Check contact capture, drag, release, frame reuse and Inspect on centered and scaled viewports. No desktop dependencies. |
+| `make test-canvas test-studio` | Test the optional canvas, widgets, Observatory, input ownership, delayed USB replies, tile updates, live recompilation, inspection and deterministic replay. Includes `test-stage`. No phone or browser. |
 | `make -j4 check strict desktop-tests` | Run headless tests and strict Apple Clang checks; build the window tests without launching them. |
 | `make -j4 check-desktop` | Run the headless and window suites in sequence on a 2× Mac. Keep each window focused. The fault tests deliberately log initialization errors. |
 | `make smoke-input` | Check Cocoa composition and marked pixels at 1× and 2×, 201 reference key cases, 32 foreground colors, clipboard fixtures, directory navigation, measurement, refresh and labels. No shell. |
@@ -506,6 +516,10 @@ the same path for a fresh comparison.
 file. `make -j4 check-sdk` also unpacks it outside the checkout, compiles
 C and C++ consumers, moves the signed app and tests upgrades. Share the files
 from that `BUILD`. The packages in `dist/` are separate snapshots.
+For both kits, the build keeps a hard link to the previous archive until
+the new checksum is in place. If the checksum rename fails, the build
+restores the previous archive. The two renames are separate operations:
+wait for packaging to finish and verify the checksum before sharing.
 The SDK requires a 1:1 canvas. Use a separate `BUILD` for
 `FCM_CANVAS_2X` and adaptive Observatory builds. Successful
 main-branch CI builds save the pair as a workflow artifact. From a directory
@@ -537,9 +551,13 @@ save the old archive for rollback. You can also swap in the `fcmcpux/`
 folder from a trusted package. Updates leave your app's `Makefile`,
 `Info.plist` and sources alone.
 
-SDK 0.3.2 fixes terminal wrapping, combining marks and scrollback colors.
-Relink to pick up those changes. When upgrading from before 0.3.1, also
-recompile against the new headers: `FcmStage` and `FcmTermView` grew.
+**Upgrading to SDK 0.4.0:** clean and recompile all stage users, including
+both the host and the app. `FcmStage` grew to hold the exact active name.
+`APP_ABI` is now 3. Functions taking a stage use versioned link names;
+use the same headers in every object and relink. Region IDs and button
+labels can use up to `FCM_STAGE_ID_MAX` (255) bytes plus the terminator.
+Longer names set `overflow` and receive no events. When upgrading from
+before 0.3.1, also recompile users of `FcmTermView`.
 Existing starter projects can copy the `bundle`
 recipe and deployment settings from `tools/starter/Makefile` to pick up
 the new packaging behavior.
@@ -848,6 +866,8 @@ The locally signed `Console.app` totaled 1,253,244 bytes including licenses.
 The portable display, canvas and stage use caller-owned storage and make
 no heap allocations. On this build `sizeof(FcmDisplay)` was 64 bytes and
 `sizeof(FcmStage)` was 2,464 bytes, including its 56-byte `FcmCanvas`.
+With exact contact names in this checkout, the arm64 Mac measurement
+is 2,720 bytes per stage, including the same 56-byte canvas.
 Budget separately for pixels: a tightly packed RGB565 frame takes two
 bytes per pixel, or 768,000 bytes at 800 × 480 and 1,296,000 at 1200 × 540.
 

@@ -4,7 +4,7 @@
 void fcm_cancel(FcmStage *s)
 {
     if (!s) return;
-    s->capture = 0;
+    s->capture = false;
     s->input.touch.pressed = false;
     s->retained = false;
 }
@@ -26,11 +26,11 @@ bool fcm_begin(FcmStage *s, FcmFrame frame, FcmInput input)
     if (input.seconds > .1f) input.seconds = .1f;
     s->previous = s->input.touch;
     s->input = input;
-    if (!s->previous.pressed || s->inspecting) s->capture = 0;
+    if (!s->previous.pressed || s->inspecting) s->capture = false;
     s->count = 0;
     s->overflow = false;
     s->selected = 0;
-    if (!s->inspecting || (input.touch.pressed && !s->previous.pressed)) s->selected_id = 0;
+    if (!s->inspecting || (input.touch.pressed && !s->previous.pressed)) s->selected_id = false;
     return true;
 }
 
@@ -66,18 +66,18 @@ static void finish(FcmStage *s)
     if (s->clock_ns) r->ns = s->clock_ns() - s->started;
 }
 
-static uint32_t identity(const char *id)
+static bool matches(const FcmStage *s, const char *id)
 {
-    uint32_t key = 2166136261u;
-    while (*id) key = (key ^ (unsigned char)*id++) * 16777619u;
-    return key ? key : 1;
+    for (int i = 0; i <= FCM_STAGE_ID_MAX && id[i] == s->active_id[i]; ++i)
+        if (!id[i]) return true;
+    return false;
 }
 
 bool fcm_reuse_contact(FcmStage *s, const char *id)
 {
     return s && id && s->previous.pressed && s->input.touch.pressed &&
            s->previous.x==s->input.touch.x && s->previous.y==s->input.touch.y &&
-           s->capture==identity(id) && reuse(s);
+           s->capture && matches(s, id) && reuse(s);
 }
 
 static bool start(FcmStage *s, FcmRegion region)
@@ -99,19 +99,23 @@ void fcm_profile_at(FcmStage *s, const char *id, const char *file, int line)
 int fcm_region_at(FcmStage *s, const char *id, int x, int y, int w, int h,
                   const char *file, int line)
 {
-    if (w <= 0 || h <= 0 || !start(s,(FcmRegion){id,file,line,x,y,w,h,0,0})) return 0;
-    FcmStageTouch t = s->input.touch;
-    uint32_t key = identity(id);
-    if (t.pressed && !s->previous.pressed && t.x >= x && t.y >= y &&
-        t.x < (int64_t)x + w && t.y < (int64_t)y + h) {
-        if (s->inspecting) {
-            if (!s->selected_id) s->selected_id = key;
-        }
-        else if (!s->capture) s->capture = key;
+    if (w <= 0 || h <= 0 || !id) return 0;
+    int length = 0;
+    while (id[length]) {
+        if (length == FCM_STAGE_ID_MAX) { s->overflow = true; return 0; }
+        ++length;
     }
-    if (s->selected_id == key) s->selected = s->count;
-    if (s->capture != key) return 0;
-    if (!t.pressed) { s->capture = 0; return FCM_RELEASE; }
+    if (!start(s,(FcmRegion){id,file,line,x,y,w,h,0,0})) return 0;
+    FcmStageTouch t = s->input.touch;
+    if (!s->capture && !s->selected_id && t.pressed && !s->previous.pressed &&
+        t.x >= x && t.y >= y && t.x < (int64_t)x + w && t.y < (int64_t)y + h) {
+        for (int i = 0; i <= length; ++i) s->active_id[i] = id[i];
+        s->selected_id = s->inspecting;
+        s->capture = !s->inspecting;
+    }
+    if ((!s->capture && !s->selected_id) || !matches(s, id)) return 0;
+    if (s->selected_id) { s->selected = s->count; return 0; }
+    if (!t.pressed) { s->capture = false; return FCM_RELEASE; }
     return FCM_HIT | (s->previous.pressed ? 0 : FCM_PRESS);
 }
 
@@ -119,10 +123,10 @@ void fcm_end(FcmStage *s)
 {
     if (s->reused) return;
     finish(s);
-    if (!s->selected) s->selected_id = 0;
+    if (!s->selected) s->selected_id = false;
     if (!s->inspecting) return;
     FcmCanvas *c = &s->canvas;
-    fcm_clip(c, 0, 0, c->frame.width, c->frame.height);
+    fcm_reset_clip(c);
     for (int i = 0; i < s->count; ++i) {
         const FcmRegion *r = &s->regions[i];
         if (!r->w) continue; /* Timing only. */

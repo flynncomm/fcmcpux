@@ -47,8 +47,10 @@ typedef struct {
 enum { FCM_TRON, FCM_PHOSPHOR, FCM_APOLLO, FCM_OBSIDIAN, FCM_BLUEPRINT, FCM_THEME_COUNT };
 const FcmTheme *fcm_theme(unsigned index);
 bool fcm_canvas(FcmCanvas *c, FcmFrame frame);
-/* Replaces the clip. Use (0, 0, width, height) to restore the full frame. */
+/* Replace the clip with a rectangle in logical coordinates. */
 void fcm_clip(FcmCanvas *c, int x, int y, int width, int height);
+/* Restore the full physical frame, including centered or shifted margins. */
+void fcm_reset_clip(FcmCanvas *c);
 uint16_t fcm_rgb565(uint32_t rgb);
 uint32_t fcm_mix(uint32_t a, uint32_t b, float fraction);
 void fcm_dot(FcmCanvas *c, int x, int y, uint32_t rgb, float opacity);

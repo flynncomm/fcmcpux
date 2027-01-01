@@ -36,7 +36,8 @@ bool fcm_canvas(FcmCanvas *c, FcmFrame f)
     if (!c || !f.pixels || !cols || !rows || f.stride < cols || f.capacity < cols ||
         f.capacity > SIZE_MAX / sizeof(uint16_t) || rows - 1 > (f.capacity - cols) / f.stride)
         return false;
-    *c = (FcmCanvas){.frame = f, .right = f.width, .bottom = f.height};
+    *c = (FcmCanvas){.frame = f};
+    fcm_reset_clip(c);
     return true;
 }
 
@@ -51,6 +52,13 @@ void fcm_clip(FcmCanvas *c, int x, int y, int w, int h)
     c->top = clamp(EDGE(y), 0, c->frame.height);
     c->right = clamp(ORIGIN + EDGE((int64_t)x + w), c->left, c->frame.width);
     c->bottom = clamp(EDGE((int64_t)y + h), c->top, c->frame.height);
+}
+
+void fcm_reset_clip(FcmCanvas *c)
+{
+    c->left = c->top = 0;
+    c->right = c->frame.width;
+    c->bottom = c->frame.height;
 }
 
 uint16_t fcm_rgb565(uint32_t rgb)

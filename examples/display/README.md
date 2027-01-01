@@ -36,6 +36,14 @@ The top-level `make` targets, desktop terminal and macOS btop host require
 the full FCMCPUx checkout. `manifest.json` lists the display and graphics
 sources and the data notices to keep when redistributing them.
 
+**Kit 0.4.0:** clean and recompile all stage users, including the host and
+app. `FcmStage` grew to store the active region name. `APP_ABI` is now 3
+and stage functions have versioned link names. Use the same headers and
+canvas settings for all objects. Region IDs and button labels accept up to
+255 bytes before the terminating NUL. Longer names set `overflow` and
+receive no events. `fcm_clip` takes logical coordinates; call
+`fcm_reset_clip` to restore the entire physical frame at any scale.
+
 ## Studio and Observatory
 
 For the standalone Android app, follow the

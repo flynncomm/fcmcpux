@@ -2,7 +2,7 @@ CC ?= cc
 CFLAGS ?= -O2
 BUILD ?= build
 APP ?= $(BUILD)/my-console
-SDK_VERSION := 0.3.2
+SDK_VERSION := 0.4.0
 .DELETE_ON_ERROR:
 
 # Fetch exact revisions into a project-local checkout. No system installation.
@@ -29,15 +29,18 @@ FCMVT_LIB := $(BUILD)/libfcmcpux_fcmcpvterm.a
 COMPAT_OBJS := $(patsubst $(BUILD)/fcmvt-%,$(BUILD)/compat-%,$(FCMVT_OBJS))
 COMPAT_LIB := $(BUILD)/libfcmcpux_fcmcpvterm_compat.a
 FCMVT_DIR := $(BUILD)/fcmcpvterm
-FCMVT_INCLUDES := -I$(FCMVT_DIR) -I$(FCMVT)/include -I$(FCMVT)/src -UFCM_VTERM_COMPAT
-COMPAT_FLAGS := $(FCMVT_INCLUDES) -DFCM_VTERM_COMPAT
+FCMVT_INCLUDES := -I$(FCMVT_DIR) -I$(FCMVT)/include -I$(FCMVT)/src
+FCMVT_FLAGS := -UFCM_VTERM_COMPAT
+COMPAT_FLAGS := $(FCMVT_FLAGS) -DFCM_VTERM_COMPAT
 FCMVT_CHANGED := encoding.c parser.c pen.c screen.c state.c unicode.c vterm.c vterm_internal.h
 FCMVT_COPIED := $(filter-out $(FCMVT_CHANGED),$(patsubst $(BUILD)/fcmvt-%.o,%.c,$(FCMVT_OBJS)))
 VT_HARNESS := $(BUILD)/vterm-t-harness
 produce = sh tools/produce.sh $@
-compile = $(produce) compile $(CC) $(CPPFLAGS) $(CFLAGS)
-C11 = $(compile) -std=c11 -Wall -Wextra -Iinclude
-COMPILE = $(C11) -isystem $(CLAY) -I$(RAYLIB)
+# The selected engine's private headers precede caller-supplied include paths.
+compile = $(produce) compile $(CC) $(1) $(CPPFLAGS) $(CFLAGS)
+PUBLIC := $(BUILD)/public
+C11 = $(call compile,-I$(PUBLIC) $(1)) -std=c11 -Wall -Wextra
+COMPILE = $(call C11,$(1)) -isystem $(CLAY) -I$(RAYLIB)
 LIB := $(BUILD)/libfcmcpux.a
 CORE_OBJS := $(addprefix $(BUILD)/,layout.o clay.o row.o surface.o display.o canvas.o stage.o)
 SDK_LIB := $(BUILD)/libfcmcpux_sdk.a
@@ -124,12 +127,19 @@ $(RAYLIB)/../LICENSE $(RAYLIB)/external/glfw/LICENSE.md: $(RAYLIB)/raylib.h
 	@test -f $@
 $(RAYLIB)/raylib.h $(addprefix $(RAYLIB)/,rcore.c rshapes.c rtextures.c rtext.c rglfw.c rmodels.c raudio.c): | verify-raylib
 	@test -f $@
-$(VTERM)/include/vterm.h $(VTERM)/LICENSE $(VTERM)/t/harness.c $(VTERM)/t/run-test.pl \
+$(VTERM)/include/vterm.h $(VTERM)/include/vterm_keycodes.h $(VTERM)/LICENSE \
+    $(VTERM)/t/harness.c $(VTERM)/t/run-test.pl \
     $(addprefix $(VTERM)/src/,$(VT_CHANGED) $(VT_COPIED)): | verify-vterm
 	@test -f $@
 
 $(BUILD):
 	mkdir -p $@
+
+# All compilers in this invocation see the same copies, including when an
+# editor saves and restores an original while a translation unit is built.
+.PHONY: public-headers
+public-headers: | $(BUILD)
+	@python3 -B tools/headers.py prepare $(PUBLIC)
 
 # Load the example only for goals that compile it. A descriptor being
 # edited must not block unrelated SDK, terminal or display builds.
@@ -159,14 +169,15 @@ PROGRAMS := $(addprefix $(BUILD)/,test test-portable benchmark benchmark-portabl
  vterm-t-harness terminal-fcmcpvterm test-terminal-fcmcpvterm test-input-fcmcpvterm test-allocation-fcmcpvterm)
 OBJECTS += $(addsuffix .o,$(TEXT_TEST)) $(COMPAT_OBJS) $(BUILD)/compat-terminal.o \
            $(BUILD)/test-allocation-fcmcpvterm-compat.o $(BUILD)/compat-harness.o \
-           $(BUILD)/parity.o $(BUILD)/parity-compat.o
+           $(BUILD)/parity.o $(BUILD)/parity-compat.o \
+           $(BUILD)/test-stage.o $(BUILD)/adaptive-stage.o $(BUILD)/adaptive-canvas.o
 PROGRAMS += $(addprefix $(BUILD)/,terminal-fcmcpvterm-compat btop-host-fcmcpvterm-compat \
             test-terminal-fcmcpvterm-compat test-input-fcmcpvterm-compat test-allocation-fcmcpvterm-compat \
-            vterm-t-harness-compat parity parity-compat)
+            vterm-t-harness-compat parity parity-compat test-stage)
 LINKS := $(LIB) $(RAY) $(VT_LIB) $(TERM_LIB) $(FCMVT_LIB) $(COMPAT_LIB) $(SDK_LIB) $(PROGRAMS) $(TEXT_TEST)
 PRODUCTS := $(OBJECTS) $(LINKS)
-GENERATED := $(addprefix $(VT_DIR)/,vterm.h $(VT_CHANGED) $(VT_COPIED)) \
-             $(addprefix $(FCMVT_DIR)/,vterm.h $(FCMVT_CHANGED) $(FCMVT_COPIED)) \
+GENERATED := $(addprefix $(VT_DIR)/,vterm.h vterm_keycodes.h $(VT_CHANGED) $(VT_COPIED)) \
+             $(addprefix $(FCMVT_DIR)/,vterm.h vterm_keycodes.h $(FCMVT_CHANGED) $(FCMVT_COPIED)) \
              $(BUILD)/vterm-tests/harness.c $(BUILD)/raylib-third-party.txt \
              $(BUILD)/libvterm.LICENSE $(filter %.LICENSE,$(GRID)) \
              $(BUILD)/fcmcpvterm.LICENSE $(BUILD)/unicode.LICENSE \
@@ -250,7 +261,17 @@ $(BUILD)/benchmark-portable: $(BUILD)/benchmark.o $(BUILD)/row-portable.o
 	$(call link)
 
 # Portable displays also work in a cold checkout with no desktop dependencies.
-.PHONY: test-display demo-display display-kit test-canvas test-studio
+.PHONY: test-display demo-display display-kit test-canvas test-studio test-stage
+ADAPTIVE = $(C11) -UFCM_CANVAS_LOGICAL_WIDTH -UFCM_CANVAS_LOGICAL_HEIGHT \
+           -DFCM_CANVAS_LOGICAL_WIDTH=800 -DFCM_CANVAS_LOGICAL_HEIGHT=480
+$(BUILD)/test-stage.o: tests/stage.c | $(BUILD)
+	$(ADAPTIVE) -c $<
+$(BUILD)/adaptive-stage.o $(BUILD)/adaptive-canvas.o: $(BUILD)/adaptive-%.o: src/%.c | $(BUILD)
+	$(ADAPTIVE) -ffreestanding -c $<
+$(BUILD)/test-stage: $(BUILD)/test-stage.o $(BUILD)/adaptive-stage.o $(BUILD)/adaptive-canvas.o
+	$(call link,-lm)
+test-stage: $(BUILD)/test-stage
+	$<
 $(BUILD)/test-canvas.o: tests/canvas.c | $(BUILD)
 	$(C11) -Iexamples/observatory -c $<
 $(BUILD)/observatory.o: examples/observatory/app.c | $(BUILD)
@@ -259,7 +280,7 @@ $(OBSERVATORY_OBJECTS): $(BUILD)/obs-%.o: examples/observatory/%.c | $(BUILD)
 	$(C11) -c $<
 $(BUILD)/test-canvas: $(BUILD)/test-canvas.o $(BUILD)/observatory.o $(OBSERVATORY_OBJECTS) $(BUILD)/stage.o $(BUILD)/canvas.o
 	$(call link,-lm)
-test-canvas: $(BUILD)/test-canvas
+test-canvas: $(BUILD)/test-canvas test-stage
 	$<
 test-studio:
 	python3 -B tests/studio.py
@@ -298,7 +319,7 @@ $(BUILD)/vterm-tests/harness.c: $(VTERM)/t/harness.c $(VT_DIR)/vterm_internal.h 
 	mkdir -p $(dir $@)
 	$(produce) generate sed 's|#include "../src/vterm_internal.h"|#include "vterm_internal.h"|' $<
 $(BUILD)/vt-harness.o: $(BUILD)/vterm-tests/harness.c $(VT_DIR)/vterm.h $(VT_DIR)/vterm_internal.h | $(BUILD)
-	$(compile) -std=c99 $(VT_INCLUDES) -Wno-sign-compare -Wno-switch -c $<
+	$(call compile,$(VT_INCLUDES)) -std=c99 -Wno-sign-compare -Wno-switch -c $<
 $(VT_HARNESS): $(BUILD)/vt-harness.o $(VT_LIB)
 	$(call link)
 test-vterm: $(VT_HARNESS) $(VTERM)/t/run-test.pl
@@ -308,7 +329,11 @@ test-vterm: $(VT_HARNESS) $(VTERM)/t/run-test.pl
 # the same private header, including the wrapper and all engine objects.
 $(VT_DIR): | $(BUILD)
 	mkdir -p $@
-$(VT_DIR)/vterm.h: $(VTERM)/include/vterm.h tools/vterm/vterm.h.patch | $(VT_DIR)
+# vterm.h includes its key definitions by name. Keep the pair together so
+# a caller's -iquote path cannot substitute a different key enumeration.
+$(VT_DIR)/vterm_keycodes.h: $(VTERM)/include/vterm_keycodes.h | $(VT_DIR)
+	$(produce) copy $<
+$(VT_DIR)/vterm.h: $(VTERM)/include/vterm.h tools/vterm/vterm.h.patch | $(VT_DIR)/vterm_keycodes.h
 	$(produce) patch $< tools/vterm/vterm.h.patch
 $(addprefix $(VT_DIR)/,$(VT_CHANGED)): $(VT_DIR)/%: $(VTERM)/src/% tools/vterm/%.patch | $(VT_DIR)
 	$(produce) patch $< tools/vterm/$*.patch
@@ -317,11 +342,11 @@ $(addprefix $(VT_DIR)/,$(VT_CHANGED)): $(VT_DIR)/%: $(VTERM)/src/% tools/vterm/%
 $(addprefix $(VT_DIR)/,$(VT_COPIED)): $(VT_DIR)/%: $(VTERM)/src/% | $(VT_DIR)
 	$(produce) copy $<
 $(VTERM_OBJS): $(BUILD)/vt-%.o: $(VT_DIR)/%.c $(VT_DIR)/vterm.h $(VT_DIR)/vterm_internal.h | $(BUILD)
-	$(compile) -std=c99 $(VT_INCLUDES) -c $<
+	$(call compile,$(VT_INCLUDES)) -std=c99 -c $<
 $(VT_LIB): $(VTERM_OBJS) Makefile
 	$(archive)
 $(BUILD)/terminal.o: src/terminal.c $(VT_DIR)/vterm.h | $(BUILD)
-	$(COMPILE) $(VT_INCLUDES) -c $<
+	$(call C11,$(VT_INCLUDES)) -c $<
 $(TERM_LIB): $(BUILD)/terminal.o Makefile
 	$(archive)
 $(BUILD)/test-terminal.o: tests/terminal.c | $(BUILD)
@@ -334,21 +359,23 @@ $(BUILD)/test-terminal: $(BUILD)/test-terminal.o $(TERM_LIB) $(VT_LIB)
 .PHONY: verify-fcmcpvterm fcmcpvterm test-fcmcpvterm
 verify-fcmcpvterm:
 	sh tools/fetch.sh flynncomm-llc/fcmcpvterm $(FCMCPVTERM_REV) $(FCMVT) $(call quote,$(FCMCPVTERM))
-$(FCMVT)/include/vterm.h $(FCMVT)/LICENSE $(FCMVT)/data/unicode/LICENSE \
+$(FCMVT)/include/vterm.h $(FCMVT)/include/vterm_keycodes.h $(FCMVT)/LICENSE $(FCMVT)/data/unicode/LICENSE \
     $(addprefix $(FCMVT)/src/,$(FCMVT_CHANGED) $(FCMVT_COPIED)): | verify-fcmcpvterm
 	@test -f $@
 $(FCMVT_DIR): | $(BUILD)
 	mkdir -p $@
-$(FCMVT_DIR)/vterm.h: $(FCMVT)/include/vterm.h tools/fcmcpvterm/vterm.h.patch | $(FCMVT_DIR)
+$(FCMVT_DIR)/vterm_keycodes.h: $(FCMVT)/include/vterm_keycodes.h | $(FCMVT_DIR)
+	$(produce) copy $<
+$(FCMVT_DIR)/vterm.h: $(FCMVT)/include/vterm.h tools/fcmcpvterm/vterm.h.patch | $(FCMVT_DIR)/vterm_keycodes.h
 	$(produce) patch $< tools/fcmcpvterm/vterm.h.patch
 $(addprefix $(FCMVT_DIR)/,$(FCMVT_CHANGED)): $(FCMVT_DIR)/%: $(FCMVT)/src/% tools/fcmcpvterm/%.patch | $(FCMVT_DIR)
 	$(produce) patch $< tools/fcmcpvterm/$*.patch
 $(addprefix $(FCMVT_DIR)/,$(FCMVT_COPIED)): $(FCMVT_DIR)/%: $(FCMVT)/src/% | $(FCMVT_DIR)
 	$(produce) copy $<
 $(FCMVT_OBJS): $(BUILD)/fcmvt-%.o: $(FCMVT_DIR)/%.c $(FCMVT_DIR)/vterm_internal.h $(FCMVT_DIR)/vterm.h | $(BUILD)
-	$(compile) -std=c99 $(FCMVT_INCLUDES) -c $<
+	$(call compile,$(FCMVT_INCLUDES)) -std=c99 $(FCMVT_FLAGS) -c $<
 $(BUILD)/fcmvt-terminal.o: src/terminal.c $(FCMVT_DIR)/vterm.h | $(BUILD)
-	$(C11) $(FCMVT_INCLUDES) -c $<
+	$(call C11,$(FCMVT_INCLUDES)) $(FCMVT_FLAGS) -c $<
 $(FCMVT_LIB): $(BUILD)/fcmvt-terminal.o $(FCMVT_OBJS) Makefile | $(BUILD)/fcmcpvterm.LICENSE $(BUILD)/unicode.LICENSE
 	$(archive)
 $(BUILD)/fcmcpvterm.LICENSE: $(FCMVT)/LICENSE | $(BUILD)
@@ -356,7 +383,7 @@ $(BUILD)/fcmcpvterm.LICENSE: $(FCMVT)/LICENSE | $(BUILD)
 $(BUILD)/unicode.LICENSE: $(FCMVT)/data/unicode/LICENSE | $(BUILD)
 	$(produce) copy $<
 $(BUILD)/test-allocation-fcmcpvterm.o: tests/allocation.c $(FCMVT_DIR)/vterm.h | $(BUILD)
-	$(C11) -I. $(FCMVT_INCLUDES) -c $<
+	$(call C11,$(FCMVT_INCLUDES)) -I. $(FCMVT_FLAGS) -c $<
 $(BUILD)/test-allocation-fcmcpvterm: $(BUILD)/test-allocation-fcmcpvterm.o $(FCMVT_LIB)
 	$(call link)
 $(BUILD)/test-terminal-fcmcpvterm: $(BUILD)/test-terminal.o $(FCMVT_LIB)
@@ -376,13 +403,13 @@ fcmcpvterm: test-fcmcpvterm $(BUILD)/terminal-fcmcpvterm $(BUILD)/test-input-fcm
 # that sees an engine header with the profile selected by its archive.
 .PHONY: test-fcmcpvterm-compat fcmcpvterm-compat
 $(COMPAT_OBJS): $(BUILD)/compat-%.o: $(FCMVT_DIR)/%.c $(FCMVT_DIR)/vterm_internal.h $(FCMVT_DIR)/vterm.h | $(BUILD)
-	$(compile) -std=c99 $(COMPAT_FLAGS) -c $<
+	$(call compile,$(FCMVT_INCLUDES)) -std=c99 $(COMPAT_FLAGS) -c $<
 $(BUILD)/compat-terminal.o: src/terminal.c $(FCMVT_DIR)/vterm.h | $(BUILD)
-	$(C11) $(COMPAT_FLAGS) -c $<
+	$(call C11,$(FCMVT_INCLUDES)) $(COMPAT_FLAGS) -c $<
 $(COMPAT_LIB): $(BUILD)/compat-terminal.o $(COMPAT_OBJS) Makefile | $(BUILD)/fcmcpvterm.LICENSE $(BUILD)/unicode.LICENSE
 	$(archive)
 $(BUILD)/test-allocation-fcmcpvterm-compat.o: tests/allocation.c $(FCMVT_DIR)/vterm.h | $(BUILD)
-	$(C11) -I. $(COMPAT_FLAGS) -c $<
+	$(call C11,$(FCMVT_INCLUDES)) -I. $(COMPAT_FLAGS) -c $<
 $(BUILD)/test-allocation-fcmcpvterm-compat: $(BUILD)/test-allocation-fcmcpvterm-compat.o $(COMPAT_LIB)
 	$(call link)
 $(BUILD)/test-terminal-fcmcpvterm-compat: $(BUILD)/test-terminal.o $(COMPAT_LIB)
@@ -403,15 +430,15 @@ fcmcpvterm-compat: test-fcmcpvterm-compat $(BUILD)/terminal-fcmcpvterm-compat \
 .PHONY: compare-engines check-migration test-vterm-compat
 # Both runs use the same upstream harness and the same shipping expectations.
 $(BUILD)/compat-harness.o: $(BUILD)/vterm-tests/harness.c $(FCMVT_DIR)/vterm.h $(FCMVT_DIR)/vterm_internal.h | $(BUILD)
-	$(compile) -std=c99 $(COMPAT_FLAGS) -Wno-sign-compare -Wno-switch -c $<
+	$(call compile,$(FCMVT_INCLUDES)) -std=c99 $(COMPAT_FLAGS) -Wno-sign-compare -Wno-switch -c $<
 $(BUILD)/vterm-t-harness-compat: $(BUILD)/compat-harness.o $(COMPAT_LIB)
 	$(call link)
 test-vterm-compat: $(BUILD)/vterm-t-harness-compat $(VTERM)/t/run-test.pl
 	python3 -B tests/vterm.py "$(BUILD)" "$(VTERM)" --compat
 $(BUILD)/parity.o: tests/parity.c $(VT_DIR)/vterm_internal.h $(VT_DIR)/vterm.h | $(BUILD)
-	$(C11) $(VT_INCLUDES) -c $<
+	$(call C11,$(VT_INCLUDES)) -c $<
 $(BUILD)/parity-compat.o: tests/parity.c $(FCMVT_DIR)/vterm_internal.h $(FCMVT_DIR)/vterm.h | $(BUILD)
-	$(C11) $(COMPAT_FLAGS) -c $<
+	$(call C11,$(FCMVT_INCLUDES)) $(COMPAT_FLAGS) -c $<
 $(BUILD)/parity: $(BUILD)/parity.o $(TERM_LIB) $(VT_LIB)
 	$(call link)
 $(BUILD)/parity-compat: $(BUILD)/parity-compat.o $(COMPAT_LIB)
@@ -481,10 +508,10 @@ $(BUILD)/terminal: $(CONSOLE) $(TERM_LIB) $(VT_LIB) $(LIB) $(RAY) $(BUILD)/libvt
 .PHONY: sdk new update package check-sdk
 ifeq ($(shell uname -s),Darwin)
 .PHONY: sdk-profile
-sdk-profile:
-	@$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 -Iinclude -ffreestanding -fsyntax-only tools/sdk_profile.c
+sdk-profile: | public-headers
+	@$(CC) -I$(PUBLIC) $(CPPFLAGS) $(CFLAGS) -std=c11 -ffreestanding -fsyntax-only tools/sdk_profile.c
 $(SDK_LIB): $(CORE_OBJS) $(BUILD)/terminal.o $(VTERM_OBJS) $(RAY_OBJS) Makefile | sdk-profile
-	$(archive)
+	$(produce) sdk-archive $(inputs) '$(filter %.o,$^)' $(AR)
 sdk: $(SDK_LIB) $(NOTICES) $(BUILD)/libvterm.LICENSE $(RAYLIB)/raylib.h
 	@python3 -B tools/sdk.py build $(BUILD) $(SDK_VERSION) "$(PLATFORM_LIBS)" "vterm.h $(VT_CHANGED)" $(CHECKOUTS)
 else
@@ -506,7 +533,7 @@ ifeq ($(shell uname -s),Darwin)
     HOST_TESTS += $(BUILD)/test-session
 endif
 $(addsuffix .o,$(HOST_TESTS) $(WINDOW_TESTS)): $(BUILD)/test-%.o: tests/%.c
-	$(COMPILE) -I. -Iexamples $(VT_INCLUDES) -I$(RAYLIB)/external/glfw/include -c $<
+	$(call COMPILE,$(VT_INCLUDES)) -I. -Iexamples -I$(RAYLIB)/external/glfw/include -c $<
 $(BUILD)/test-allocation.o: $(VT_DIR)/vterm.h
 $(addsuffix .o,$(WINDOW_TESTS)): $(RAYLIB)/raylib.h
 $(HOST_TESTS): $(BUILD)/test-%: $(BUILD)/test-%.o $(TERM_LIB) $(VT_LIB) $(LIB)
@@ -577,21 +604,22 @@ check-desktop: check desktop-tests
 
 .PHONY: strict
 strict: $(VT_DIR)/vterm.h $(RAYLIB)/raylib.h $(CLAY)/clay.h
-	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only -std=c11 -Wall -Wextra -Werror \
+	$(CC) $(VT_INCLUDES) $(CPPFLAGS) $(CFLAGS) -fsyntax-only -std=c11 -Wall -Wextra -Werror \
 	    -pedantic-errors -Wformat=2 -Wshadow -Wstrict-prototypes -Wmissing-prototypes \
 	    -Wundef -Wcast-align -Wimplicit-int-conversion -Wimplicit-fallthrough \
 	    -Wshorten-64-to-32 -Wdouble-promotion -Wfloat-conversion -Iinclude -Iexamples \
 	    -isystem $(CLAY) -isystem $(RAYLIB) -isystem $(RAYLIB)/external/glfw/include \
-	    $(VT_INCLUDES) src/layout.c src/row.c src/terminal.c src/surface.c src/display.c \
+	    src/layout.c src/row.c src/terminal.c src/surface.c src/display.c \
 	    -Iexamples/observatory src/canvas.c src/stage.c examples/observatory/app.c \
 	    $(addprefix examples/observatory/,$(OBSERVATORY_SOURCES)) \
-	    tools/studio/worker.c tools/studio/starter.c tests/canvas.c \
+	    tools/studio/worker.c tools/studio/starter.c tests/canvas.c tests/stage.c \
 	    examples/*.c -Iexamples/display examples/display/demo.c examples/display/android/btop.c \
 	    tests/display.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) -fsyntax-only -std=c11 -pedantic-errors \
 	    -isystem $(CLAY) src/clay.c
 
 $(OBJECTS) $(GENERATED): $(CONFIG)
+$(OBJECTS): | public-headers
 ifneq ($(wildcard $(CONFIG)),)
     -include $(wildcard $(OBJECTS:.o=.d))
     # Recover after interruption between publishing a product and its inputs.
@@ -622,6 +650,7 @@ help:
 	    '  check-sdk       Test the package outside the source tree, without a display' \
 	    '  test-display    Check SPI, capture, overlays and S3 touch drawing offline' \
 	    '  test-canvas     Check graphics, input, Observatory and Studio tiles offline' \
+	    '  test-stage      Check contact routing and adaptive Inspect overlays offline' \
 	    '  test-studio     Check live C rebuilds, inspection and replay without a device' \
 	    '  test-tools      Check backup and gazetteer handling with offline fixtures' \
 	    '  ./fcm dev       Start Studio with Observatory; ./fcm devices lists USB targets' \
