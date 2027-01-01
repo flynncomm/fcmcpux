@@ -6,15 +6,16 @@
 +  unsigned int resize_padding : 1;
  } ScreenPen;
 
-@@ -312,5 +313,6 @@
+@@ -312,5 +313,7 @@
    int end = start;
    do {
 -    getcell(screen, row, end)->chars[0] = 0;
-+    /* Neither the old colors nor DECSCA apply to an abandoned half. */
-+    clearcell(screen, getcell(screen, row, end));
++    ScreenCell *cell = getcell(screen, row, end);
++    *cell = (ScreenCell){ .pen = { .fg = screen->pen.fg, .bg = screen->pen.bg,
++        .dwl = cell->pen.dwl, .dhl = cell->pen.dhl }};
      end++;
    } while(is_glyph_tail(screen, row, end));
-@@ -361,7 +363,6 @@
+@@ -361,7 +364,6 @@
  static void put_long_cluster(VTermScreen *screen, ScreenCell *cell, const uint32_t *chars)
  {
 -  if(!screen->state->mode.grapheme_clusters)
@@ -24,14 +25,14 @@
 +   * overflow storage. The inline array still has only six slots. */
    int len = 0;
    while(len < VTERM_MAX_CLUSTER_CHARS && chars[len])
-@@ -455,4 +456,6 @@
+@@ -455,4 +457,6 @@
      PEN_STYLES(X)
  #undef X
 +    .protected_cell = intcell->pen.protected_cell,
 +    .resize_padding = intcell->pen.resize_padding,
      .dwl = intcell->pen.dwl,
      .dhl = intcell->pen.dhl,
-@@ -502,4 +505,7 @@
+@@ -502,4 +506,7 @@
      cells[i].attrs.dim = 0;
      cells[i].attrs.overline = 0;
 +    cells[i].attrs.protected_cell = 0;
@@ -39,14 +40,14 @@
 +    cells[i].attrs.resize_padding = 0;
    }
  }
-@@ -514,5 +520,5 @@
+@@ -514,5 +521,5 @@
 
  /* Gives the scrollback a row of this many columns, with this many cells on it */
 -static void sb_pushline_from(VTermScreen *screen, const ScreenCell *cells, int count, int cols, bool continuation)
 +static void sb_pushline_from(VTermScreen *screen, const ScreenCell *cells, int count, int cols, VTermLineInfo info)
  {
    ScreenCell blank = { 0 };
-@@ -525,5 +531,6 @@
+@@ -525,5 +532,6 @@
        export_cell(screen, &blank, 0, screen->sb_buffer + col);
 
 -  sb_push(screen, screen->sb_buffer, cols, continuation);
@@ -54,7 +55,7 @@
 +  sb_push(screen, screen->sb_buffer, cols, info.continuation);
  }
 
-@@ -538,4 +545,10 @@
+@@ -538,4 +546,10 @@
 
    /* What is waiting to be reported is about the screen as it is now */
 +#ifdef FCM_VTERM_COMPAT
@@ -65,14 +66,14 @@
 +#endif
    if(screen->damage_merge != VTERM_DAMAGE_SCROLL)
      vterm_screen_flush_damage(screen);
-@@ -543,5 +556,5 @@
+@@ -543,5 +557,5 @@
    for(int row = 0; row < rows; row++)
      sb_pushline_from(screen, getcell(screen, row, 0), screen->cols, screen->cols,
 -        vterm_state_get_lineinfo(screen->state, row)->continuation);
 +        *vterm_state_get_lineinfo(screen->state, row));
  }
 
-@@ -620,8 +633,33 @@
+@@ -620,8 +634,33 @@
          if(kept)
            continue;
 +        VTermState *state = screen->state;
@@ -81,7 +82,7 @@
 +          state->combine_pos.row = -1;
 +          state->cluster.len = 0;
 +        }
-+        if(col == state->cols - 1 && row + 1 < state->rows) {
++        if(col == ROWWIDTH(state, row) - 1 && row + 1 < state->rows) {
 +          /* Reflow leaves one blank before a wide glyph. Fixed rows can
 +           * also end in a blank because a resize cropped a glyph, so
 +           * retain the original wrap reason across scrollback. */
@@ -97,7 +98,7 @@
 +          if(!edge->pen.protected_cell && !padding)
 +            state->lineinfo[row + 1].continuation = 0;
 +        }
-+        if(!row && !col && rect.end_col == state->cols)
++        if(!row && !col && rect.end_col >= ROWWIDTH(state, row))
 +          state->lineinfo[0].continuation = 0;
        }
 
@@ -106,20 +107,26 @@
 +        .resize_padding = selective && cell->pen.resize_padding,
          /* Only copy .fg and .bg; leave things like rv in reset state */
          .fg = screen->pen.fg,
-@@ -653,4 +691,12 @@
- {
+@@ -654,4 +693,18 @@
    VTermScreen *screen = user;
-+
-+  /* Only the cursor row of DECSEL/DECSED can be partial. Let the
-+   * selective loop see the complete glyph even at a cut margin. */
-+  if(selective && rect.end_row == rect.start_row + 1) {
+
++  /* Use the full glyph for the erase rendition and logical margin. */
++  if(rect.end_row == rect.start_row + 1 && rect.start_col < rect.end_col) {
++    VTermState *state = screen->state;
 +    rect.start_col = glyph_start(screen, rect.start_row, rect.start_col);
 +    while(is_glyph_tail(screen, rect.start_row, rect.end_col))
 +      rect.end_col++;
++    if(!selective && rect.end_col >= ROWWIDTH(state, rect.start_row)) {
++      if(rect.end_row < state->rows)
++        state->lineinfo[rect.end_row].continuation = 0;
++      if(!rect.start_row && !rect.start_col)
++        state->lineinfo[0].continuation = 0;
++    }
 +  }
-
++
    /* A glyph with only some of its cells in the rectangle is erased whole,
-@@ -794,8 +840,14 @@
+    * unless it is one that a selective erase keeps */
+@@ -794,8 +847,14 @@
 
    if(rect_contains(&rect, &screen->damaged)) {
 +#ifdef FCM_VTERM_COMPAT
@@ -134,14 +141,14 @@
 +#endif
      return 1;
    }
-@@ -1031,4 +1083,6 @@
+@@ -1031,4 +1090,6 @@
      PEN_STYLES(X)
  #undef X
 +    dst->pen.protected_cell = src->attrs.protected_cell;
 +    dst->pen.resize_padding = src->attrs.resize_padding;
      dst->pen.reverse ^= screen->global_reverse;
 
-@@ -1046,7 +1100,11 @@
+@@ -1046,7 +1107,11 @@
          dst[1].chars[1] = 0;
        }
 -      else
@@ -156,16 +163,71 @@
 +      }
      }
 
-@@ -1244,5 +1302,5 @@
+@@ -1128,5 +1193,6 @@
+  * is put after them. Otherwise rest is NULL, and the last row of the line has
+  * been taken already: it is the first *widthp cells of row, which has room for
+- * cols.
++ * cols. Its trailing blanks follow the text in the returned buffer.
++ * *blanksp counts them separately so they cannot add another row.
+  *
+  * *widthp becomes how many cells there are. *continuesp says whether there are
+@@ -1137,5 +1203,6 @@
+  * Returns NULL if there is no memory for any of it. Nothing has been taken from
+  * the scrollback then. */
+-static ScreenCell *pop_line(VTermScreen *screen, VTermScreenCell *row, int cols, const ScreenCell *rest, int *widthp, bool *continuesp)
++static ScreenCell *pop_line(VTermScreen *screen, VTermScreenCell *row, int cols, const ScreenCell *rest,
++    int *widthp, bool *continuesp, int *blanksp)
+ {
+   VTerm *vt = screen->vt;
+@@ -1183,7 +1250,10 @@
+     count = counts[i];
+
+-    if(i == 0 && !rest)
++    if(i == 0 && !rest) {
+       while(count > 0 && from[count - 1].chars[0] == 0)
+         count--;
++      *blanksp = counts[i] - count;
++      memcpy(&line[width + count], from + count, *blanksp * sizeof(line[0]));
++    }
+     else {
+       const ScreenCell *next = i > 0 ? from - counts[i - 1] : rest;
+@@ -1228,4 +1298,8 @@
+   if(info.doublewidth || info.doubleheight)
+     for(int col = 0; col < cols; col++) {
++      /* A DEC double-width line has no text in the physical right half. */
++      if(info.doublewidth && cols > 1 && col >= cols / 2)
++        to[col].pen = (ScreenPen){ .fg = screen->state->default_fg,
++            .bg = screen->state->default_bg };
+       to[col].pen.dwl = info.doublewidth;
+       to[col].pen.dhl = info.doubleheight;
+@@ -1233,4 +1307,15 @@
+ }
+
++/* Saved rows are padded with the terminal defaults, independent
++ * of the current rendition, just as in pop_fixed(). */
++static void pad_saved_row(const VTermScreen *screen, ScreenCell *to, int count, int cols, VTermLineInfo info)
++{
++  for(int col = count; col < cols; col++)
++    to[col].pen = (ScreenPen){
++      .fg = screen->state->default_fg, .bg = screen->state->default_bg,
++      .dwl = info.doublewidth, .dhl = info.doubleheight, .resize_padding = 1,
++    };
++}
++
+ static int max3(int a, int b, int c)
+ {
+@@ -1244,5 +1329,5 @@
    for(int done = 0; done < width; continuation = true) {
      int count = cells_on_row(&cells[done], width - done, cols);
 -    sb_pushline_from(screen, &cells[done], count, cols, continuation);
 +    sb_pushline_from(screen, &cells[done], count, cols, (VTermLineInfo){ .continuation = continuation });
      done += count;
    }
-@@ -1286,6 +1344,16 @@
+@@ -1286,12 +1371,21 @@
        /* The row is as wide as those here, or keeps to a row of its own */
        int room = info.doublewidth && cols > 1 ? cols / 2 : cols;
++      if(info.doublewidth && count > 1)
++        count /= 2;
 +#ifdef FCM_VTERM_COMPAT
 +      /* Cropping changes the row width, not its original line break. */
 +      info.continuation = continues;
@@ -174,13 +236,37 @@
        info.continuation = reflow && continues;
 +#endif
        fill_row(screen, to, NULL, import_row(screen, popped, count, to, room), cols, info);
-+#ifdef FCM_VTERM_COMPAT
-+      for(int col = count; col < cols; col++)
-+        to[col].pen.resize_padding = 1;
-+#endif
++      pad_saved_row(screen, to, count, cols, info);
        lineinfo[row--] = info;
        continue;
-@@ -1414,5 +1482,7 @@
+     }
+
+-    int width = count;
+-    ScreenCell *cells = pop_line(screen, popped, pop_cols, NULL, &width, &continues);
++    int width = count, blanks = 0;
++    ScreenCell *cells = pop_line(screen, popped, pop_cols, NULL, &width, &continues, &blanks);
+     if(!cells) {
+       sb_push(screen, popped, count, continues);
+@@ -1312,5 +1406,10 @@
+     for(int i = first < 0 ? 0 : first; i <= row; i++) {
+       int on_row = cells_on_row(&cells[done], width - done, cols);
+-      fill_row(screen, buffer[i], &cells[done], on_row, cols, info);
++      int filled = on_row;
++      if(i == row)
++        filled += blanks < cols - on_row ? blanks : cols - on_row;
++      fill_row(screen, buffer[i], &cells[done], filled, cols, info);
++      if(i == row)
++        pad_saved_row(screen, buffer[i], filled, cols, info);
+       lineinfo[i] = info;
+       lineinfo[i].continuation = i > first || continues;
+@@ -1406,5 +1505,5 @@
+     /* A line can have started above the screen. A double-width row is not run
+      * together with others: it has room for fewer cells than they do. */
+-    while(reflow && old_lineinfo && old_row > 0 && old_lineinfo[old_row].continuation &&
++    while(reflow && new_cols != old_cols && old_lineinfo && old_row > 0 && old_lineinfo[old_row].continuation &&
+           !old_lineinfo[old_row].doublewidth && !old_lineinfo[old_row - 1].doublewidth)
+       old_row--;
+@@ -1414,17 +1513,21 @@
      if(old_lineinfo) {
        info = old_lineinfo[old_row_start];
 +#ifndef FCM_VTERM_COMPAT
@@ -188,7 +274,39 @@
 +#endif
      }
 
-@@ -1473,5 +1543,11 @@
+     /* Whether each row keeps to a row of its own, and loses what that has no
+      * room for */
+-    bool cut = !reflow || info.doublewidth;
++    bool cut = !reflow || info.doublewidth || new_cols == old_cols;
+     int row_cells = info.doublewidth && new_cols > 1 ? new_cols / 2 : new_cols;
++    int old_room = info.doublewidth && old_cols > 1 ? old_cols / 2 : old_cols;
+
+     /* The cells of the line, and where in it the cursor is */
+     bool has_cursor = old_cursor.row >= old_row_start && old_cursor.row <= old_row_end;
+     int cursor_at = (old_cursor.row - old_row_start) * old_cols + old_cursor.col;
++    int last_width = line_popcount(old_buffer[old_row_end], old_room);
+     int width = join_rows(cells, &old_buffer[old_row_start], old_row_end - old_row_start + 1, old_cols,
+-        line_popcount(old_buffer[old_row_end], old_cols), &cursor_at);
++        last_width, &cursor_at);
+
+     if(!cut && old_cols == 1 && new_cols > 1)
+@@ -1440,5 +1543,5 @@
+       bool continues = true;
+       int screen_width = width;
+-      ScreenCell *line = pop_line(screen, popped, pop_cols, cells, &width, &continues);
++      ScreenCell *line = pop_line(screen, popped, pop_cols, cells, &width, &continues, NULL);
+
+       if(line) {
+@@ -1457,5 +1560,7 @@
+       /* A wide glyph that would keep only its first cell is emptied */
+       if(cells[row_cells].chars[0] == (uint32_t)-1)
+-        cells[row_cells - 1].chars[0] = 0;
++        cells[row_cells - 1] = (ScreenCell){ .pen = {
++          .fg = screen->state->default_fg, .bg = screen->state->default_bg,
++        }};
+       width = row_cells;
+     }
+@@ -1473,5 +1578,11 @@
      if(downwards > spare_rows)
        downwards = spare_rows;
 +    /* libvterm uses spare rows on the inactive primary screen even
@@ -200,23 +318,28 @@
 +#endif
        downwards = new_rows - 1 - new_cursor.row;
 
-@@ -1539,4 +1615,8 @@
+@@ -1539,4 +1650,13 @@
 
        fill_row(screen, to, &cells[done], count, new_cols, info);
-+#ifdef FCM_VTERM_COMPAT
-+      for(int col = count; col < new_cols; col++)
-+        to[col].pen.resize_padding = col >= old_cols || old_buffer[old_row_start][col].pen.resize_padding;
-+#endif
++      /* Carry the last row's trailing blanks without counting them as
++       * text in reflow. Only extra logical columns are resize padding. */
++      if(new_row == new_row_end) {
++        int col = count;
++        for(int src = last_width; col < row_cells && src < old_room; src++, col++)
++          to[col] = old_buffer[old_row_end][src];
++        for(; col < row_cells; col++)
++          to[col].pen.resize_padding = 1;
++      }
 
        /* The cursor can be beyond the end of the line, on its last row */
-@@ -1577,5 +1657,5 @@
+@@ -1577,5 +1697,5 @@
      for(int row = 0; row <= old_row; row++)
        sb_pushline_from(screen, old_buffer[row], old_cols, old_cols,
 -          old_lineinfo && old_lineinfo[row].continuation);
 +          old_lineinfo ? old_lineinfo[row] : (VTermLineInfo){ 0 });
      push_line(screen, cells, lost, new_cols, lost_continues);
    }
-@@ -1646,4 +1726,7 @@
+@@ -1646,4 +1766,7 @@
    vterm_allocator_free(screen->vt, screen->sb_buffer);
    screen->sb_buffer = sb_buffer;
 +  /* FCMCPUx can rewrap older history at this size without a push.

@@ -4,6 +4,7 @@
 #include "vterm_internal.h"
 #include "require_assert.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static void reply(const char *bytes, size_t count, void *user)
@@ -222,6 +223,14 @@ static void redraw(void)
         {2, 2, "中", 2, 2, "\rX\033[6n"},
         {4, 2, "\033[1\"qABC中\r\nD\r\nE", 8, 4, "\033[H\033[?2J\033[?2J"},
         {4, 2, "\033[1\"qAB中C", 8, 2, "\033[H\033[?2J\033[?2J"},
+        {8, 3, "\033#6abc", 8, 4, "xy\033[6n"},
+        {8, 2, "\033#6AB中\033[7;4m", 6, 3, "\033[1;3Hxy"},
+        {8, 2, "\033#6AB中\r\nC\r\nD\033[31;44m", 6, 3, "\033[1;3Hxy"},
+        {4, 2, "\033[1\"qAB\033[44m中\033[0mC", 3, 3, "\033[H\033[?2K"},
+        {4, 2, "AB中C", 4, 2, "\033[1;3H\033[4m\033[X"},
+        {4, 2, "A中B", 4, 2, "\033[3G\033[7m\033[X"},
+        {8, 3, "\033#6abcx", 8, 4, "y\033[6n"},
+        {6, 2, "AB中D", 6, 2, "\033#6xy"},
     };
     for (size_t i = 0; i < sizeof(cases)/sizeof(*cases); ++i) {
         FcmTerminal *t = fcm_terminal_create(cases[i].cols, cases[i].rows, reply, NULL);
@@ -241,8 +250,75 @@ static void redraw(void)
     }
 }
 
-int main(void)
+/* Compare mixed edits after every operation. Keep the stream local to this
+ * host: native integers and the padding-free public cell are much smaller
+ * than printing 13 million cells as text. */
+typedef struct { unsigned char bytes[64]; size_t used; } Replies;
+
+static void collect(const char *bytes, size_t count, void *user)
 {
+    Replies *r = user;
+    assert(count <= sizeof(r->bytes) - r->used);
+    memcpy(r->bytes + r->used, bytes, count);
+    r->used += count;
+}
+
+static void edits(int first, int count)
+{
+    static const char *const tokens[] = {
+        "a","b","c","1234567","/","A B","e\u0301","東京","中","a中b","界"," ",
+        "\r","\n","\r\n","\t","\b","\033[1G","\033[2G","\033[H","\033[2;3H","\033[1;2H",
+        "\033[A","\033[B","\033[C","\033[D","\033[2K","\033[K","\033[1K","\033[J","\033[2J",
+        "\033[@","\033[P","\033[X","\033[L","\033[M","\033[1S","\033[1T",
+        "\033[4h","\033[4l","\033[?7l","\033[?7h","\033[?25h","\033[?25l","\033[?5h","\033[?5l",
+        "\033[7m","\033[33;44m","\033[0m","\033[6n","\033[?1049h","\033[?1049l",
+        "café","🍋","äöü","ño","23:00","(a) ","[OK]","αβγ","ab中","ab中cd","ABC",
+        "\033[0m\r\n","\033[2G\033[P","\033[6G\033[@","\r\033[K","\033[1;1H東京","demo\r\n"
+    };
+    _Static_assert(sizeof(FcmCell) == 44 && sizeof(bool) == 1, "update the view comparison");
+    _Static_assert(sizeof(tokens) / sizeof(*tokens) == 69, "update the edit corpus");
+    uint32_t seed = 32703;
+    for (int i = 0; i < first * 32; ++i) seed = 1664525u * seed + 1013904223u;
+    for (int i = first; i < first + count; ++i) {
+        Replies replies = {0};
+        FcmTerminal *t = fcm_terminal_create(2 + i % 14, 2 + (i / 14) % 6, collect, &replies);
+        assert(t && fcm_terminal_view(t, true));
+        for (int step = 0; step < 32; ++step) {
+            seed = 1664525u * seed + 1013904223u;
+            unsigned k = seed >> 8;
+            if (k % 100 < 95) {
+                const char *text = tokens[k % (sizeof(tokens) / sizeof(*tokens))];
+                assert(fcm_terminal_feed(t, text, strlen(text)));
+            } else {
+                int z = (int)(k % 15);
+                if (z < 2) fcm_terminal_scroll(t, z ? -2 : 3);
+                else assert(fcm_terminal_resize(t, 2 + z, 2 + z % 5));
+            }
+            const FcmTermView *v = fcm_terminal_view(t, true);
+            assert(v);
+            size_t n = (size_t)v->rows * v->columns;
+            int32_t fields[] = {i, step, v->columns, v->rows, v->history, v->offset,
+                                v->alternate, v->cursor_row, v->cursor_col, (int32_t)replies.used};
+            fwrite(fields, sizeof fields, 1, stdout);
+            fwrite(replies.bytes, 1, replies.used, stdout);
+            fwrite(v->continuation, sizeof(bool), v->rows, stdout);
+            fwrite(v->ids, sizeof(*v->ids), n, stdout);
+            fwrite(v->cells, sizeof(*v->cells), n, stdout);
+            replies.used = 0;
+        }
+        fcm_terminal_destroy(t);
+    }
+}
+
+int main(int argc, char **argv)
+{
+    if (argc == 4 && !strcmp(argv[1], "--edits")) {
+        int first = atoi(argv[2]), count = atoi(argv[3]);
+        if (first < 0 || first >= 10000 || count < 1 || count > 10000 - first) return 2;
+        edits(first, count);
+        return fflush(stdout) || ferror(stdout);
+    }
+    if (argc != 1) return 2;
     for (uint32_t cp = 0; cp <= 0x10ffff; ++cp)
         putchar((vterm_unicode_width(cp) + 1) | (vterm_unicode_is_combining(cp) << 2));
     splits();

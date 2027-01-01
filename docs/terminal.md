@@ -101,7 +101,7 @@ The arguments below select the **expected behavior** in the test harness.
 | `test-terminal-fcmcpvterm` and `test-input-fcmcpvterm --copy-rows` | Modern build, shipping behavior (diagnostic only) |
 
 `make compare-engines` checks the linked engine symbols with `nm` and
-requires the first three rows to pass all 23 model groups and the copy
+requires the first three rows to pass all 26 model groups and the copy
 test. The last row tracks 11 groups with deliberate differences between
 profiles. Only that diagnostic row permits a marked mismatch. The
 command fails if the set changes, including when a difference disappears.
@@ -135,17 +135,28 @@ combining classification for U+0000 through U+10FFFF, then every observed
 cell, revision ID, cursor, wrap flag, history count, scroll offset, screen
 choice and reply for the same inputs. Any difference fails this gate.
 The runner also checks the shipping classification digest and an independent
-list of 3,916 view labels in order. It checks the shape of each row and cell,
+list of 4,082 view labels in order. It checks the shape of each row and cell,
 so identical omissions in both outputs can fail the gate. The comparisons
 cover split writes, redraws after each byte, repeated glyphs, work limits,
 cursor and mode reports, primary and alternate screen resizes, keys, paste
-and focus reports.
-They do not cover every terminal program or input stream.
+and focus reports. A second comparison runs 10,000 deterministic sequences
+of 32 mixed operations, including insertions, deletions, color changes,
+scrolling and resizes. It checks 320,000 views and 12,997,386 cells.
+The failure message gives the zero-based sequence and step. To replay one
+sequence, run each `parity` executable with `--edits INDEX 1`; the output
+is binary and intended for comparison on the same host. These tests do
+not cover every terminal program or input stream.
 
 When reviewing a new pin, check these cases in [the model tests](../tests/terminal.c):
 
 - `margins` and `boundaries`: occupied right margins, split accents, emoji
   clusters and widths with wrapping disabled.
+- `wide_edits`: preserve neighboring characters when an edit splits a wide
+  glyph. `wide_erase` checks the colors and decoration of both resulting
+  blanks. `erase_wrap` and the copy test check line breaks. `saved_cursor`
+  checks protection and colors on cropped live and restored rows.
+- `double_width`: preserve DEC double-width line geometry on height changes
+  and discard a glyph cut by its new right margin, including after scrollback.
 - `wrapped`, `repeat_glyphs` and `repeat_budget`: explicit line feeds,
   resizing, and whether REP can continue onto another row. The compatibility
   archive allows a burst of 16,384 units, charges glyph, insert-shift and

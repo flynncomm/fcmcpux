@@ -2,6 +2,7 @@
 from pathlib import Path
 import hashlib
 import re
+import struct
 import subprocess
 import sys
 
@@ -56,7 +57,8 @@ def observations():
             yield f"input/{mode}/{mods}"
     for i, steps in enumerate(((15, 13), (25, 9), (25, 12), (23, 8),
                                (14, 8), (23, 8), (19, 0), (7, 35), (17, 13), (3, 6),
-                               (17, 13), (11, 13))):
+                               (17, 13), (11, 13), (6, 6), (14, 8), (22, 8), (20, 8),
+                               (6, 13), (5, 11), (7, 5), (6, 5))):
         for step, length in enumerate(steps):
             for j in range(length):
                 yield f"redraw/{i}/{step}/{j}"
@@ -85,6 +87,32 @@ def check_inventory(records, profile):
                 sys.exit(f"{profile}: incomplete cell at {label}")
 
 
+def edit_parity(build):
+    # Bound peak memory while comparing all bytes, including per-cell IDs.
+    header = struct.Struct("=10i")
+    batch = 250
+    cells = 0
+    for first in range(0, 10000, batch):
+        a, b = (subprocess.check_output([build / name, "--edits", str(first), str(batch)], timeout=30)
+                for name in ("parity", "parity-compat"))
+        offset = 0
+        for trial in range(first, first + batch):
+            for step in range(32):
+                case, index, cols, rows, *_, replies = header.unpack_from(a, offset)
+                if (case, index) != (trial, step) or not (2 <= cols <= 16 and 2 <= rows <= 7 and 0 <= replies <= 64):
+                    sys.exit(f"Incomplete edit trace at sequence {trial}, step {step}")
+                cells += cols * rows
+                end = offset + header.size + replies + rows + cols * rows * (4 + 44)
+                if end > len(a) or a[offset:end] != b[offset:end]:
+                    sys.exit(f"Terminal edit mismatch at sequence {trial}, step {step} (zero-based)")
+                offset = end
+        if offset != len(a) or offset != len(b):
+            sys.exit(f"Unexpected edit trace length in batch {first}")
+    if cells != 12997386:
+        sys.exit(f"Mixed edit corpus changed: {cells:,} cells")
+    print(f"Parity: 10,000 mixed edit sequences, 320,000 terminal views with replies, {cells:,} cells")
+
+
 def parity(build):
     count = 0x110000
     check_engine(build / "parity", "shipping")
@@ -110,6 +138,7 @@ def parity(build):
             sys.exit(f"Terminal view mismatch: {a.split()[0].decode()}\n"
                      f"shipping: {a.decode()}\ncompatibility: {b.decode()}")
     print(f"Parity: {count:,} code points and {len(expected):,} terminal views with replies")
+    edit_parity(build)
 
 
 def run(build, strict):
@@ -118,7 +147,7 @@ def run(build, strict):
                 "cluster_history", "parser_security", "repeat_budget", "buffers", "wrapped",
                 "repeat_glyphs", "boundaries", "model", "inverse_colors", "backgrounds", "chunks",
                 "charsets", "reset_screens", "history", "protected_wraps", "combined_scalars",
-                "saved_cursor", "mode_reports"}
+                "saved_cursor", "mode_reports", "wide_edits", "wide_erase", "double_width"}
     if set(groups) != required or len(groups) != len(required):
         sys.exit("Missing or duplicate terminal groups")
     known = {"margins", "parser_security", "repeat_budget", "wrapped", "repeat_glyphs",

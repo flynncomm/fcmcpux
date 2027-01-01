@@ -303,6 +303,9 @@ static void reflow_history(FcmTerminal *t)
             row[used++] = line->cells[x];
         }
         if (!wraps) {
+            /* Preserve the final row's blank colors without wrapping them. */
+            for (int x = n; x < line->columns && used < columns; ++x)
+                row[used++] = line->cells[x];
             while (used < columns) row[used++] = space;
             save_line(t, columns, row, continuation, false);
             used = 0;
@@ -348,6 +351,9 @@ static int pop_fixed(int columns, VTermScreenCell *cells, void *user)
     bool continuation;
     int n = pop(columns, cells, &continuation, t);
     if (!n) return 0;
+    VTermScreenCellAttrs attrs = cells[0].attrs;
+    /* pop() already limited the physical width to the shorter row. */
+    if (attrs.dwl) n /= 2;
     const int restored = n;
     if (cells[n - 1].width == 2) --n;
     for (int x = n; x < columns; ++x) {
@@ -356,6 +362,9 @@ static int pop_fixed(int columns, VTermScreenCell *cells, void *user)
         cells[x].attrs.resize_padding = x >= restored;
     }
     cells[0].attrs.continuation = continuation;
+    cells[0].attrs.wrapped_early = attrs.wrapped_early;
+    cells[0].attrs.dwl = attrs.dwl;
+    cells[0].attrs.dhl = attrs.dhl;
     return 1;
 }
 #endif
@@ -614,8 +623,9 @@ const FcmTermView *fcm_terminal_view(FcmTerminal *t, bool blink_on)
             int i = y * v->columns + x;
             VTermScreenCell src = {0};
             if (line) {
-                src = x < line->columns ? line->cells[x] : blank();
-                if (x + 1 == v->columns && src.width == 2) src = blank();
+                int room = line->cells[0].attrs.dwl ? v->columns / 2 : v->columns;
+                src = x < line->columns && x < room ? line->cells[x] : blank();
+                if (x + 1 == room && src.width == 2) src = blank();
                 src.attrs.reverse ^= t->reversed;
             }
             else if (!vterm_screen_get_cell(t->screen, (VTermPos){row, x}, &src)) return NULL;

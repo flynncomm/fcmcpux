@@ -220,6 +220,43 @@ static void backgrounds(void)
     CHECK(!v->history && v->cells[0].chars[0] == 'X');
     for (int i = 0; i < 16; ++i) CHECK(!!(v->cells[i].style & FCM_DEFAULT_BG) == (i >= 12 || defaults[i]));
     fcm_terminal_destroy(t);
+    /* Trailing blanks belong to the row even when they contribute no text
+     * to reflow. Compare the explicit/default bit as well as both colors. */
+    const char *blanks[] = {
+        "x\033[44m\033[K\033[0m", "x\033[44m", "x\033[44m\033[2X\033[0m",
+        "x\033[7m", "x\033[?5h\033[44m\033[K\033[0m", "x\033[48;2;5;8;13m\033[K\033[0m",
+        "\033[44m\033[2K\033[0m", "\033#6x\033[44m\033[K\033[0m"
+    };
+    for (size_t i = 0; i < sizeof blanks / sizeof *blanks; ++i)
+        for (int alt = 0; alt < 2; ++alt) {
+            t = fcm_terminal_create(8, 3, write_bytes, &out);
+            CHECK(t);
+            if (alt) feed(t, "\033[?1049h");
+            feed(t, "\033[?25l");
+            FcmCell row[8];
+            memcpy(row, feed(t, blanks[i])->cells, sizeof row);
+            const int sizes[][2] = {{8,4}, {8,2}, {12,3}, {8,3}};
+            for (size_t j = 0; j < sizeof sizes / sizeof *sizes; ++j) {
+                CHECK(fcm_terminal_resize(t, sizes[j][0], sizes[j][1]));
+                v = feed(t, "");
+                int visible = blanks[i][0] == '\033' && blanks[i][1] == '#' ? 4 : 8;
+                CHECK(!memcmp(row, v->cells, (size_t)visible * sizeof *row));
+            }
+            fcm_terminal_destroy(t);
+        }
+    /* Restore a row saved at a different width, either during the width
+     * change or later. Only the columns beyond the saved row are new. */
+    for (int width = 3; width <= 9; ++width) for (int later = 0; later <= 1; ++later) {
+        t = fcm_terminal_create(6, 2, write_bytes, &out);
+        CHECK(t && feed(t, "X\033[44m\033[K\033[0m\r\nD\r\nE")->history == 1);
+        if (later) CHECK(fcm_terminal_resize(t, width, 2));
+        CHECK(fcm_terminal_resize(t, width, 3));
+        v = feed(t, "");
+        CHECK(!v->history && v->cells[0].chars[0] == 'X');
+        for (int x = 1; x < width; ++x)
+            CHECK(v->cells[x].bg == (x < 6 ? 0x747f80 : 0x05080d));
+        fcm_terminal_destroy(t);
+    }
     puts("PASS: default and explicit backgrounds, inverse, conceal, wide cells, alternate and history padding");
 }
 
@@ -320,6 +357,18 @@ static void erase_wrap(void)
         v = feed(t, "");
         CHECK(v->offset == 1 && !v->continuation[1]);
         CHECK(v->cells[0].chars[0] == 'a' && v->cells[6].chars[0] == 'N');
+        fcm_terminal_destroy(t);
+    }
+    /* The effective erase reaches the edge even when its argument only
+     * covers the lead. Check ECH, EL and ED on a protected glyph too. */
+    const char *cut[] = {"\033[3G\033[X", "\033[4G\033[X", "\033[3G\033[2X",
+                         "\033[3G\033[1K", "\033[3G\033[1J"};
+    for (size_t i = 0; i < sizeof cut / sizeof *cut; ++i) {
+        FcmTerminal *t = fcm_terminal_create(4, 2, write_bytes, &out);
+        CHECK(t && feed(t, "\033[1\"qAB中C\033[H")->continuation[1]);
+        const FcmTermView *v = feed(t, cut[i]);
+        CHECK(!v->continuation[1] && v->cells[4].chars[0] == 'C');
+        CHECK(!v->cells[2].chars[0] && !v->cells[3].chars[0]);
         fcm_terminal_destroy(t);
     }
 }
@@ -663,6 +712,141 @@ static void buffers(void)
     printf("PASS: %d primary/alternate resize and grow-back cases\n", cases);
 }
 
+static void wide_erase(void)
+{
+    Sink out = {0};
+    const int widths[] = {4, 6, 8, 12, 20, 40, 80, 145};
+    const char *glyphs[] = {"中", "語", "京", "界"};
+    const char *styles[] = {"4", "7", "9", "0", "1;4;7;44"};
+    int cases = 0;
+    for (size_t w = 0; w < sizeof widths / sizeof *widths; ++w)
+        for (size_t g = 0; g < sizeof glyphs / sizeof *glyphs; ++g)
+            for (size_t s = 0; s < sizeof styles / sizeof *styles; ++s)
+                for (int col = 2; col <= 3; ++col) {
+                    FcmTerminal *t = fcm_terminal_create(widths[w], 2, write_bytes, &out);
+                    char seq[64];
+                    snprintf(seq, sizeof seq, "A%sB\033[%dG\033[%sm", glyphs[g], col, styles[s]);
+                    CHECK(t && feed(t, seq)->cells[1].width == 2);
+                    const FcmCell *p = feed(t, "\033[X")->cells;
+                    CHECK(p[0].chars[0] == 'A' && p[3].chars[0] == 'B');
+                    for (int k = 1; k <= 2; ++k) {
+                        CHECK(!p[k].chars[0] && p[k].width == 1 && !p[k].underline);
+                        CHECK(p[k].style == (s == 4 ? 0 : FCM_DEFAULT_BG));
+                        CHECK(p[k].fg == 0xaacfd1 && p[k].bg == (s == 4 ? 0x747f80 : 0x05080d));
+                    }
+                    fcm_terminal_destroy(t);
+                    ++cases;
+                }
+    printf("PASS: %d partial erases with expected colors, decoration and neighbors\n", cases);
+}
+
+static void double_width(void)
+{
+    Sink out = {0};
+    /* A new rendition, vertical control or saved cursor can land on a
+     * shorter row without passing through the ordinary CSI movement path. */
+    const char *moves[] = {"", "\033[2;99H\033M", "\033[2;99H\033[A",
+                           "\033[2;99H\033[?6h\033[1;99H", "\0338"};
+    for (int w = 6; w <= 83; ++w)
+        for (int mode = 3; mode <= 6; ++mode) if (mode != 5)
+            for (size_t i = 0; i < sizeof moves / sizeof *moves; ++i) {
+                FcmTerminal *t = fcm_terminal_create(w, 3, write_bytes, &out);
+                char seq[96];
+                snprintf(seq, sizeof seq, "\033[1;99H\0337\033#%d%s\033[6n", mode, moves[i]);
+                CHECK(t);
+                const FcmTermView *v = feed(t, seq);
+                CHECK(v->cursor_row == 0 && v->cursor_col == w / 2 - 1);
+                snprintf(seq, sizeof seq, "\033[1;%dR", w / 2);
+                expect(&out, seq);
+                v = feed(t, "Z!");
+                CHECK(v->cells[w / 2 - 1].chars[0] == 'Z' && v->cells[w].chars[0] == '!');
+                fcm_terminal_destroy(t);
+            }
+    for (int w = 6; w <= 83; ++w) {
+        char seq[64];
+        snprintf(seq, sizeof seq, "\033#6%0*d", w / 2 - 1, 1);
+        FcmTerminal *t = fcm_terminal_create(w, 3, write_bytes, &out);
+        CHECK(t && feed(t, seq)->cursor_col == w / 2 - 1);
+        CHECK(fcm_terminal_resize(t, w, 4));
+        const FcmTermView *v = feed(t, "xy");
+        CHECK(v->cells[w / 2 - 1].chars[0] == 'x' && v->cells[w].chars[0] == 'y');
+        CHECK(v->continuation[1] && v->cursor_row == 1 && v->cursor_col == 1);
+        fcm_terminal_destroy(t);
+    }
+    for (int saved = 0; saved <= 1; ++saved) {
+        FcmTerminal *t = fcm_terminal_create(8, 2, write_bytes, &out);
+        CHECK(t && feed(t, "\033#6AB\033[44m中\033[0m")->cells[2].width == 2);
+        if (saved) CHECK(feed(t, "\r\nC\r\nD")->history == 1);
+        feed(t, "\033[31;44m");
+        CHECK(fcm_terminal_resize(t, 6, 3));
+        const FcmTermView *v = feed(t, "");
+        CHECK(!v->history && v->cells[1].chars[0] == 'B');
+        CHECK(!v->cells[2].chars[0] && v->cells[2].style == FCM_DEFAULT_BG);
+        CHECK(!v->cells[3].chars[0] && v->cells[3].width == 1);
+        for (int x = 2; x < 6; ++x)
+            CHECK(v->cells[x].style == FCM_DEFAULT_BG && v->cells[x].bg == 0x05080d);
+        v = feed(t, "\033[1;3Hxy");
+        CHECK(v->cells[2].chars[0] == 'x' && v->cells[6].chars[0] == 'y' && v->continuation[1]);
+        fcm_terminal_destroy(t);
+    }
+}
+
+static void wide_edits(void)
+{
+    Sink out = {0};
+    const int widths[] = {6, 8, 20, 80, 145};
+    const char *glyphs[] = {"中", "界", "東", "語"};
+    int cases = 0;
+    for (size_t w = 0; w < sizeof widths / sizeof *widths; ++w) {
+        int cols = widths[w], starts[] = {1, 2, cols - 3};
+        for (size_t g = 0; g < sizeof glyphs / sizeof *glyphs; ++g) {
+            for (size_t j = 0; j < sizeof starts / sizeof *starts; ++j) {
+                int col = starts[j];
+                char text[64];
+                int edit = snprintf(text, sizeof text, "\033[%dGa%sb", col, glyphs[g]);
+                int len = edit + snprintf(text + edit, sizeof text - edit, "\033[%dG\033[Pc", col + 1);
+                for (int mode = 0; mode < 3; ++mode) {
+                    FcmTerminal *t = fcm_terminal_create(cols, 3, write_bytes, &out);
+                    CHECK(t);
+                    if (mode == 0) feed(t, text);
+                    if (mode == 1) {
+                        for (int i = 0; i < len; ++i) {
+                            CHECK(fcm_terminal_feed(t, text + i, 1));
+                            CHECK(fcm_terminal_view(t, true));
+                        }
+                    }
+                    if (mode == 2) {
+                        CHECK(fcm_terminal_feed(t, text, edit));
+                        CHECK(fcm_terminal_feed(t, text + edit, len - edit - 1));
+                        const FcmCell *p = fcm_terminal_view(t, true)->cells + col - 1;
+                        CHECK(p[0].chars[0] == 'a' && !p[1].chars[0] && p[2].chars[0] == 'b');
+                        feed(t, "c");
+                    }
+                    const FcmCell *p = fcm_terminal_view(t, true)->cells + col - 1;
+                    CHECK(p[0].chars[0] == 'a' && p[1].chars[0] == 'c' && p[2].chars[0] == 'b');
+                    CHECK(p[0].width == 1 && p[1].width == 1 && p[2].width == 1);
+                    fcm_terminal_destroy(t);
+                    ++cases;
+                }
+            }
+        }
+    }
+    FcmTerminal *t = fcm_terminal_create(8, 3, write_bytes, &out);
+    CHECK(t);
+    /* The tail of 京 must never combine with the discarded lead of 東. */
+    const char *cuts[] = {"\033[P\033[P", "\033[2P", "\033[2X"};
+    for (size_t i = 0; i < sizeof cuts / sizeof *cuts; ++i) {
+        feed(t, "\r東京\033[2G");
+        const FcmCell *p = feed(t, cuts[i])->cells;
+        for (int k = 0; k < 4; ++k) CHECK(!p[k].chars[0] && p[k].width == 1);
+    }
+    const FcmCell *p = feed(t, "\ra中b\033[3G\033[44m\033[@")->cells;
+    CHECK(p[0].chars[0] == 'a' && !p[1].chars[0] && p[1].bg == 0x747f80);
+    CHECK(!p[2].chars[0] && !p[3].chars[0] && p[4].chars[0] == 'b');
+    fcm_terminal_destroy(t);
+    printf("PASS: %d wide edits, adjacent glyph deletion, erase and insertion\n", cases);
+}
+
 static void boundaries(void)
 {
     Sink out = {0};
@@ -801,10 +985,41 @@ static void saved_cursor(void)
     /* A cropped history row can look exactly like an early wrap. */
     if (!fcmcpvterm) {
         t = fcm_terminal_create(4, 2, write_bytes, &out);
+        CHECK(t && feed(t, "\033[1\"qAB\033[44m中\033[0mC")->continuation[1]);
+        CHECK(fcm_terminal_resize(t, 3, 3));
+        p = feed(t, "")->cells;
+        CHECK(!p[2].chars[0] && p[2].bg == 0x05080d && p[2].style == FCM_DEFAULT_BG);
+        v = feed(t, "\033[H\033[?2K");
+        CHECK(!v->continuation[1] && v->cells[3].chars[0] == 'C');
+        fcm_terminal_destroy(t);
+
+        t = fcm_terminal_create(4, 2, write_bytes, &out);
         CHECK(t && feed(t, "\033[1\"q中中中中\r\nY\r\nZ")->history == 2);
         CHECK(fcm_terminal_resize(t, 3, 5));
         v = feed(t, "\033[H\033[?2K");
         CHECK(!v->continuation[1] && !v->cells[2].chars[0] && v->cells[3].width == 2);
+        fcm_terminal_destroy(t);
+
+        /* A restored fixed row is padded with default blanks, even if
+         * the active pen changed after that row entered history. */
+        t = fcm_terminal_create(8, 2, write_bytes, &out);
+        CHECK(t && feed(t, "old\r\n\033[33;44m\r\n")->history == 1);
+        CHECK(fcm_terminal_resize(t, 11, 6));
+        v = feed(t, "");
+        CHECK(!v->history && v->cells[0].chars[0] == 'o');
+        for (int col = 8; col < 11; ++col)
+            CHECK(!v->cells[col].chars[0] && v->cells[col].bg == 0x05080d &&
+                  v->cells[col].style == FCM_DEFAULT_BG);
+        fcm_terminal_destroy(t);
+
+        /* Inserting a blank discards 京 on the last row. That empty row
+         * can be dropped on shrink without pushing A into history. */
+        t = fcm_terminal_create(2, 4, write_bytes, &out);
+        CHECK(t && feed(t, "A B東京\033[@\033[?1049h")->alternate);
+        CHECK(fcm_terminal_resize(t, 13, 3));
+        v = feed(t, "\033[?1049l");
+        CHECK(!v->alternate && !v->history && v->cells[0].chars[0] == 'A');
+        CHECK(v->cells[13].chars[0] == 'B' && v->cells[26].chars[0] == 0x6771);
         fcm_terminal_destroy(t);
     }
 }
@@ -908,6 +1123,24 @@ static void reflow_history(void)
     CHECK(v->cells[8].chars[0] == 'b' && v->cells[16].chars[0] == 'c');
     fcm_terminal_destroy(t);
 
+    /* Join two saved rows in history or directly on the screen. The empty
+     * cells follow E without making the logical line take another row. */
+    for (int later = 0; later <= 1; ++later) {
+        t = fcm_terminal_create(4, 2, write_bytes, &out);
+        CHECK(t && feed(t, "ABCDE\033[44m\033[K\033[0m\r\nF\r\nG")->history == 2);
+        if (later) {
+            CHECK(fcm_terminal_resize(t, 7, 2));
+            fcm_terminal_scroll(t, 1);
+            v = feed(t, "");
+            CHECK(v->history == 1 && v->cells[4].chars[0] == 'E' && v->cells[6].bg == 0x747f80);
+        }
+        CHECK(fcm_terminal_resize(t, 7, 3));
+        v = feed(t, "");
+        CHECK(!v->history && v->cells[4].chars[0] == 'E' && v->cells[7].chars[0] == 'F');
+        CHECK(v->cells[5].bg == 0x747f80 && v->cells[6].bg == 0x747f80);
+        fcm_terminal_destroy(t);
+    }
+
     /* The ring wraps on input and again when the saved lines expand. */
     t = fcm_terminal_create(10, 2, write_bytes, &out);
     CHECK(t);
@@ -974,8 +1207,36 @@ static void repeat_glyphs(void)
     fcm_terminal_destroy(t);
 }
 
+static void pending_resize(void)
+{
+    Sink out = {0};
+    const int dims[][2] = {{4,3}, {80,24}, {145,33}};
+    for (size_t size = 0; size < sizeof dims / sizeof *dims; ++size)
+        for (int wide = 0; wide < 2; ++wide)
+            for (int history = 0; history < 2; ++history)
+                for (int delta = -1; delta <= 1; ++delta) {
+                    int cols = dims[size][0], rows = dims[size][1];
+                    FcmTerminal *t = fcm_terminal_create(cols, rows, write_bytes, &out);
+                    CHECK(t);
+                    for (int j = 0; j < rows - 1 + history; ++j) feed(t, "a\r\n");
+                    char line[160];
+                    snprintf(line, sizeof line, "%0*d%s", cols - 1 - wide, 1, wide ? "中" : "B");
+                    const FcmTermView *v = feed(t, line);
+                    CHECK(v->history == history && v->cursor_col == cols - 1 - wide);
+                    CHECK(fcm_terminal_resize(t, cols, rows + delta));
+                    v = feed(t, "Z");
+                    int start = (v->rows - 1) * cols;
+                    CHECK(v->cells[start - 1 - wide].chars[0] == (wide ? 0x4e2du : 'B'));
+                    CHECK(v->cells[start - 1 - wide].width == 1 + wide);
+                    CHECK(v->cells[start].chars[0] == 'Z' && v->continuation[v->rows - 1]);
+                    CHECK(v->cursor_row == v->rows - 1 && v->cursor_col == 1);
+                    fcm_terminal_destroy(t);
+                }
+}
+
 static void wrapped(void)
 {
+    pending_resize();
     Sink out={0};
     FcmTerminal *t=fcm_terminal_create(8,4,write_bytes,&out);
     CHECK(t);
@@ -1271,7 +1532,7 @@ static const struct { const char *name; void (*run)(void); } shared[] = {
     GROUP(buffers), GROUP(wrapped), GROUP(repeat_glyphs), GROUP(boundaries), GROUP(model),
     GROUP(inverse_colors), GROUP(backgrounds), GROUP(chunks), GROUP(charsets),
     GROUP(reset_screens), GROUP(history), GROUP(protected_wraps), GROUP(combined_scalars),
-    GROUP(saved_cursor), GROUP(mode_reports)
+    GROUP(saved_cursor), GROUP(mode_reports), GROUP(wide_edits), GROUP(wide_erase), GROUP(double_width)
 };
 #undef GROUP
 

@@ -180,13 +180,36 @@ static void copy_reflow(void)
 
 static void copy_protected(bool reflow)
 {
+    /* Double-width rows keep their own geometry under both resize policies.
+     * Selective erase must preserve the logical join across any new padding. */
+    for (int saved=0;saved<=1;++saved) for (int early=0;early<=1;++early)
+        for (int cols=8;cols<=13;++cols) {
+            FcmTerminal *t=fcm_terminal_create(8,3,buffer,NULL);
+            const char *line=early?"ABC中D":"AB中D";
+            const char start[]="\033#6\033[1\"q";
+            assert(t && fcm_terminal_feed(t,start,sizeof start-1));
+            assert(fcm_terminal_feed(t,line,strlen(line)));
+            if (saved) assert(fcm_terminal_feed(t,"\r\nE\r\nF\r\nG",9));
+            assert(fcm_terminal_resize(t,cols,saved?5:3));
+            for (int pass=0;pass<2;++pass) {
+                const char *erase=pass?"\033[H\033[?2J":"\033[H\033[?2K";
+                assert(fcm_terminal_feed(t,erase,strlen(erase)));
+                const FcmTermView *v=fcm_terminal_view(t,true);
+                assert(v && v->continuation[1]);
+                char *text=selected_text(v,0,2*cols-1);
+                assert(text && !strcmp(text,line));
+                free(text);
+            }
+            fcm_terminal_destroy(t);
+        }
     const char *runs[]={
         "\033[1\"qAB中\033[?2J",
         "\033[1\"qAB中\u0301\033[?2J\u0308",
         "\033[1\"qAB中C\033[2\"q\033[1;3HX\033[?2K",
         "\033[1\"qAB中C\033[2\"q\033[1;3HX\033[2K",
+        "AB中C\033[1;3H\033[X", "AB中C\033[1;4H\033[X", "AB中C\033[1;3H\033[2X",
     };
-    const char *expected[]={"AB中","AB中\u0301\u0308","AB\nC","\nC"};
+    const char *expected[]={"AB中","AB中\u0301\u0308","AB\nC","\nC","AB\nC","AB\nC","AB\nC"};
     for (size_t i=0;i<sizeof(runs)/sizeof(*runs);++i) {
         int cols=i<2 ? 3 : 4;
         FcmTerminal *t=fcm_terminal_create(cols,2,buffer,NULL);
@@ -207,6 +230,17 @@ static void copy_protected(bool reflow)
         }
         fcm_terminal_destroy(t);
     }
+    if (!reflow) for (int saved=0;saved<=1;++saved) {
+        FcmTerminal *t=fcm_terminal_create(4,2,buffer,NULL);
+        const char line[]="\033[1\"qAB\033[44m中\033[0mC";
+        assert(t && fcm_terminal_feed(t,line,sizeof line-1));
+        if (saved) assert(fcm_terminal_feed(t,"\r\nD",3));
+        assert(fcm_terminal_resize(t,3,3) && fcm_terminal_feed(t,"\033[H\033[?2K",8));
+        char *text=selected_text(fcm_terminal_view(t,true),0,3);
+        assert(text && !strcmp(text,"AB\nC"));
+        free(text);
+        fcm_terminal_destroy(t);
+    }
 }
 
 static void copy_rows(bool reflow)
@@ -218,6 +252,11 @@ static void copy_rows(bool reflow)
     assert(text && !strcmp(text,"abcdefghij") && paste(&c,text));
     assert(length==10 && !memcmp(data,text,length));
     length=0;
+    free(text);
+    const char edit[]="\033ca中b\033[2G\033[Pc";
+    assert(fcm_terminal_feed(c.term,edit,sizeof edit-1));
+    text=selected_text(fcm_terminal_view(c.term,true),0,3);
+    assert(text && !strcmp(text,"acb"));
     free(text);
     const char hard[]="\033cabcdefgh\r\nij";
     assert(fcm_terminal_feed(c.term,hard,sizeof hard-1));

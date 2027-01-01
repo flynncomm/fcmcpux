@@ -2,14 +2,14 @@
 +++ b/src/screen.c
 @@ -18,6 +18,7 @@
    VTermColor   fg, bg;
- 
+
    unsigned int bold      : 1;
 +  unsigned int dim       : 1;
    unsigned int underline : 2;
    unsigned int italic    : 1;
    unsigned int blink     : 1;
 @@ -30,6 +31,10 @@
- 
+
    /* Extra state storage that isn't strictly pen-related */
    unsigned int protected_cell : 1;
 +  unsigned int wide           : 1; /* Distinguish a clipped lead from a narrow glyph. */
@@ -19,28 +19,44 @@
    unsigned int dwl            : 1; /* on a DECDWL or DECDHL line */
    unsigned int dhl            : 2; /* on a DECDHL line (1=top 2=bottom) */
  } ScreenPen;
-@@ -175,8 +180,19 @@
+@@ -79,6 +84,14 @@
+   cell->pen = screen->pen;
+ }
+
++/* A partial overwrite or scroll leaves an erased blank on the other
++ * side of the cut. Preserve colors and line geometry only. */
++static void erase_half(const VTermScreen *screen, ScreenCell *cell)
++{
++  *cell = (ScreenCell){ .pen = { .fg = screen->pen.fg, .bg = screen->pen.bg,
++      .dwl = cell->pen.dwl, .dhl = cell->pen.dhl }};
++}
++
+ static inline ScreenCell *getcell(const VTermScreen *screen, int row, int col)
+ {
+   if(row < 0 || row >= screen->rows)
+@@ -175,9 +188,20 @@
    VTermScreen *screen = user;
    ScreenCell *cell = getcell(screen, pos.row, pos.col);
- 
+
 -  if(!cell)
 +  if(!cell || info->width < 1 || info->width > screen->cols - pos.col)
      return 0;
-+
+
 +  /* Replace both halves when writing through either end of a wide cell. */
 +  int left = pos.col, right = pos.col + info->width;
 +  if(left && cell->chars[0] == (uint32_t)-1) {
-+    clearcell(screen, cell - 1);
++    erase_half(screen, cell - 1);
 +    left--;
 +  }
 +  if(right < screen->cols && cell[info->width].chars[0] == (uint32_t)-1) {
-+    clearcell(screen, cell + info->width);
++    erase_half(screen, cell + info->width);
 +    right++;
 +  }
- 
++
    int i;
    for(i = 0; i < VTERM_MAX_CHARS_PER_CELL && info->chars[i]; i++) {
-@@ -192,11 +208,16 @@
+     cell->chars[i] = info->chars[i];
+@@ -192,11 +216,16 @@
    VTermRect rect = {
      .start_row = pos.row,
      .end_row   = pos.row+1,
@@ -49,7 +65,7 @@
 +    .start_col = left,
 +    .end_col   = right,
    };
- 
+
    cell->pen.protected_cell = info->protected_cell;
 +  cell->pen.wide = info->width == 2;
 +  if(cell->pen.wide) {
@@ -58,9 +74,11 @@
 +  }
    cell->pen.dwl            = info->dwl;
    cell->pen.dhl            = info->dhl;
- 
-@@ -207,9 +228,24 @@
- 
+
+@@ -205,11 +234,26 @@
+   return 1;
+ }
+
 +static void sb_prepare(int count, void *user)
 +{
 +  VTermScreen *screen = user;
@@ -82,10 +100,11 @@
 +    vterm_screen_get_cell(&primary, pos, screen->sb_buffer + pos.col);
 +  screen->sb_buffer[0].attrs.continuation = getcell(&primary, row, 0)->pen.continuation;
 +  screen->sb_buffer[0].attrs.wrapped_early = getcell(&primary, row, 0)->pen.wrapped_early;
- 
+
    (screen->callbacks->sb_pushline)(screen->cols, screen->sb_buffer, screen->cbdata);
  }
-@@ -278,9 +314,31 @@
+@@ -277,11 +321,33 @@
+     for(int col = rect.start_col; col < rect.end_col; col++) {
        ScreenCell *cell = getcell(screen, row, col);
 
 -      if(selective && cell->pen.protected_cell)
@@ -97,7 +116,7 @@
 +        if(row == state->combine_pos.row && col >= state->combine_pos.col &&
 +           col < state->combine_pos.col + state->combine_width)
 +          state->combine_pos.row = -1;
-+        if(col == state->cols - 1 && row + 1 < state->rows) {
++        if(col == ROWWIDTH(state, row) - 1 && row + 1 < state->rows) {
 +          /* Keep the join across padding between protected glyphs.
 +           * A blank from a cropped wide glyph is not wrap padding. */
 +          const ScreenCell *start = cell - col, *edge = cell;
@@ -110,7 +129,7 @@
 +          if(!edge->pen.protected_cell && !padding)
 +            state->lineinfo[row + 1].continuation = 0;
 +        }
-+        if(!row && !col && rect.end_col == state->cols)
++        if(!row && !col && rect.end_col >= ROWWIDTH(state, row))
 +          state->lineinfo[0].continuation = 0;
 +      }
 
@@ -119,25 +138,68 @@
 +        .resize_padding = selective && cell->pen.resize_padding,
          /* Only copy .fg and .bg; leave things like rv in reset state */
          .fg = screen->pen.fg,
-@@ -306,5 +364,15 @@
+         .bg = screen->pen.bg,
+@@ -303,8 +369,39 @@
+   return 1;
+ }
+
++/* Clear a glyph straddling a cut before moving either half. Otherwise a
++ * detached tail can erase an unrelated neighbour on the next write, or
++ * pair with the lead of a different glyph after a second deletion. */
++static void clear_cut(VTermScreen *screen, int row, int col)
++{
++  ScreenCell *tail = getcell(screen, row, col);
++  if(col <= 0 || !tail || tail->chars[0] != (uint32_t)-1)
++    return;
++  erase_half(screen, tail - 1);
++  erase_half(screen, tail);
++  damagerect(screen, (VTermRect){ .start_row = row, .end_row = row + 1,
++                                .start_col = col - 1, .end_col = col + 1 });
++}
++
  static int erase(VTermRect rect, int selective, void *user)
  {
-+  /* Only the cursor row of DECSEL/DECSED can be partial. Include both
-+   * halves in the protection, damage and continuation checks. */
-+  if(selective && rect.end_row == rect.start_row + 1) {
++  /* Partial erases are single-row operations. Use the entire glyph for
++   * rendition, protection, damage and the logical right margin. */
++  if(rect.end_row == rect.start_row + 1 && rect.start_col < rect.end_col) {
++    VTermState *state = ((VTermScreen *)user)->state;
 +    ScreenCell *left = getcell(user, rect.start_row, rect.start_col);
 +    ScreenCell *right = getcell(user, rect.start_row, rect.end_col);
 +    if(rect.start_col && left && left->chars[0] == (uint32_t)-1)
 +      rect.start_col--;
 +    if(right && right->chars[0] == (uint32_t)-1)
 +      rect.end_col++;
++    if(!selective && rect.end_col >= ROWWIDTH(state, rect.start_row)) {
++      if(rect.end_row < state->rows)
++        state->lineinfo[rect.end_row].continuation = 0;
++      if(!rect.start_row && !rect.start_col)
++        state->lineinfo[0].continuation = 0;
++    }
 +  }
    erase_internal(rect, selective, user);
    return erase_user(rect, 0, user);
  }
-@@ -408,6 +476,9 @@
+@@ -313,6 +410,17 @@
+ {
    VTermScreen *screen = user;
- 
+
++  if(rightward || rect.start_col || rect.end_col < screen->cols) {
++    /* ICH/DCH can also bisect a glyph at the edge of the source. */
++    int cut = rightward > 0 ? rect.start_col + rightward : rect.end_col + rightward;
++    for(int row = rect.start_row; row < rect.end_row; row++) {
++      clear_cut(screen, row, rect.start_col);
++      clear_cut(screen, row, rect.end_col);
++      if(cut > rect.start_col && cut < rect.end_col)
++        clear_cut(screen, row, cut);
++    }
++  }
++
+   if(screen->damage_merge != VTERM_DAMAGE_SCROLL) {
+     vterm_scroll_rect(rect, downward, rightward,
+         moverect_internal, erase_internal, screen);
+@@ -408,6 +516,9 @@
+   VTermScreen *screen = user;
+
    switch(attr) {
 +  case VTERM_ATTR_DIM:
 +    screen->pen.dim = val->boolean;
@@ -145,37 +207,78 @@
    case VTERM_ATTR_BOLD:
      screen->pen.bold = val->boolean;
      return 1;
-@@ -519,6 +590,8 @@
+@@ -519,6 +630,8 @@
    int new_row = new_rows - 1;
- 
+
    VTermPos old_cursor = statefields->pos;
 +  if(!active && bufidx == BUFIDX_PRIMARY)
 +    old_cursor = screen->state->saved.pos;
    VTermPos new_cursor = { -1, -1 };
- 
+
  #ifdef DEBUG_REFLOW
-@@ -535,5 +608,5 @@
+@@ -534,7 +647,7 @@
+   while(old_row >= 0) {
      int old_row_end = old_row;
      /* TODO: Stop if dwl or dhl */
 -    while(REFLOW && old_lineinfo && old_row >= 0 && old_lineinfo[old_row].continuation)
 +    while(REFLOW && old_lineinfo && old_row > 0 && old_lineinfo[old_row].continuation)
        old_row--;
      int old_row_start = old_row;
-@@ -642,8 +715,12 @@
+
+@@ -606,7 +719,10 @@
+     }
+
+     for(new_row = new_row_start, old_row = old_row_start; new_row <= new_row_end; new_row++) {
+-      int count = width >= new_cols ? new_cols : width;
++      VTermLineInfo info = old_lineinfo[old_row_start];
++      int room = !REFLOW && info.doublewidth && new_cols > 1 ? new_cols / 2 : new_cols;
++      int old_room = !REFLOW && info.doublewidth && old_cols > 1 ? old_cols / 2 : old_cols;
++      int count = width >= room ? room : width;
+       width -= count;
+
+       int new_col = 0;
+@@ -639,12 +755,38 @@
+           new_cursor.col = new_cols-1;
+       }
+
++      /* Discard a clipped lead in storage too. A hidden codepoint would
++       * make an otherwise empty row count as occupied on the next resize. */
++      if(!REFLOW && new_col == room) {
++        ScreenCell *last = &new_buffer[new_row * new_cols + new_col - 1];
++        if(last->pen.wide && last->chars[0] != (uint32_t)-1)
++          *last = (ScreenCell){ .pen = {
++            .fg = screen->state->default_fg, .bg = screen->state->default_bg,
++            .dwl = info.doublewidth, .dhl = info.doubleheight,
++          }};
++      }
++      /* Text length determines layout, not the rendition of surviving
++       * blanks. Only the extra logical columns are resize padding. */
++      if(!REFLOW)
++        for(; new_col < room && new_col < old_room; new_col++)
++          new_buffer[new_row * new_cols + new_col] = old_buffer[old_row_start * old_cols + new_col];
        while(new_col < new_cols) {
          clearcell(screen, &new_buffer[new_row * new_cols + new_col]);
-+        new_buffer[new_row * new_cols + new_col].pen.resize_padding = new_col >= old_cols ||
-+            old_buffer[old_row_start * old_cols + new_col].pen.resize_padding;
++        new_buffer[new_row * new_cols + new_col].pen.resize_padding = new_col >= old_room;
          new_col++;
        }
 
 -      new_lineinfo[new_row].continuation = (new_row > new_row_start);
-+      new_lineinfo[new_row].continuation = REFLOW ? (new_row > new_row_start) :
-+          old_lineinfo[old_row_start].continuation;
-+      new_lineinfo[new_row].wrapped_early = !REFLOW && old_lineinfo[old_row_start].wrapped_early;
++      new_lineinfo[new_row] = REFLOW ?
++          (VTermLineInfo){ .continuation = new_row > new_row_start } : info;
++      if(info.doublewidth || info.doubleheight)
++        for(int col = 0; col < new_cols; col++) {
++          ScreenCell *cell = &new_buffer[new_row * new_cols + col];
++          if(col >= room)
++            cell->pen = (ScreenPen){ .fg = screen->state->default_fg,
++                .bg = screen->state->default_bg, .resize_padding = cell->pen.resize_padding };
++          cell->pen.dwl = info.doublewidth;
++          cell->pen.dhl = info.doubleheight;
++        }
      }
 
-@@ -669,6 +746,9 @@
+     old_row = old_row_start - 1;
+@@ -668,8 +810,11 @@
+   if(old_row >= 0 && bufidx == BUFIDX_PRIMARY) {
      /* Push spare lines to scrollback buffer */
      if(screen->callbacks && screen->callbacks->sb_pushline)
 -      for(int row = 0; row <= old_row; row++)
@@ -186,7 +289,8 @@
 +      }
      if(active)
        statefields->pos.row -= (old_row + 1);
-@@ -677,11 +757,15 @@
+   }
+@@ -677,11 +822,17 @@
        screen->callbacks && screen->callbacks->sb_popline) {
      /* Try to backfill rows by popping scrollback buffer */
      while(new_row >= 0) {
@@ -197,25 +301,30 @@
          break;
 +      new_lineinfo[new_row].continuation = screen->sb_buffer[0].attrs.continuation;
 +      new_lineinfo[new_row].wrapped_early = screen->sb_buffer[0].attrs.wrapped_early;
- 
++      new_lineinfo[new_row].doublewidth = screen->sb_buffer[0].attrs.dwl;
++      new_lineinfo[new_row].doubleheight = screen->sb_buffer[0].attrs.dhl;
+
        VTermPos pos = { .row = new_row };
 -      for(pos.col = 0; pos.col < old_cols && pos.col < new_cols; pos.col += screen->sb_buffer[pos.col].width) {
 +      for(pos.col = 0; pos.col < new_cols; pos.col += screen->sb_buffer[pos.col].width) {
          VTermScreenCell *src = &screen->sb_buffer[pos.col];
          ScreenCell *dst = &new_buffer[pos.row * new_cols + pos.col];
- 
-@@ -692,6 +776,10 @@
+
+@@ -692,6 +843,12 @@
          }
- 
+
          dst->pen.bold      = src->attrs.bold;
 +        dst->pen.dim       = src->attrs.dim;
 +        dst->pen.wide      = src->width == 2;
 +        dst->pen.protected_cell = src->attrs.protected_cell;
 +        dst->pen.resize_padding = src->attrs.resize_padding;
++        dst->pen.dwl = new_lineinfo[new_row].doublewidth;
++        dst->pen.dhl = new_lineinfo[new_row].doubleheight;
          dst->pen.underline = src->attrs.underline;
          dst->pen.italic    = src->attrs.italic;
          dst->pen.blink     = src->attrs.blink;
-@@ -706,6 +794,8 @@
+@@ -705,8 +862,10 @@
+         dst->pen.fg = src->fg;
          dst->pen.bg = src->bg;
 
 -        if(src->width == 2 && pos.col < (new_cols-1))
@@ -225,25 +334,45 @@
 +        }
        }
        for( ; pos.col < new_cols; pos.col++)
-@@ -739,6 +829,8 @@
- 
+         clearcell(screen, &new_buffer[pos.row * new_cols + pos.col]);
+@@ -739,6 +898,8 @@
+
    if(active)
      statefields->pos = new_cursor;
 +  else if(bufidx == BUFIDX_PRIMARY && new_cursor.row >= 0 && new_cursor.col >= 0)
 +    screen->state->saved.pos = new_cursor;
- 
+
    return;
  }
-@@ -848,5 +940,6 @@
+@@ -814,14 +975,16 @@
+       .start_col = 0,
+       .end_col   = newinfo->doublewidth ? screen->cols / 2 : screen->cols,
+     };
+-    damagerect(screen, rect);
+
+     if(newinfo->doublewidth) {
+       rect.start_col = screen->cols / 2;
+       rect.end_col   = screen->cols;
+
++      clear_cut(screen, row, rect.start_col);
+       erase_internal(rect, 0, user);
++      rect.start_col = 0;
+     }
++    damagerect(screen, rect);
+   }
+
+   return 1;
+@@ -848,6 +1011,7 @@
    .resize      = &resize,
    .setlineinfo = &setlineinfo,
    .sb_clear    = &sb_clear,
 +  .sb_prepare   = &sb_prepare,
  };
 
-@@ -981,6 +1074,9 @@
+ static VTermScreen *screen_new(VTerm *vt)
+@@ -981,6 +1145,9 @@
    }
- 
+
    cell->attrs.bold      = intcell->pen.bold;
 +  cell->attrs.dim       = intcell->pen.dim;
 +  cell->attrs.protected_cell = intcell->pen.protected_cell;
@@ -251,10 +380,10 @@
    cell->attrs.underline = intcell->pen.underline;
    cell->attrs.italic    = intcell->pen.italic;
    cell->attrs.blink     = intcell->pen.blink;
-@@ -997,11 +1093,15 @@
+@@ -997,11 +1164,15 @@
    cell->fg = intcell->pen.fg;
    cell->bg = intcell->pen.bg;
- 
+
 -  if(pos.col < (screen->cols - 1) &&
 +  if(intcell->pen.wide && intcell->chars[0] != (uint32_t)-1 &&
 +     pos.col < (screen->cols - 1) &&
@@ -266,11 +395,11 @@
 +      cell->chars[0] = 0;
      cell->width = 1;
 +  }
- 
+
    return 1;
  }
-@@ -1096,6 +1196,8 @@
- 
+@@ -1096,6 +1267,8 @@
+
  static int attrs_differ(VTermAttrMask attrs, ScreenCell *a, ScreenCell *b)
  {
 +  if((attrs & VTERM_ATTR_DIM_MASK)        && (a->pen.dim != b->pen.dim))
