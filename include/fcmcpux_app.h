@@ -7,7 +7,7 @@
 extern "C" {
 #endif
 
-/* Shared by Studio and the native Android adapter. Persistent state starts
+/* Shared by Studio and the native application hosts. Persistent state starts
  * zeroed and must be self-contained. Increment schema when changing its
  * meaning. A host adapter may pass its own services object for the duration
  * of a frame. Hosts without an adapter pass NULL. */
@@ -20,6 +20,18 @@ typedef struct {
     void (*frame)(FcmStage *, void *, FcmServices *);
 } FcmApplication;
 extern const FcmApplication fcm_app;
+
+/* Expose a named integer to Studio scenarios and recordings. Use stable,
+ * unique names and non-sensitive values; standalone hosts discard samples. */
+#ifdef FCM_STUDIO_OBSERVE
+void fcm_observe(const char *name, int64_t value);
+#else
+static inline void fcm_observe(const char *name, int64_t value)
+{
+    (void)name;
+    (void)value;
+}
+#endif
 
 static inline bool fcm_application_valid(const FcmApplication *app)
 {

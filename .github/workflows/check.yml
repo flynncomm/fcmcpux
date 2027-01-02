@@ -37,6 +37,7 @@ jobs:
           ./fcm build
           ./fcm new "$RUNNER_TEMP/Meter"
           ./fcm build --app "$RUNNER_TEMP/Meter"
+          python3 -B tests/studio_android.py
   build:
     runs-on: macos-15
     timeout-minutes: 30

@@ -114,6 +114,10 @@ footer {padding-top:18px}
         <p id="hint">Choose Inspect, then tap a region in the preview or on the phone.</p>
         <span id="source"></span>
       </div>
+      <div id="state" hidden>
+        <h2>Scene state</h2>
+        <pre id="observations"></pre>
+      </div>
       <div>
         <div class="row"><h2>Draw timings</h2></div>
         <div id="costs"></div>
@@ -201,7 +205,8 @@ function details(m) {
   $("build").textContent=m.building?"Compiling…":`Build ${m.build} · ${m.ms} ms`;
   $("link").className="";$("link").textContent=m.usb?"USB connected":"Local preview";
   $("rec").textContent=m.recording?"● Recording":"";
-  $("error").textContent=m.error || (m.overflow?"Region limit reached":"");
+  $("error").textContent=m.error || (m.overflow?"Region limit reached":m.invalid_sample?
+    "fcm_observe: use at most 48 unique names of 1–255 bytes per frame.":"");
   $("error").hidden=!$("error").textContent;
   $("theme").textContent=themes[m.theme];$("percent").textContent=Math.round(m.scale*100)+"%";
   if(!$("scale").matches(":active"))$("scale").value=Math.round(m.scale*100);
@@ -218,7 +223,8 @@ function details(m) {
   const r=m.regions[m.selected-1];
   $("hint").textContent=r?`${r.id} · ${r.rect[2]} × ${r.rect[3]} px · ${r.calls} calls`:
     (m.inspect?"Tap an outlined region to see its source.":"Choose Inspect, then tap a region in the preview or on the phone.");
-  $("source").textContent=r?`${r.file}:${r.line}`:"";
+  $("source").textContent=r?`${r.file.split("/").pop()}:${r.line}`:"";
+  $("source").title=r?`${r.file}:${r.line}`:"";
   $("code").hidden=!m.source;
   if($("code").textContent.trimEnd()!==m.source){
     $("code").replaceChildren();
@@ -230,6 +236,9 @@ function details(m) {
   history.push(m.ns/1e6); if(history.length>120)history.shift();
   if(performance.now()-lastUpdate<140)return;
   lastUpdate=performance.now();
+  const samples=Object.entries(m.observations || {});
+  $("state").hidden=!samples.length;
+  $("observations").textContent=samples.map(([name,value])=>`${name}: ${value}`).join("\n");
   $("fps").textContent=m.fps||"—"; $("draw").textContent=(m.ns/1e6).toFixed(2)+" ms";
   $("tiles").textContent=((m.bytes-203)/12960).toFixed(1)+"%";
   $("rate").textContent=m.usb?m.mb.toFixed(2)+" MB/s":"—";

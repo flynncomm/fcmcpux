@@ -4,6 +4,7 @@ from contextlib import ExitStack, suppress
 import json
 import os
 from pathlib import Path
+import plistlib
 import signal
 import socket
 import struct
@@ -21,6 +22,8 @@ sys.path.insert(0, str(ROOT / "tools/studio"))
 import studio
 import runtime as rt
 import project
+import studio_android
+import targets
 
 FCM = [sys.executable, "-B", ROOT / "fcm"]
 ENV = dict(os.environ, ADB="/no/implicit/device")
@@ -133,6 +136,19 @@ def preview_input():
 
 def device_link():
     """Late join, partial ACKs and invalid coordinates, without starting adb."""
+    with patch.object(studio.subprocess, "run") as start:
+        cmd = ["adb", "-s", "fixture"]
+        start.return_value = SimpleNamespace(returncode=0, stdout="Error: activity not found\n")
+        try:
+            studio.launch(cmd, False)
+            raise AssertionError("Reported a successful deployment without an activity")
+        except RuntimeError as error:
+            assert "activity not found" in str(error)
+        start.return_value = SimpleNamespace(returncode=0, stdout="Status: ok\nComplete\n")
+        studio.launch(cmd, False)
+        assert start.call_args.args[0][:7] == [*cmd, "shell", "am", "start", "-W"]
+        studio.launch(cmd, True)
+        assert "-W" not in start.call_args.args[0]
     with ExitStack() as stack:
         link = studio.Device(stack, SimpleNamespace(serial=None, transport=None))
         link.peer, panel = socket.socketpair()
@@ -199,10 +215,192 @@ def device_link():
     print("PASS: gesture ownership, cancellation, tile history, USB delay, reconnect and timeout")
 
 
-def run(*args, fails=False, timeout=20):
-    result = subprocess.run([*FCM, *args], env=ENV, capture_output=True, text=True, timeout=timeout)
+def run(*args, fails=False, timeout=20, env=ENV):
+    result = subprocess.run([*FCM, *args], env=env, capture_output=True, text=True, timeout=timeout)
     assert bool(result.returncode) == fails, result
     return result.stderr if fails else result.stdout
+
+
+def regression_cases(root):
+    folder = root / "Validation"
+    run("new", folder, "--id", "org.example.check")
+    app, desc = folder / "app.c", folder / "fcm.json"
+    source = app.read_text()
+    test = ("test", "--app", folder)
+    script = folder / "step.json"
+    scenario = (*test, "--scenario", script)
+    script.write_text('[{"expect":{"paused":true,"paused":false}}]')
+    assert "duplicate field 'paused'" in run(*scenario, fails=True)
+    script.write_text('[{"tap":"Run / Hold"}]')
+    app.write_text(source.replace('fcm_profile(stage,"Background");',
+                                  'fcm_region(stage,"Cover",0,0,1200,540);'))
+    assert "got 'Cover'" in run(*scenario, fails=True)
+    app.write_text(source.replace("float dt =", "stage->scale=.9f; stage->speed=.01f; float dt ="))
+    script.write_text('[{"frames":2,"expect":{"scale":0.9,"speed":0.01}}]')
+    trace = folder / "decimal.jsonl"
+    assert "3 frames" in run(*scenario, "--record", trace)
+    assert "3 frames" in run(*test, "--replay", trace)
+    script.write_text('[{"expect":{"scale":0.90000004}}]')
+    assert "expected scale" in run(*scenario, fails=True)
+    item = json.loads(trace.read_text().splitlines()[0])
+    for key, value in (("theme", False), ("speed", 0), ("state", {"large": 1 << 63})):
+        bad = [*item[:2], dict(item[2], **{key: value})]
+        trace.write_text(json.dumps(bad) + "\n")
+        assert "Invalid recorded controls at frame 1" in run(*test, "--replay", trace, fails=True)
+
+    settings = json.loads(desc.read_bytes())
+    settings["application"].update(fps=24, persist=True, icon="mark.png")
+    desc.write_text(json.dumps(settings))
+    app.write_text(source.replace("float dt =", """
+#if FCM_FPS != 24 || FCM_PERSIST != 1 || FCM_ADAPTIVE != 1 || FCM_APP_USB_BUTTON != 0
+#error viewport settings differ from native builds
+#endif
+    fcm_observe("us",lroundf(1000000*stage->elapsed));
+    float dt ="""))
+    script.write_text('[{"expect":{"state":{"us":0}}},{"frames":1,"expect":{"state":{"us":41667}}}]')
+    assert "2 frames" in run(*scenario, "--viewport", "390x844")
+    app.write_text(source)
+    icon = folder / "mark.png"
+    png = studio_android.icon()
+    icon.write_bytes(png[:33] + png[-12:])  # Valid header, end and CRCs; no pixel data.
+    assert "invalid PNG" in run("doctor", "--target", "macos", "--app", app, fails=True)
+    icon.write_bytes(png)
+    assert targets.icon(app, project.load(app).application) == png
+    link = folder / "linked.png"
+    os.link(script, link)
+    for path in (app, desc, link, icon, trace):
+        previous = path.read_bytes()
+        run(*test, "--out", path, fails=True)
+        assert path.read_bytes() == previous
+    output = folder / "frame.png"
+    run(*test, "--out", output)
+    run(*test, "--viewport", "500x500", "--out", output)
+    assert struct.unpack(">II", output.read_bytes()[16:24]) == (540, 540)
+
+    db = folder / "compile_commands.json"
+    run("editor", "--app", app)
+    previous = db.read_bytes()
+    settings["sources"] = ["absent.c"]
+    desc.write_text(json.dumps(settings))
+    assert "absent.c" in run("editor", "--app", app, "--force", fails=True)
+    assert db.read_bytes() == previous
+    desc.write_text('{"schema":1,"application":{"id":"org.first","id":"org.last","name":"Lab"}}')
+    assert "duplicate field 'id'" in run("doctor", "--app", app, fails=True)
+    assert "reserved Java word" in run("new", root/"bad", "--id", "org.example.class", fails=True)
+    assert not (root/"bad").exists()
+    print("PASS: named press ownership, float replay, native flags and timing, icon, output and editor checks")
+
+
+def standalone(root):
+    folder = root / "A meter"
+    run("new", folder, "--id", "org.example.meter", "--name", "Lab & Field")
+    app = folder / "app.c"
+    source = app.read_text()
+    assert "PASS:" in run("doctor", "--app", folder)
+    assert "Missing compiler" in run("doctor", "--app", folder, fails=True,
+                                     env=dict(ENV, CC="/does/not/exist"))
+    run("editor", "--app", folder)
+    db = folder / "compile_commands.json"
+    entry, = json.loads(db.read_text())
+    assert Path(entry["file"]) == app.resolve()
+    assert "-DFCM_APP_USB_BUTTON=1" in entry["arguments"]
+    subprocess.run([*entry["arguments"], "-o", root/"editor.o"], cwd=entry["directory"], check=True)
+    db.write_text("[]")
+    assert "--force" in run("editor", "--app", folder, fails=True) and db.read_text() == "[]"
+    run("editor", "--app", folder, "--force")
+    smoke = ("test", "--app", folder, "--scenario", folder/"smoke.json")
+    recording = folder/"smoke.jsonl"
+    assert "PASS: Meter / 10 frames" in run(*smoke, "--record", recording)
+    recorded = recording.read_bytes()
+    assert "File exists" in run(*smoke, "--record", recording, fails=True)
+    assert recording.read_bytes() == recorded
+    assert "PASS: Meter" in run("test", "--app", folder, "--replay", recording)
+    assert "omit --viewport" in run(*smoke, "--viewport", "320x730", "--record", recording, fails=True)
+    assert "WIDTHxHEIGHT" in run(*smoke, "--viewport", "0x450", fails=True)
+    portrait = folder/"portrait.png"
+    assert "540 × 1169" in run(*smoke, "--viewport", "390x844", "--out", portrait)
+    assert struct.unpack(">II", portrait.read_bytes()[16:24]) == (540, 1169)
+    assert "540 × 540" in run(*smoke, "--viewport", "600x600")
+    broken = folder/"step.json"
+    for step, message in (({"tap": "Missing"}, "found 0"), ({"drag": [[0, 0]]}, "at least two"),
+                          ({"tap": [1200, 540]}, "inside the scene"), ({"frames": False}, "nonnegative"),
+                          ({"expect": {"state": {"unknown": 1}}}, "expected state.unknown=1")):
+        broken.write_text(json.dumps([step]))
+        try:
+            rt.scenario(broken, lambda point: {"regions": [], "observations": {}}, (1200, 540))
+            raise AssertionError(f"Accepted bad scenario: {step}")
+        except ValueError as error:
+            assert "step 1" in str(error) and message in str(error)
+    assert "not allowed" in run("test", "--scenario", folder/"smoke.json", "--frames", "3", fails=True)
+    assert "needs --keystore" in run("build", "--app", folder, "--target", "android", "--release", fails=True)
+    assert "requires --target android" in run("build", "--app", folder, "--release", fails=True)
+    assert "Supply --app" in run("deploy", "--target", "android", "-s", "unused", fails=True)
+    assert "application.id" in run("new", root/"invalid", "--id", "retail/../../app", fails=True)
+    assert not (root/"invalid").exists()
+    desc = folder / "fcm.json"
+    original = desc.read_text()
+    for key, value in (("id", "com.flynncomm.fcmcpux.studio"), ("icon", "../icon.png"),
+                       ("build", True), ("name", "../A"), ("persist", "yes"), ("version", "2.x"), ("fps", 0)):
+        data = json.loads(original)
+        data["application"][key] = value
+        desc.write_text(json.dumps(data))
+        try:
+            project.load(app)
+            raise AssertionError(f"Accepted bad setting {key}={value}")
+        except ValueError as error:
+            assert key in str(error)
+    desc.write_text(original)
+    binary = root / "test-scene"
+    for sources in (["tests/scene.c", app], ["tests/scene_clock.c"]):
+        subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Iinclude", "-Itools/studio",
+                        "-DFCM_APP_USB_BUTTON=0", *sources, "tools/studio/scene.c",
+                        "src/canvas.c", "src/stage.c", "-lm", "-o", binary], cwd=ROOT, check=True)
+        subprocess.run([binary], check=True)
+    if sys.platform == "darwin":
+        assert "PASS: macos" in run("doctor", "--app", folder, "--target", "macos")
+        build = ("build", "--app", folder, "--target", "macos")
+        assert "PASS: native scene" in run(*build, timeout=45)
+        bundle = folder / "build/macos/Lab & Field.app"
+        metadata = plistlib.loads((bundle/"Contents/Info.plist").read_bytes())
+        assert metadata["CFBundleIdentifier"] == "org.example.meter" and metadata["CFBundleVersion"] == "1"
+        assert "PASS: native scene" in run(*build, timeout=45)
+        exe = bundle / "Contents/MacOS/scene"
+        previous = exe.read_bytes()
+        assert os.fsencode(folder.resolve()) not in previous
+        app.write_text(source.replace("float dt =", "volatile int wait=1; while(wait) {} float dt ="))
+        assert "timed out" in run(*build, fails=True, timeout=45)
+        assert exe.read_bytes() == previous
+        app.write_text(source + "\n#error keep_previous_bundle\n")
+        assert "keep_previous_bundle" in run(*build, fails=True, timeout=45)
+        app.write_text(source)
+        bundle.rename(root/bundle.name)
+        bundle = root/bundle.name
+        subprocess.run(["codesign", "--verify", "--strict", bundle], check=True)
+        subprocess.run([bundle/"Contents/MacOS/scene", "--check"], check=True)
+
+    # The tap changes paused after drawing. Comparing pixels alone misses
+    # the regression when replay feeds the original paused value back in.
+    press = json.loads(recorded.splitlines()[1])
+    assert press[0][11] == 0 and press[2]["paused"] == 1 and press[2]["state"] == {"gain_percent": 65}
+    legacy = folder / "legacy.jsonl"
+    legacy.write_text("".join(json.dumps(pair)+"\n" for pair in rt.replay(recording)))
+    assert "PASS: Meter" in run("test", "--app", folder, "--replay", legacy)
+    legacy.write_text(legacy.read_text() + json.dumps(press) + "\n")
+    assert "Invalid recorded controls at frame 11" in run("test", "--app", folder, "--replay", legacy, fails=True)
+    app.write_text(source.replace("MY FIRST INSTRUMENT", "NEW INSTRUMENT"))
+    assert "PASS: Meter" in run(*smoke)
+    app.write_text(source.replace("lroundf(100*meter->target)", "65"))
+    assert "step 4: expected state.gain_percent=5, got 65" in run(*smoke, fails=True)
+    assert "expected state.gain_percent" in run("test", "--app", folder, "--replay", recording, fails=True)
+    app.write_text(source.replace("fcm_observe(", 'fcm_observe("gain_percent", 0); fcm_observe('))
+    assert "unique names" in run(*smoke, fails=True)
+    app.write_text(source.replace("stage->paused = !stage->paused", "stage->paused = false"))
+    failed = folder / "failed.jsonl"
+    assert "step 2: expected paused" in run(*smoke, "--record", failed, fails=True)
+    assert not failed.exists()
+    assert "Frame 2 differs from the recording: expected paused=1, got 0" in run(
+        "test", "--app", folder, "--replay", recording, fails=True)
+    print("PASS: standalone projects, clangd, checks, scenarios, recorded outputs and legacy traces")
 
 
 def browser_http():
@@ -288,6 +486,14 @@ def reload_saves(root, app):
         header.unlink()
         builds.watch(builds.check + 1)
         assert not builds.due and not builds.future
+        previous = builds.worker
+        app.write_text(source.replace("fcm_observe(", 'fcm_observe("gain_percent", 0); fcm_observe('))
+        compile_save()
+        meta, _ = builds.draw(frame)
+        assert not meta["invalid_sample"] and "fcm_observe" in builds.error and builds.worker is previous
+        app.write_text(source)
+        compile_save()
+        assert builds.draw(frame) and builds.worker.restored and not builds.error
         for outage in ("healthy", "before press", "during press"):
             preview = studio.Preview()
             controls = rt.DEFAULTS.copy()
@@ -422,6 +628,7 @@ def session(app, trace):
         send({"scale": 999}, 400)
         send({"touch": [1200, 0, 1]}, 400)
         first = until(lambda f: f["recording"] and f["name"] == "Meter")
+        assert first["observations"] == {"gain_percent": 65}
         assert first["offline"] and first["cpu"] == first["ram"] == -1 and "updated" not in first
         send({"speed": 4, "scale": .9, "inspect": 1})
         until(lambda f: f["inspect"] and f["speed"] == 4)
@@ -514,6 +721,8 @@ preview_input()
 browser_http()
 device_link()
 with tempfile.TemporaryDirectory(prefix="Studio test ") as tmp:
+    standalone(Path(tmp))
+    regression_cases(Path(tmp))
     folder = Path(tmp) / "My meter"
     run("new", folder)
     run("new", folder, fails=True)

@@ -3,6 +3,7 @@
 | To try | Start here |
 | --- | --- |
 | A C scene in a browser or on a phone | [Studio and Meter](#your-first-instrument) · [Studio on Android](#studio-on-android) |
+| A native application | [Standalone applications](#standalone-applications) · [Gesture tests](#test-a-gesture) · [Android signing](#sign-an-android-release) |
 | Drawing commands and video capture | [Host simulation](#try-the-displays-without-a-board) · [Android touchscreen](#android-touchscreen) |
 | A display in your own firmware | [Embedding](#embed-in-another-project) · [Protocol 1](#protocol-1) |
 | Board hardware | [ESP32-S3](#esp32-s3-ram-test) · [Nucleo and ESP32-P4](#build-the-board-pair) · [Bench checks](#bench-checks) |
@@ -47,6 +48,8 @@ The kit includes the example Makefiles and the Studio launcher.
 The top-level `make` targets, desktop terminal and macOS btop host require
 the full FCMCPUx checkout. `manifest.json` lists the display and graphics
 sources, link flags and protocol version.
+The `studio` entry lists supported targets, recording and scenario formats.
+Check it when comparing kits with the same version number.
 
 **Kit 0.4.0:** clean and recompile all stage users, including the host and
 app. `FcmStage` grew to store the active region name. `APP_ABI` is now 3
@@ -97,10 +100,11 @@ keys are rejected.
 
 | Key | Default in a descriptor | Effect |
 | --- | --- | --- |
-| `sources` | `[]` | Additional `.c` filenames for Studio and Android. List each once, without paths or the selected entry file. |
+| `sources` | `[]` | Additional `.c` filenames for all targets. List each once, without paths or the selected entry file. |
 | `services` | `[]` | `["host_stats"]` enables Mac CPU and RAM samples in `stage->input.cpu` and `ram`. Values are fractions from 0 to 1, or negative when unavailable. |
-| `usb_button` | `true` | Reserve the Android connection control. Set `false` to use that area for the scene and control the connection from the host. |
+| `usb_button` | `true` | Reserve the Studio connection control. Standalone builds always disable it. |
 | `studio_adapter` | `false` | Load a trusted [project adapter](#project-adapters) for extra inputs and metadata. |
+| `application` | absent | Set the [standalone identity and runtime options](#standalone-applications). |
 
 For compatibility, a project **without** `fcm.json` enables `host_stats`
 and the USB button. `./fcm new` creates a descriptor with no services.
@@ -130,7 +134,7 @@ the renderer was down. The app should draw a complete
 frame. By default Android reserves the lower right (`950 ≤ x < 1160`,
 `y ≥ 473`) for USB connection control.
 
-Studio and custom Android scenes use a 1200 × 540 `FcmFrame`. Other targets can
+The Studio browser and USB previews use a 1200 × 540 `FcmFrame`. Other targets can
 use the graphics library independently with their own sizes, strides and
 clockwise rotation. Include `fcmcpux_stage.h` and compile `src/canvas.c`
 and `src/stage.c` with C11 and `-lm`, or link the macOS SDK. The caller
@@ -141,6 +145,16 @@ entries take stable unique string IDs and rectangular bounds. Check
 `FCM_PRESS`, `FCM_HIT` (including drags outside) and `FCM_RELEASE`.
 The last position of a fast drag may arrive with `FCM_RELEASE` alone.
 `fcm_button`, `fcm_scope` and `fcm_gauge` are examples of reusable widgets.
+For a switch and a horizontal slider, add `bool enabled; float level;` to
+your state, increment the C schema and use these calls inside `draw`:
+
+```c
+fcm_toggle(stage, "Enabled", 20, 20, 160, 48, &state->enabled);
+fcm_slider(stage, "Level", 20, 90, 260, 40, &state->level);
+```
+
+Both return true on a value change. The slider clamps to 0–1 and tracks
+the final release position. Inspect selects either control without editing it.
 No window system or heap is required for this layer. Existing firmware
 can continue building just `src/display.c`.
 
@@ -164,12 +178,20 @@ with Ctrl+C before running the second:
 ./fcm test --app ../meter --replay demo.jsonl --out replay.png
 ```
 
-`--record` requires a new path. Studio captures input, settings, host
-samples and frame checksums until the first successful reload or exit.
-Replay offline with the same code, compiler and machine. The first mismatch
-exits nonzero. Use either `--replay` or `--frames` for a test. With
-`--frames`, each step supplies 1/60 second and no touch. `--out` overwrites
-the named PNG.
+`--record` requires a new path. Studio saves inputs, host samples, tile
+checksums, control outputs and [observed values](#test-a-gesture) until
+the first successful reload or exit. Replay offline with the same code,
+compiler and machine. A mismatch exits nonzero and identifies the first
+frame. Replay checks each control's output before applying the next frame's
+settings. This catches a missed Hold even when the pixels haven't changed
+yet. Older two-field traces have only pixel checksums; Studio prints a
+warning and plays them as before. Re-record to check behavior.
+
+Choose one of `--replay`, `--scenario` or `--frames`. On the Studio grid
+each unattended frame supplies 1/60 second and no touch. `--out` writes
+a new PNG or replaces an existing PNG atomically. Use a separate path
+from the project icon, source files and test inputs. Linked files and
+non-PNG files are never replaced.
 
 ### Project adapters
 
@@ -191,7 +213,7 @@ to disable network requests. It provides no sandbox.
    pass `NULL`. The `FCM_APPLICATION` macro still calls `draw(stage, state)`.
 
 Restart Studio after changing the Python code or adapter setting. For
-Android, supply your own host and build command. The generic `./fcm build`
+native packaging, supply your own host and build command. The generic `./fcm build`
 rejects adapter projects. To identify a kit with adapter support, check
 for `tools/studio/view.h` and `studio_adapter` in `tools/studio/project.py`.
 Some earlier kits also reported version 0.4.0 and `APP_ABI` 3.
@@ -201,7 +223,7 @@ Some earlier kits also reported version 0.4.0 and `APP_ABI` 3.
 Use the [Android toolchain](#build-and-run) below and an ARM64 phone
 running Android 8 or later. You can skip the Display APK. `./fcm build`
 works without a phone. It writes `build/studio/Studio.apk` under the
-framework or kit root. All ordinary scenes share the test installation
+framework or kit root. All scenes built with this default target share the test installation
 `com.flynncomm.fcmcpux.studio`. To update it after replacing the kit,
 restore the original `build/studio/debug.p12` **before building**. Keep
 that key private.
@@ -264,6 +286,195 @@ reuse a frame while a finger rests on a particular control, call
 `fcm_reuse_contact(stage, id)` with its region ID. It accepts only a
 stationary press already captured by that region. Keep any gesture timers
 or velocity updates running and redraw when their visible effects change.
+
+## Standalone applications
+
+Start with a new directory and replace `org.example.lab` with an ID you
+control. Run these commands beside `./fcm`, in the checkout or unpacked kit:
+
+```sh
+./fcm new ../lab --id org.example.lab --name "Lab Meter"
+./fcm doctor --app ../lab
+./fcm editor --app ../lab
+./fcm test --app ../lab --scenario ../lab/smoke.json
+```
+
+Expect `PASS: Meter / 10 frames`. `Meter` is the scene title in C;
+`Lab Meter` is the installed app's name. Edit `../lab/app.c` in a
+clangd editor. `editor` writes `compile_commands.json` beside the source
+with the host compiler, project files, flags and include paths used in
+Studio. Regenerate after moving the kit or changing compiler settings or
+sources. Back up a different database before using `--force`. A missing
+source leaves the existing database intact, even with `--force`. `doctor`
+checks prerequisites and compiles each project source for syntax errors.
+Run it with the same `--target` as your build.
+
+To package an existing project, keep its sources and add the `application`
+object to `fcm.json`. Only `id` and `name` are required:
+
+```json
+{
+  "schema": 1,
+  "application": {
+    "id": "org.example.lab",
+    "name": "Lab Meter",
+    "version": "1.0.0",
+    "build": 1,
+    "viewport": "adaptive",
+    "fps": 60,
+    "persist": false
+  }
+}
+```
+
+Use a lowercase reverse domain with letters and digits, starting each
+part with a letter. Avoid Java keywords such as `class` in the ID because
+Android generates a Java package from it. Keep the ID stable across updates.
+Specify each JSON field once. `version` defaults
+to `1.0.0`, `build` to `1`. Optionally add `"icon": "icon.png"` inside
+`application` and put a 512 × 512 PNG beside the C entry file. Both hosts
+embed the icon and the framework license. They run the same C callback
+with `NULL` services, unavailable host samples and no Studio USB button.
+Use [Studio on Android](#studio-on-android) for USB preview.
+
+### Test a gesture
+
+The generated `smoke.json` is a list of steps. Try this shorter test in
+`../lab/hold.json`:
+
+```json
+[
+  {"expect": {"regions": ["Gain", "Run / Hold"]}},
+  {"tap": "Run / Hold", "expect": {"paused": true}},
+  {"drag": ["Gain", [240, 363]], "frames": 2, "expect": {"state": {"gain_percent": 10}}}
+]
+```
+
+```sh
+./fcm test --app ../lab --scenario ../lab/hold.json --record hold.jsonl
+./fcm test --app ../lab --replay hold.jsonl
+```
+
+Studio renders once to discover controls. A name selects the center of
+one interactive region; `[x, y]` uses scene coordinates from the top
+left. When the first point is a name, Studio verifies which control
+captured the press. An overlapping control that takes the press fails the
+step. A tap sends a press and a release. A drag sends one pressed frame
+per point, then releases at the last point. `frames` adds idle frames
+before `expect`. The first failed check
+reports its step and exits nonzero. Use a fresh path for each recording.
+
+Assert `paused`, `theme`, `speed`, `scale`, `inspect`, the presence of
+`regions`, or your own `state`. Use theme indices 0–4 and factors from
+0.01 to 100 for speed and scale. Studio compares factors at C `float`
+precision, so a JSON expectation of `0.9` matches `0.9f`. In the C callback, call
+`fcm_observe("gain_percent", lroundf(100 * meter->target))` to report a
+signed 64-bit integer. Studio shows it under **Scene state** and saves it
+in recordings. Use up to 48 unique, nonempty names per frame, each at most
+255 bytes. Report values on every frame you want to check, including
+reused frames. Keep secrets out of observations. Standalone hosts discard
+these samples. A scenario checks the fields you list and tolerates artwork
+changes. [Replay](#preview-and-replay) also checks the rendered tiles.
+
+### Layout and saved state
+
+`new --id` selects `adaptive`. The shorter side is 540 scene units;
+the longer side follows the window aspect ratio up to 2160. Read
+`stage->canvas.frame.width` and `height` each frame and use the same
+coordinates to draw and register controls. Omitting `viewport` selects
+`fit`, which centers the original 1200 × 540 scene with uniform scaling.
+
+```sh
+./fcm test --app ../lab --viewport 390x844 --scenario ../lab/smoke.json --out portrait.png
+./fcm test --app ../lab --viewport 800x800 --scenario ../lab/smoke.json --out square.png
+```
+
+`--viewport` takes the available window size. These adaptive PNGs measure
+540 × 1169 and 540 × 540. The test uses the native layout, persistence
+and frame-rate defines. The first frame has zero elapsed time; each
+subsequent test frame advances one period at `application.fps`. Tests
+simulate the clock and never read or write the installed app's state.
+The smoke test uses region names so a drag can
+follow a control across layouts. Record and replay use the fixed Studio
+grid; omit `--viewport` for those commands.
+
+The native hosts target `fps` (1–120, default 60), skip missed ticks and
+wake on input. [Reusing a frame](#timing-and-reusing-frames) with no
+contact reduces idle redraws to at most two per second. Resizing cancels
+capture. The first frame after resume has zero elapsed time.
+
+`persist` defaults to `false`. Set it to `true` to save the C state,
+theme, pause, speed and scale on Android pause or macOS window deactivation
+and quit. The host replaces `scene.bin` atomically in Android's private
+no-backup directory or `~/Library/Application Support/<id>/` on macOS.
+Use self-contained values and increment the `FCM_APPLICATION` schema when
+their meaning changes. A damaged file or a different ABI, scene title,
+schema or state size starts a fresh scene. This is a local snapshot;
+keep sensitive data and cross-device formats outside the state structure.
+
+### Build for macOS
+
+On macOS 13 or newer with Xcode Command Line Tools:
+
+```sh
+./fcm doctor --app ../lab --target macos
+./fcm build --app ../lab --target macos
+open "../lab/build/macos/Lab Meter.app"
+```
+
+The build verifies an ad hoc signature and runs a headless scene check
+with a five-second timeout. A failed check keeps the previous local app.
+Keep publisher-signed bundles separate; the builder only replaces its own
+ad hoc builds. Resize the window and click the controls.
+The bundle runs without Python or the kit. Developer ID signing and
+notarization for distribution remain the publisher's responsibility.
+
+### Build for Android
+
+Install the [Android toolchain](#build-and-run). Build offline for ARM64
+Android 8 or newer. Deployment is optional; select an authorized device
+from `./fcm devices` and substitute its serial below.
+
+```sh
+./fcm doctor --app ../lab --target android
+./fcm build --app ../lab --target android
+./fcm devices
+./fcm deploy --app ../lab --target android -s REPLACE_WITH_SERIAL
+```
+
+This installs `../lab/build/android/org.example.lab.dev.apk` as **Lab
+Meter (Dev)** and waits for Android to report the launch result.
+Keep `../lab/build/android/debug.p12` private for local
+updates. The development app, release app and shared Studio installation
+have separate data. `deploy --target android` selects the development APK.
+
+### Sign an Android release
+
+Use an existing private keystore outside the project. Back it up and
+confirm the alias and certificate before distributing an APK. Replace
+both example signing arguments with your own:
+
+```sh
+./fcm build --app ../lab --target android --release \
+  --keystore "$HOME/Signing/lab.p12" --alias lab
+```
+
+`apksigner` prompts for passwords. In automation, supply `FCM_STORE_PASS`
+and, for a different key password, `FCM_KEY_PASS` through a secret store.
+Keep passwords out of `fcm.json` and command arguments. The build verifies
+the signature and alignment, prints the certificate SHA-256 and writes
+`org.example.lab-1.0.0-1.apk` and its `.sha256` in `../lab/build/android/`.
+It never installs a release.
+
+Increment `build` for every upgrade. Existing release files and checksums
+are preserved. Keep each APK and its `.sha256` together. The builder checks
+the latest local pair's checksum, package, version and signer. A missing
+or mismatched file stops the build; restore the original pair from your
+archive. If another build is using the same output directory, let it
+finish before retrying. Keep a separate
+release history, certificate fingerprint and rollback APKs when archiving
+outputs or building on another machine. `python3 -B tests/studio_android.py`
+checks packaging and upgrade safeguards with temporary keys and no device.
 
 ## Try the displays without a board
 

@@ -1,0 +1,7 @@
+[
+  {"expect": {"paused": false, "regions": ["Gain", "Run / Hold"]}},
+  {"tap": "Run / Hold", "expect": {"paused": true}},
+  {"tap": "Run / Hold", "expect": {"paused": false}},
+  {"drag": ["Gain", "Theme"], "expect": {"theme": 0, "state": {"gain_percent": 5}}},
+  {"tap": "Theme", "expect": {"theme": 1}}
+]

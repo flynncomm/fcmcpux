@@ -3,7 +3,13 @@
 #ifndef __APPLE__
 #define _POSIX_C_SOURCE 200809L
 #endif
+#ifndef FCM_STUDIO_OBSERVE
+#define FCM_STUDIO_OBSERVE 1
+#endif
 #include "tiles.h"
+#ifdef FCM_TEST_WIDTH
+#include "scene.h"
+#endif
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -71,6 +77,26 @@ static void quote(FILE *out, const char *p)
     fputc('"', out);
 }
 
+static struct {
+    char name[FCM_STAGE_ID_MAX+1];
+    int64_t value;
+} samples[FCM_STAGE_REGIONS];
+static int sample_count;
+static bool invalid_sample;
+
+void fcm_observe(const char *name, int64_t value)
+{
+    if (!name || !*name || strlen(name) > FCM_STAGE_ID_MAX || sample_count == FCM_STAGE_REGIONS) {
+        invalid_sample = true;
+        return;
+    }
+    for (int i = 0; i < sample_count; ++i) {
+        if (strcmp(samples[i].name, name) == 0) { invalid_sample = true; return; }
+    }
+    strcpy(samples[sample_count].name, name);
+    samples[sample_count++].value = value;
+}
+
 #ifdef FCM_STUDIO_ADAPTER
 #include "studio_adapter.h"
 #endif
@@ -83,6 +109,16 @@ static void report(FILE *out, const FcmStage *s, uint64_t elapsed, size_t bytes,
 #else
     (void)services;
 #endif
+    fprintf(out, "\"invalid_sample\":%d,\"observations\":{", invalid_sample);
+    for (int i = 0; i < sample_count; ++i) {
+        if (i) fputc(',', out);
+        quote(out, samples[i].name);
+        fprintf(out, ":%" PRId64, samples[i].value);
+    }
+    fputs("},\"capture\":", out);
+    if (s->capture) quote(out, s->active_id);
+    else fputs("null", out);
+    fputc(',', out);
     fprintf(out, "\"bytes\":%zu,\"ns\":%" PRIu64 ",\"calls\":%u,\"selected\":%d,\"reused\":%d,"
             "\"overflow\":%d,\"cpu\":%.9g,\"ram\":%.9g,\"theme\":%u,\"speed\":%.9g,"
             "\"scale\":%.9g,\"paused\":%d,\"inspect\":%d,\"regions\":[",
@@ -103,18 +139,30 @@ static void report(FILE *out, const FcmStage *s, uint64_t elapsed, size_t bytes,
 
 static int render(FILE *in, FILE *out, void *state)
 {
-    fprintf(out, "{\"schema\":%u,\"size\":%zu,\"name\":",
-            fcm_app.schema, fcm_app.state_size);
+    fputc('{', out);
+#ifdef FCM_TEST_WIDTH
+    /* Test the native layout at its exact raster, including partial tiles.
+     * Only the local test driver receives raw rows. USB stays on Studio v1. */
+    SceneSize size = scene_size(FCM_TEST_WIDTH, FCM_TEST_HEIGHT, FCM_ADAPTIVE);
+    static uint16_t pixels[540*2160];
+    FcmFrame frame = {pixels, 540*2160, (size_t)size.width, (uint16_t)size.width, (uint16_t)size.height, false};
+    fprintf(out, "\"raster\":[%d,%d],\"period_ns\":%" PRIu64 ",",
+            size.width, size.height, scene_period_ns(FCM_FPS));
+#else
+    static uint16_t pixels[VIEW_PIXELS], previous[VIEW_PIXELS];
+    static uint8_t tiles[MAX_FRAME];
+    FcmFrame frame = view_frame(pixels);
+    bool first = true;
+#endif
+    fprintf(out, "\"schema\":%u,\"size\":%zu,\"name\":",
+             fcm_app.schema, fcm_app.state_size);
     quote(out, fcm_app.name);
     fputs("}\n", out);
     fflush(out);
     if (fread(state, 1, fcm_app.state_size, in) != fcm_app.state_size) return 1;
 
     _Static_assert(RASTER_SCALE == 1, "Studio v1 encodes a 1200 x 540 frame");
-    static uint16_t pixels[VIEW_PIXELS], previous[VIEW_PIXELS];
-    static uint8_t tiles[MAX_FRAME];
     FcmStage s = {.clock_ns = now_ns};
-    bool first = true;
     char line[512];
     while (fgets(line, sizeof line, in)) {
         FcmInput input = {0};
@@ -142,21 +190,29 @@ static int render(FILE *in, FILE *out, void *state)
         s.paused = paused != 0;
         s.inspecting = inspect != 0;
         uint64_t start = now_ns();
-        if (!fcm_begin(&s, view_frame(pixels), input)) return 1;
+        if (!fcm_begin(&s, frame, input)) return 1;
+        sample_count = 0;
+        invalid_sample = false;
         fcm_app.frame(&s, state, services);
         fcm_end(&s);
         uint64_t elapsed = now_ns() - start;
-        size_t size = MAP_BYTES;
+#ifdef FCM_TEST_WIDTH
+        const void *data = pixels;
+        size_t bytes = (size_t)frame.width * frame.height * sizeof *pixels;
+#else
+        const void *data = tiles;
+        size_t bytes = MAP_BYTES;
         if (s.reused) memset(tiles, 0, MAP_BYTES);
         else {
-            size = encode_tiles(tiles, pixels, first ? NULL : previous);
+            bytes = encode_tiles(tiles, pixels, first ? NULL : previous);
             memcpy(previous, pixels, sizeof pixels);
         }
-        s.retained = !s.inspecting && !s.overflow;
         first = false;
-        report(out, &s, elapsed, size, services);
+#endif
+        s.retained = !s.inspecting && !s.overflow;
+        report(out, &s, elapsed, bytes, services);
         fwrite(state, 1, fcm_app.state_size, out);
-        fwrite(tiles, 1, size, out);
+        fwrite(data, 1, bytes, out);
         if (fflush(out) != 0) break;
     }
     return 0;

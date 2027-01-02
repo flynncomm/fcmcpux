@@ -192,3 +192,39 @@ bool fcm_button_at(FcmStage *s, const char *label, int x, int y, int w, int h,
               (float)y + ((float)h - 12)*.5f,12,1.7f,1,ev & FCM_HIT ? t->background : t->text,label);
     return (ev & FCM_PRESS) != 0;
 }
+
+bool fcm_toggle_at(FcmStage *s, const char *label, int x, int y, int w, int h,
+                   bool *value, const char *file, int line)
+{
+    if (!value || !label || w <= 0 || h <= 0) return false;
+    bool pressed = (fcm_region_at(s,label,x,y,w,h,file,line) & FCM_PRESS) != 0;
+    if (pressed) *value = !*value;
+    const FcmTheme *t = fcm_theme(s->theme);
+    uint32_t fill = *value ? t->accent : t->panel;
+    fcm_box(&s->canvas,x,y,w,h,8,fill,fill,1);
+    fcm_label(&s->canvas,(float)x+12,(float)y+((float)h-12)*.5f,12,1.7f,1,
+              *value ? t->background : t->text,label);
+    fcm_circle(&s->canvas,(float)x+(float)w-16,(float)y+(float)h*.5f,5,*value ? 10 : 2,
+               *value ? t->background : t->muted,1);
+    return pressed;
+}
+
+bool fcm_slider_at(FcmStage *s, const char *id, int x, int y, int w, int h,
+                   float *value, const char *file, int line)
+{
+    if (!value || !id || w < 2 || h <= 0) return false;
+    int event = fcm_region_at(s,id,x,y,w,h,file,line);
+    float length = (float)(w-1);
+    bool changed = false;
+    if (event & (FCM_HIT | FCM_RELEASE)) {
+        float next = fminf(1, fmaxf(0, ((float)s->input.touch.x-(float)x)/length));
+        changed = *value != next;
+        *value = next;
+    }
+    const FcmTheme *t = fcm_theme(s->theme);
+    float mid = (float)y+(float)h*.5f, knob = (float)x+length*fminf(1, fmaxf(0, *value));
+    fcm_line(&s->canvas,(float)x,mid,(float)x+length,mid,4,t->muted,.6f);
+    fcm_line(&s->canvas,(float)x,mid,knob,mid,4,t->accent,1);
+    fcm_circle(&s->canvas,knob,mid,7,14,event & FCM_HIT ? t->highlight : t->accent,1);
+    return changed;
+}

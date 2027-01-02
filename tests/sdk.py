@@ -51,6 +51,8 @@ def display_kit(work, version):
         assert path.name not in {"catalog.inc", "gazetteer.inc", "weather.h", "release.json", "published.json"}
     meta = json.loads((kit / "manifest.json").read_text())
     assert meta["version"] == version and meta["protocol"] == 1 and meta["packet_bytes"] == 64
+    assert meta["studio"]["targets"] == ["studio", "android", "macos"]
+    assert meta["studio"]["app_abi"] == 3 and meta["studio"]["recording"] == 2
     for path in ("nucleo/main.c", "nucleo/Makefile", "nucleo/memory.ld", "p4/main/panel.c", "p4/main/batch.h",
                  "p4/CMakeLists.txt", "p4/dependencies.lock", "p4/main/idf_component.yml",
                  "s3/Makefile", "s3/board.h", "s3/scene.h", "s3/start.S", "s3/memory.ld",
@@ -72,9 +74,10 @@ def display_kit(work, version):
     assert "engine.py" in run("make", "-n", "freedoom-host", cwd=android)
     assert "--serial" in run(sys.executable, "-B", "usb.py", "--help", cwd=android)
     assert "PASS: Android" in run("make", "check", cwd=android)
-    assert "release" not in run("./fcm", "--help", cwd=kit)
+    assert "--release" in run("./fcm", "build", "--help", cwd=kit)
+    assert "doctor" in run("./fcm", "--help", cwd=kit)
     for item in ("AndroidManifest.xml", "StudioActivity.java", "StudioLink.java", "Contacts.java",
-                 "surface.h", "native.c", "res/drawable/meter.xml"):
+                  "surface.h", "native.c", "SceneActivity.java", "scene.c", "res/drawable/meter.xml"):
         assert (kit / "tools/studio/android" / item).is_file()
     assert "--offline" in run("./fcm", "dev", "--help", cwd=kit)
     graphics = meta["graphics"]

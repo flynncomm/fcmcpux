@@ -65,6 +65,8 @@ typedef struct {
 #define fcm_profile_at    fcm_profile_at_v3
 #define fcm_end           fcm_end_v3
 #define fcm_button_at     fcm_button_at_v3
+#define fcm_toggle_at     fcm_toggle_at_v3
+#define fcm_slider_at     fcm_slider_at_v3
 
 bool fcm_begin(FcmStage *s, FcmFrame frame, FcmInput input);
 /* Advance a caller-owned simulation clock by elapsed * speed unless paused.
@@ -104,6 +106,16 @@ void fcm_scope(FcmCanvas *c, int x, int y, int w, int h, const float *samples,
 bool fcm_button_at(FcmStage *s, const char *label, int x, int y, int w, int h,
                    const char *file, int line);
 #define fcm_button(s,label,x,y,w,h) fcm_button_at(s,label,x,y,w,h,__FILE__,__LINE__)
+
+/* Caller-owned values. Return true when input changes the value. The toggle
+ * displays its label. The slider maps the horizontal extent to [0,1], keeps
+ * capture outside the rectangle and uses id for inspection. */
+bool fcm_toggle_at(FcmStage *s, const char *label, int x, int y, int w, int h,
+                   bool *value, const char *file, int line);
+bool fcm_slider_at(FcmStage *s, const char *id, int x, int y, int w, int h,
+                   float *value, const char *file, int line);
+#define fcm_toggle(s,label,x,y,w,h,v) fcm_toggle_at(s,label,x,y,w,h,v,__FILE__,__LINE__)
+#define fcm_slider(s,id,x,y,w,h,v) fcm_slider_at(s,id,x,y,w,h,v,__FILE__,__LINE__)
 
 #ifdef __cplusplus
 }

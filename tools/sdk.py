@@ -19,10 +19,14 @@ STUDIO = ("fcm", "include/fcmcpux_canvas.h", "include/fcmcpux_stage.h", "include
           "src/stage.c", "tools/studio/worker.c", "tools/studio/starter.c",
           "tools/studio/view.h", "tools/studio/tiles.h", "tools/studio/runtime.py", "tools/studio/studio.py",
           "tools/studio/index.html", "tools/studio/project.py", "tools/studio/android_build.py",
+          "tools/studio/scene.c", "tools/studio/scene.h", "tools/studio/smoke.json",
+          "tools/studio/targets.py", "tools/studio/macos.m",
+          "tools/studio/android/SceneActivity.java", "tools/studio/android/scene.c",
           "tools/studio/android/AndroidManifest.xml", "tools/studio/android/surface.h", "tools/studio/android/StudioLink.java",
           "tools/studio/android/StudioActivity.java", "tools/studio/android/Contacts.java",
           "tools/studio/android/native.c", "tools/studio/android/res/drawable/meter.xml",
-          "tests/canvas.c", "tests/studio.py", "tests/require_assert.h")
+          "tests/canvas.c", "tests/studio.py", "tests/require_assert.h", "tests/scene.c", "tests/scene_clock.c",
+          "tests/studio_android.py")
 DISPLAY = ("demo.c", "pattern.h", "nucleo/.gitignore", "nucleo/Makefile",
            "nucleo/main.c", "nucleo/memory.ld", "p4/.gitignore", "p4/CMakeLists.txt",
            "p4/sdkconfig.defaults", "p4/dependencies.lock", "p4/main/CMakeLists.txt",
@@ -184,7 +188,9 @@ def display_kit(version):
                 "project_license": "MIT", "protocol": 1, "packet_bytes": 64,
                 "include": "include", "sources": ["src/display.c"],
                 "graphics": {"sources": ["src/canvas.c", "src/stage.c"], "ldflags": ["-lm"]},
-                "inputs": ["remote", "capture", "both"]}
+                "inputs": ["remote", "capture", "both"],
+                "studio": {"app_abi": 3, "recording": 2, "targets": ["studio", "android", "macos"],
+                           "scenario": 1, "editor": "compile_commands.json"}}
     files["manifest.json"] = (json.dumps(manifest, sort_keys=True, indent=2) + "\n").encode()
     files["SHA256SUMS"] = sums(files)
     return files

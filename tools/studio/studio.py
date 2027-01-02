@@ -9,6 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import signal
 import socket
@@ -26,6 +27,7 @@ import android_build
 
 COMPONENT = "com.flynncomm.fcmcpux.studio/.StudioActivity"
 PORT = 47683
+WATCH_INTERVAL = .04
 IDLE = (0, 0, 0)
 CANCEL = (0, 0, 2)
 FAILURES = (OSError, ValueError, RuntimeError, subprocess.SubprocessError)
@@ -50,8 +52,19 @@ def adb(args):
 
 
 def launch(cmd, studio, component=COMPONENT):
-    subprocess.run([*cmd, "shell", "am", "start", "-n", component,
-                    "--ez", "studio", str(studio).lower()], check=True, timeout=15)
+    args = [*cmd, "shell", "am", "start"]
+    intent = ["-n", component, "--ez", "studio", str(studio).lower()]
+    if studio:
+        # Return to the preview loop so the activity can connect over USB.
+        subprocess.run([*args, *intent], check=True, timeout=15)
+        return
+    # am start can exit zero before the activity opens or even on a launch
+    # error. Wait for Activity Manager's explicit result when deploying.
+    result = subprocess.run([*args, "-W", *intent], timeout=30, text=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if result.returncode or "Status: ok" not in result.stdout.splitlines():
+        raise RuntimeError(f"Android could not start {component}: {result.stdout.strip()}")
+    print(result.stdout.strip())
 
 
 @contextmanager
@@ -203,6 +216,10 @@ class Preview:
             self.history.append(int.from_bytes(delta[:rt.MAP], "little"))
             # Preserve the true change map even if a slow browser needs a full image.
             frame = dict(info, seq=self.seq, changed=delta[:rt.MAP].hex())
+            # Preserve signed 64-bit samples outside JavaScript's exact integer range.
+            if info.get("observations"):
+                frame["observations"] = {k: str(v) if abs(v) >= 2**53 else v
+                                         for k, v in info["observations"].items()}
             self.decorate(frame)
             self.info = json.dumps(frame, separators=(",", ":")).encode() + b"\n"
 
@@ -325,6 +342,13 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     timeout = 10  # Bound idle keep-alives and stalled reads and writes.
 
+    def handle(self):
+        try:
+            super().handle()
+        except (ConnectionResetError, BrokenPipeError):
+            # Closing a tab can interrupt either a frame or the next keep-alive read.
+            self.close_connection = True
+
     def log_message(self, *args):
         pass
 
@@ -422,13 +446,13 @@ class Builds:
         # its first signature. Recheck it even when the build just failed.
         if any((stamp[-1] > self.build_start if stamp[-1] is not None else compiled)
                for stamp in self.stamp):
-            self.due = time.monotonic() + .08
+            self.due = time.monotonic() + WATCH_INTERVAL
 
     def observe(self, now):
-        self.check = now + .075
+        self.check = now + WATCH_INTERVAL
         stamp = rt.signature(self.app, self.dependencies)
         if stamp != self.stamp:
-            self.stamp, self.due = stamp, now + .08
+            self.stamp, self.due = stamp, now + WATCH_INTERVAL
 
     def watch(self, now):
         if now >= self.check:
@@ -461,6 +485,7 @@ class Builds:
                 ms = self.future.result()
                 candidate = self.worker_type(self.program, self.worker)
                 result = candidate.frame(values)
+                rt.check_frame(result[0], "First frame")
                 lines = self.source_lines()
                 self.observe(time.monotonic())
             except FAILURES as error:
@@ -553,6 +578,7 @@ def dev(args, program, preview_type=Preview):
                         print("Recording ended at the first reload.", flush=True)
                         trace = None
                     else:
+                        rt.check_frame(meta, f"Recording frame {frames+1}")
                         rt.record(trace, values, meta, delta)
             else:
                 delta = bytes(rt.MAP)
@@ -561,7 +587,8 @@ def dev(args, program, preview_type=Preview):
             chosen = meta["regions"][meta["selected"]-1] if meta["selected"] else None
             key = (chosen["id"], chosen["file"], chosen["line"]) if chosen else None
             if key and key != selection:
-                print(f"{key[0]} · {key[1]}:{key[2]} · {chosen['calls']} calls · "
+                location = (rt.ROOT / key[1]).resolve()
+                print(f"{key[0]} · {location}:{key[2]} · {chosen['calls']} calls · "
                       f"{chosen['ns']/1e6:.2f} ms", flush=True)
             selection = key
             frames += 1
@@ -584,6 +611,16 @@ def positive(string):
     if n <= 0:
         raise argparse.ArgumentTypeError("expected a positive integer")
     return n
+
+
+def viewport(value):
+    try:
+        width, height = map(int, value.lower().split("x"))
+        if 0 < min(width, height) and max(width, height) <= 65535:
+            return width, height
+    except ValueError:
+        pass
+    raise argparse.ArgumentTypeError("use WIDTHxHEIGHT with sides 1–65535, e.g. 390x844")
 
 
 def preview_for(app):
@@ -629,17 +666,20 @@ def add_preview_commands(commands, app=None):
         p = commands.add_parser(name, help=help_text)
         p.set_defaults(handler=render)
         add_app(p, app)
+        p.add_argument("--record", type=Path, help="save inputs, controls, observations and checksums to new JSONL")
         if name in ("dev", "inspect"):
             add_device(p)
             p.add_argument("--fps", type=positive, default=30, help="frame cap (1–120)")
             p.add_argument("--port", type=int, default=0, help="Studio HTTP port (default: automatic)")
             p.add_argument("--no-open", action="store_true", help="print URL without opening a browser")
             p.add_argument("--offline", action="store_true", help="disable network requests in project adapters")
-            p.add_argument("--record", type=Path, help="save inputs and frame checksums to a new JSONL file")
         else:
             mode = p.add_mutually_exclusive_group()
             mode.add_argument("--frames", type=positive, default=1)
             mode.add_argument("--replay", type=Path)
+            mode.add_argument("--scenario", type=Path, help="run JSON gestures and assertions headlessly")
+            p.add_argument("--viewport", type=viewport, metavar="WIDTHxHEIGHT",
+                           help="test a standalone layout at this window or screen size")
             p.add_argument("--out", type=Path, help="save last frame to PNG")
 
 
@@ -649,6 +689,56 @@ def devices_list(args):
 
 def source(path):
     return (path / "app.c" if path.is_dir() else path).resolve(strict=True)
+
+
+def editor(app, force):
+    config = project.load(app)
+    config.check_sources(app)
+    _, _, command = rt.compile_command(app, config)
+    entries = [dict(directory=str(rt.ROOT), file=str(path),
+                    arguments=[*map(str, command), "-c", str(path)]) for path in (app, *config.sources)]
+    dest = app.parent / "compile_commands.json"
+    data = json.dumps(entries, indent=2) + "\n"
+    if dest.is_symlink():
+        raise ValueError(f"Refusing linked compilation database: {dest}")
+    if dest.exists() and dest.read_text() != data and not force:
+        raise ValueError(f"{dest} differs. Back it up and use --force to regenerate it")
+    with tempfile.TemporaryDirectory(dir=app.parent) as tmp:
+        staged = Path(tmp) / dest.name
+        staged.write_text(data)
+        staged.replace(dest)
+    print("Open the project directory in a clangd editor:", dest)
+
+
+def doctor(app, target):
+    config = project.load(app) if target == "studio" else project.standalone(app)
+    if target == "studio":
+        config.check_sources(app)
+        _, _, command = rt.compile_command(app, config)
+    else:
+        import targets
+        targets.icon(app, config.application)
+        if target == "android":
+            sdk = android_build.Toolchain()
+            print("Android ARM64 compiler:", sdk.cc)
+            for name in ("java", "javac", "keytool"):
+                if not shutil.which(name):
+                    raise ValueError(f"Missing {name}; set JAVA_HOME to JDK 17")
+            version = subprocess.check_output(["javac", "-version"], stderr=subprocess.STDOUT, text=True).strip()
+            if not (version == "javac 17" or version.startswith("javac 17.")):
+                raise ValueError(f"Expected JDK 17, found {version}. Set JAVA_HOME to JDK 17")
+            print(version)
+            compiler = sdk.cc
+        elif sys.platform != "darwin" or not shutil.which("codesign"):
+            raise ValueError("Use a Mac with Xcode Command Line Tools for --target macos")
+        else:
+            compiler = "clang"
+        command = [compiler, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Iinclude", "-Itools/studio",
+                   *config.flags(), *config.application.defines()]
+    if not shutil.which(command[0]):
+        raise ValueError(f"Missing compiler {command[0]!r}; install Clang or set CC")
+    rt.compiler([*command, "-fsyntax-only", app, *config.sources])
+    print(f"PASS: {target} prerequisites and C syntax · {len(config.sources)+1} project source(s) · {app}")
 
 
 def render(args):
@@ -670,21 +760,54 @@ def main():
     add_preview_commands(commands)
     new = commands.add_parser("new", help="create an editable C scene in a new folder")
     new.add_argument("directory", type=Path)
-    add_app(commands.add_parser("build", help="build an ARM64 test APK"))
+    new.add_argument("--id", help="standalone application ID, e.g. org.example.meter")
+    new.add_argument("--name", help="display name for --id (default: Meter)")
+    build = commands.add_parser("build", help="build Studio or a standalone Android or macOS app")
+    check = commands.add_parser("doctor", help="check project sources and build prerequisites offline")
+    for command in (build, check):
+        add_app(command)
+        command.add_argument("--target", choices=("studio", "android", "macos"), default="studio")
+    build.add_argument("--release", action="store_true", help="sign an independent Android APK with your own key")
+    build.add_argument("--keystore", type=Path, help="existing Android signing keystore")
+    build.add_argument("--alias", help="signing key alias")
+    database = commands.add_parser("editor", help="generate compile_commands.json for clangd")
+    database.add_argument("--app", required=True, type=Path)
+    database.add_argument("--force", action="store_true", help="replace a different compilation database")
     install = commands.add_parser("deploy", help="install and open the last built APK on the selected device")
     add_device(install, required=True)
+    install.add_argument("--target", choices=("studio", "android"), default="studio")
+    install.add_argument("--app", type=Path, help="project directory for --target android (development APK only)")
     args = parser.parse_args()
     try:
         if args.command == "new":
-            args.directory.mkdir(parents=True)
-            path = args.directory / "app.c"
-            shutil.copyfile(rt.HERE / "starter.c", path)
-            project.new(args.directory)
-            print(f"Created {path}. Run ./fcm dev --app \"{args.directory}\"")
+            project.create(args.directory, args.id, args.name)
+            folder = shlex.quote(str(args.directory))
+            print(f"Created {args.directory / 'app.c'}. Run ./fcm dev --app {folder}")
+            if args.id:
+                print(f"Test: ./fcm test --app {folder} --scenario {folder}/smoke.json")
+                print(f"Build: ./fcm build --app {folder} --target android  (or --target macos)")
+        elif args.command == "doctor":
+            doctor(source(args.app), args.target)
+        elif args.command == "editor":
+            editor(source(args.app), args.force)
         elif args.command == "build":
-            android_build.build(source(args.app))
+            if args.target == "studio" and not (args.release or args.keystore or args.alias):
+                android_build.build(source(args.app))
+            else:
+                import targets
+                targets.build(source(args.app), args)
         elif args.command == "deploy":
-            deploy(args, android_build.APK)
+            if args.target == "android":
+                import targets
+                if not args.app:
+                    raise ValueError("Supply --app for --target android")
+                entry = source(args.app)
+                app = project.standalone(entry).application
+                deploy(args, targets.android_path(entry, app), targets.android_id(app) + "/" + targets.ACTIVITY)
+            elif args.app:
+                raise ValueError("Use --target android with --app, or omit --app for the shared Studio APK")
+            else:
+                deploy(args, android_build.APK)
         else:
             args.handler(args)
     except FAILURES as error:

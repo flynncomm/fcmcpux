@@ -69,6 +69,34 @@ static void name_limits(void)
     fcm_end(&s);
 }
 
+static void widgets(void)
+{
+    FcmStage s = {0};
+    FcmFrame f = {pixels, 800*480, 800, 800, 480, false};
+    bool enabled = false;
+    float level = 0;
+    for (int i = 0; i < 3; ++i) {
+        assert(fcm_begin(&s, f, (FcmInput){.touch = {34, 34, i != 2}}));
+        assert(fcm_toggle(&s, "Lock", 10, 10, 100, 50, &enabled) == (i == 0));
+        assert(enabled && !s.overflow);
+        fcm_end(&s);
+    }
+    assert(fcm_begin(&s, f, (FcmInput){.touch = {100, 34, true}}));
+    assert(fcm_slider(&s, "Level", 50, 10, 101, 50, &level) && level == .5f);
+    fcm_end(&s);
+    assert(fcm_begin(&s, f, (FcmInput){.touch = {200, 300, true}}));
+    assert(fcm_slider(&s, "Level", 50, 10, 101, 50, &level) && level == 1);
+    fcm_end(&s);
+    assert(fcm_begin(&s, f, (FcmInput){.touch = {0, 300, false}}));
+    assert(fcm_slider(&s, "Level", 50, 10, 101, 50, &level) && level == 0);
+    fcm_end(&s);
+    s.inspecting = true;
+    assert(fcm_begin(&s, f, (FcmInput){.touch = {100, 34, true}}));
+    assert(!fcm_slider(&s, "Level", 50, 10, 101, 50, &level) && level == 0);
+    assert(s.selected == 1 && strstr(s.regions[0].file, "stage.c"));
+    fcm_end(&s);
+}
+
 #ifdef FCM_CANVAS_LOGICAL_HEIGHT
 static void inspect(uint16_t width, uint16_t height, int16_t x, uint16_t y, int px, int py)
 {
@@ -95,6 +123,7 @@ int main(void)
     dispatch("costarring", "liquid");
     dispatch("liquid", "costarring");
     name_limits();
+    widgets();
 #ifdef FCM_CANVAS_LOGICAL_HEIGHT
     inspect(1200, 480, -100, 20, 112, 32);
     inspect(400, 240, 600, 360, 306, 186);

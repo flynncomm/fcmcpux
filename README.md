@@ -3,7 +3,8 @@
 **FLYNNCOMM: Master Control Program User Experience**
 
 FCMCPUx is an [MIT-licensed](LICENSE) C11 framework for building native
-consoles. Use the five-panel layout, terminal model and cached raylib
+instruments and consoles. Run a C scene on Android and macOS, or use
+the five-panel layout, terminal model and cached raylib
 renderer together or independently. The [portable display module](#embedded-displays)
 also works without a graphics library or an OS. The public headers work from C++.
 See [Footprint](#footprint) for measured code sizes, memory use and downloads.
@@ -11,6 +12,7 @@ See [Footprint](#footprint) for measured code sizes, memory use and downloads.
 | Start here | What you'll need |
 | --- | --- |
 | [Build an instrument in Studio](#run-studio) | macOS or Linux, a C11 compiler, Python 3.9+ and a browser for interactive preview |
+| [Build a standalone application](examples/display/README.md#standalone-applications) | The same C project, plus Xcode Command Line Tools for macOS or the Android toolchain for ARM64 |
 | [Make a console](#create-your-first-console) or [embed the SDK](#embedding) | macOS and Xcode Command Line Tools; source builds also need Git and Python 3.9+ |
 | [Download a tested kit](#sharing-and-upgrading) | A GitHub account for Actions artifacts; both kits can also be built locally |
 | [Try the terminal API](tools/starter/README.md#try-the-terminal-without-a-window) | A generated or unpacked macOS starter; the example runs without a window or shell |
@@ -51,6 +53,28 @@ native code and any enabled Python adapter with your permissions.
 The [Studio guide](examples/display/README.md#your-first-instrument)
 covers `fcm.json`, input, recording, replay and the optional ARM64 test APK.
 Studio is included in the portable display kit and works offline.
+
+### From a scene to an app
+
+To give a new project its own identity, choose a reverse domain you own.
+The generated smoke test exercises Hold, Gain and Theme. Run it at the
+Studio size and at a phone aspect ratio:
+
+```sh
+./fcm new ../lab --id org.example.lab --name "Lab Meter"
+./fcm doctor --app ../lab
+./fcm editor --app ../lab
+./fcm test --app ../lab --scenario ../lab/smoke.json
+./fcm test --app ../lab --scenario ../lab/smoke.json --viewport 390x844 --out portrait.png
+```
+
+On a Mac, `./fcm build --app ../lab --target macos` creates a locally
+signed `../lab/build/macos/Lab Meter.app`. With the
+[Android tools](examples/display/README.md#build-and-run),
+`./fcm build --app ../lab --target android` creates an independently
+installable development APK. See [standalone applications](examples/display/README.md#standalone-applications)
+for signing, versioning, layout and saved state. `./fcm build` without
+a target keeps the shared Studio identity and USB preview.
 
 ## Install Observatory on Android
 
@@ -373,7 +397,8 @@ run separately. Reserve `make check-desktop` for a focused 2× desktop.
 | `make test-display` | Check packets, touch, capture, rotated and padded buffers, overlays and P4 recovery after a damaged command. No board or downloads. |
 | `make test-tools` | Check backup drive selection, copy verification and package rollback with offline fixtures. No research data or external drive needed. |
 | `make test-stage` | Check contact capture, drag, release, frame reuse and Inspect on centered and scaled viewports. No desktop dependencies. |
-| `make test-canvas test-studio` | Test the optional canvas, widgets, input ownership, delayed USB replies, tile updates, live recompilation, inspection and deterministic replay. Includes `test-stage`. No phone or browser. |
+| `make test-canvas test-studio` | Test the canvas, controls, USB transport, live editing, inspection, scenarios, replay and native scene runtime. Includes `test-stage`. No phone or browser. |
+| `python3 -B tests/studio_android.py` | Build, sign and inspect separate development and release APKs twice with disposable keys. Requires the [Android tools](examples/display/README.md#build-and-run). No device access. |
 | `make -j4 check strict desktop-tests` | Run headless tests and strict Apple Clang checks; build the window tests without launching them. |
 | `make -j4 check-desktop` | Run the headless and window suites in sequence on a 2× Mac. Keep each window focused. The fault tests deliberately log initialization errors. |
 | `make smoke-input` | Check Cocoa composition and marked pixels at 1× and 2×, 201 reference key cases, 32 foreground colors, clipboard fixtures, directory navigation, measurement, refresh and labels. No shell. |
@@ -409,12 +434,23 @@ SDK, headless, ThreadSanitizer, clipboard and Cocoa text checks on a hosted
 Mac. The virtual Mac lacks an accelerated OpenGL pixel format. The 1× and
 2× graphics checks and live PTY suite run on a manually selected desktop Mac.
 An Ubuntu job tests the Android host protocol and physics, then builds and
-verifies Display, Showcase, Studio and a generated Meter project. Local test
+verifies Display, Showcase, Studio and a standalone Meter project. Local test
 keys and APKs stay on that runner.
 The [board workflow](.github/workflows/boards.yml) cross-compiles three
 Nucleo images, the S3 probe and panel, and three P4 modes for each of
 three minimum chip revisions. It runs when those sources change or by
 manual request. Wiring and panel behavior still require bench tests.
+
+**P0 developer workflows.** Keep each of these checks passing in the
+checkout and the portable kit:
+
+| Priority | Acceptance check |
+| --- | --- |
+| P0.1 · Behavior | A label edit passes the [scenario](examples/display/README.md#test-a-gesture). A covered control fails its named tap. Disabling Hold fails the assertion and the recording on the press frame. |
+| P0.2 · Android | Development and release IDs and certificates differ. Upgrades verify the previous APK and checksum, keep the signer and reject competing builds. |
+| P0.3 · Runtime | Gestures work in landscape, portrait and square views. The clock starts at zero, resize cancels capture and compatible snapshots restore state. |
+| P0.4 · macOS | The `.app` passes signature verification and runs `--check` after relocation. A compile error or stalled check leaves the working bundle intact. |
+| P0.5 · Tools and controls | `doctor` and `editor` report missing files. Failed reloads keep the working scene. PNG export preserves inputs. Toggles and sliders respect capture and Inspect. |
 
 On the hosted arm64 Mac, Apple's `ld-1167.5` produced two binaries from
 the same 12 inputs. The direct call stub and 178 Objective-C selector
