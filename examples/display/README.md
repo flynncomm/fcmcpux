@@ -121,6 +121,10 @@ If a reload fails, Studio keeps the last working build. Fix the error and
 save again. The temporary objects go away when Studio exits. The host compiler accepts `CC`,
 `CPPFLAGS`, `CFLAGS` (default `-O2`) and `LDFLAGS`. For example, use
 `CFLAGS="-O1 -g -fsanitize=address,undefined" ./fcm test --frames 30`.
+Studio allows five seconds of inactivity for worker startup, the first
+frame and each headless test frame. Subsequent live frames have a 1.5-second
+timeout. If a frame times out, check the draw callback for blocking work,
+then save again to recover the preview.
 
 Include `fcmcpux_app.h`. `FCM_APPLICATION("Meter", 1, Meter, draw)` declares a title, state schema,
 state type and draw function. This schema versions the in-memory `Meter`

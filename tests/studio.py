@@ -291,6 +291,33 @@ def regression_cases(root):
     print("PASS: named press ownership, float replay, native flags and timing, icon, output and editor checks")
 
 
+def worker_timeouts(root):
+    program = root / "meter"
+    rt.compile_app(rt.DEFAULT_APP, program)
+    with patch.object(rt.Worker, "message", side_effect=socket.timeout):
+        try:
+            rt.Worker(program)
+            raise AssertionError("Missing startup timeout")
+        except RuntimeError as error:
+            assert "startup timed out" in str(error)
+    with ExitStack() as stack:
+        worker = rt.Worker(program)
+        stack.callback(worker.close)
+        assert worker.socket.gettimeout() == rt.WORKER_TIMEOUT > rt.LIVE_TIMEOUT
+        values = rt.frame_input(1/60, studio.IDLE, False, True, rt.DEFAULTS)
+        for live, timeout in ((True, rt.WORKER_TIMEOUT), (True, rt.LIVE_TIMEOUT), (False, rt.WORKER_TIMEOUT)):
+            worker.live = live
+            worker.frame(values)
+            assert worker.socket.gettimeout() == timeout
+        with patch.object(worker, "message", side_effect=socket.timeout):
+            try:
+                worker.frame(values)
+                raise AssertionError("Missing frame timeout")
+            except RuntimeError as error:
+                assert "Frame timed out" in str(error)
+    print("PASS: bounded startup, headless rendering and live frame timeouts")
+
+
 def standalone(root):
     folder = root / "A meter"
     run("new", folder, "--id", "org.example.meter", "--name", "Lab & Field")
@@ -721,6 +748,7 @@ preview_input()
 browser_http()
 device_link()
 with tempfile.TemporaryDirectory(prefix="Studio test ") as tmp:
+    worker_timeouts(Path(tmp))
     standalone(Path(tmp))
     regression_cases(Path(tmp))
     folder = Path(tmp) / "My meter"

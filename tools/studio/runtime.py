@@ -32,6 +32,10 @@ DEFAULTS = dict(zip(KEYS, (0, 1, 1, 0, 0)))
 MIN_FACTOR = struct.unpack("f", struct.pack("f", .01))[0]
 CONTROL_LIMITS = ((0, 4), (MIN_FACTOR, 100), (MIN_FACTOR, 100), (0, 1), (0, 1))
 COMPILER_TIMEOUT = 45
+# Process startup and instrumented headless renders can be slow under load.
+# Keep the shorter recovery interval once a live scene is drawing frames.
+WORKER_TIMEOUT = 5
+LIVE_TIMEOUT = 1.5
 
 
 def sources(app):
@@ -189,11 +193,12 @@ class Worker:
 
     def __init__(self, program, old=None):
         self.socket, child = socket.socketpair()
-        self.socket.settimeout(1.5)
+        self.socket.settimeout(WORKER_TIMEOUT)
         self.reader = self.socket.makefile("rb")
         self.process = None
         self.state = b""
         self.restored = False
+        self.live = True
         # The replacement stage has no capture. A held physical contact cannot
         # start a second gesture, even across multiple consecutive reloads.
         self.held = bool(old and old.held)
@@ -209,6 +214,9 @@ class Worker:
             self.restored = bool(old and len(old.state) == size and
                                  all(old.app[k] == self.app[k] for k in ("name", "schema", "size")))
             self.socket.sendall(old.state if self.restored else bytes(size))
+        except socket.timeout as error:
+            self.close()
+            raise RuntimeError(f"Scene startup timed out after {WORKER_TIMEOUT}s") from error
         except BaseException:
             self.close()
             raise
@@ -232,6 +240,16 @@ class Worker:
         return self.exchange(values.copy())
 
     def exchange(self, header, payload=b""):
+        first = not self.state
+        timeout = LIVE_TIMEOUT if self.live and not first else WORKER_TIMEOUT
+        self.socket.settimeout(timeout)
+        try:
+            return self._render(header, payload)
+        except socket.timeout as error:
+            phase = "First frame" if first else "Frame"
+            raise RuntimeError(f"{phase} timed out after {timeout}s; check the frame callback") from error
+
+    def _render(self, header, payload):
         if self.wait_for_lift:
             self.wait_for_lift = self.held
             header[3] = 0
@@ -523,6 +541,8 @@ def test(args, program, worker_type=Worker):
     with ExitStack() as stack:
         worker = worker_type(program)
         stack.callback(worker.close)
+        # A replay may carry the original live input bit. It still runs offline.
+        worker.live = False
         trace = None
         if args.record:
             if os.path.lexists(args.record):
