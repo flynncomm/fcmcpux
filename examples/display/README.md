@@ -51,9 +51,12 @@ sources, link flags and protocol version.
 The `studio` entry lists supported targets, recording and scenario formats.
 Check it when comparing kits with the same version number.
 
-**Kit 0.4.0:** clean and recompile all stage users, including the host and
-app. `FcmStage` grew to store the active region name. `APP_ABI` is now 3
-and stage functions have versioned link names. Use the same headers and
+**Kit 0.5.0:** clean and recompile all stage users, including the host and
+app. This kit keeps `APP_ABI` 3 and the `FcmStage` layout from 0.4.0.
+Existing projects can keep their two-argument draw function and Studio
+identity. Add an [application descriptor](#standalone-applications) to
+build a separate Android or macOS app. For older hand-written callbacks,
+see [project adapters](#project-adapters). Use the same headers and
 canvas settings for all objects. Region IDs and button labels accept up to
 255 bytes before the terminating NUL. Longer names set `overflow` and
 receive no events. `fcm_clip` takes logical coordinates; call

@@ -14,7 +14,7 @@ See [Footprint](#footprint) for measured code sizes, memory use and downloads.
 | [Build an instrument in Studio](#run-studio) | macOS or Linux, a C11 compiler, Python 3.9+ and a browser for interactive preview |
 | [Build a standalone application](examples/display/README.md#standalone-applications) | The same C project, plus Xcode Command Line Tools for macOS or the Android toolchain for ARM64 |
 | [Make a console](#create-your-first-console) or [embed the SDK](#embedding) | macOS and Xcode Command Line Tools; source builds also need Git and Python 3.9+ |
-| [Download a tested kit](#sharing-and-upgrading) | A GitHub account for Actions artifacts; both kits can also be built locally |
+| [Download a tested kit](#sharing-and-upgrading) | Public release archives and checksums, or build locally |
 | [Try the terminal API](tools/starter/README.md#try-the-terminal-without-a-window) | A generated or unpacked macOS starter; the example runs without a window or shell |
 | [Run the live terminal](#run-the-live-terminal-on-macos) | A macOS desktop; this starts a Bash login session |
 | [Simulate an embedded display](examples/display/README.md#try-the-displays-without-a-board) | A C11 compiler; the simulation works without a board |
@@ -500,7 +500,19 @@ Choose a package by what you want to build:
 | `fcmcpux-display.tar.gz` | `make display-kit` | `fcmcpux-display/` with `./fcm`, C sources, board projects and Android examples. Start with the [kit guide](examples/display/README.md#using-the-source-kit). |
 | `fcmcpux-sdk.tar.gz` | `make -j4 package` on macOS | `fcmcpux-starter/` with `main.c`, a Makefile and the compiled SDK in `fcmcpux/`. Follow the steps below. |
 
-To download a tested pair, sign in to GitHub, open a successful `main` run
+Download the archive and its matching `.sha256` from
+[FCMCPUx 0.5.0](https://github.com/flynncomm/fcmcpux/releases/tag/v0.5.0).
+For Studio, place the two display files in an empty directory and run:
+
+```sh
+shasum -a 256 -c fcmcpux-display.tar.gz.sha256
+tar -xzf fcmcpux-display.tar.gz
+cd fcmcpux-display
+shasum -a 256 -c SHA256SUMS
+./fcm test --frames 30
+```
+
+For development builds, sign in to GitHub, open a successful `main` run
 of [Native checks](https://github.com/flynncomm/fcmcpux/actions/workflows/check.yml)
 and select **fcmcpux-display** or **fcmcpux-sdk-macos-ARM64** under
 **Artifacts**. Unzip the download to get the `.tar.gz` and its `.sha256`.
@@ -550,9 +562,13 @@ save the old archive for rollback. You can also swap in the `fcmcpux/`
 folder from a trusted package. Updates leave your app's `Makefile`,
 `Info.plist` and sources alone.
 
-**Upgrading to SDK 0.4.0:** clean and recompile all stage users, including
-both the host and the app. `FcmStage` grew to hold the exact active name.
-`APP_ABI` is now 3. Functions taking a stage use versioned link names;
+**Upgrading to SDK 0.5.0:** clean and recompile all stage users, including
+both the host and the app. The SDK keeps `APP_ABI` 3 and the `FcmStage`
+layout introduced in 0.4.0. It adds `fcm_toggle` and `fcm_slider`. The
+display kit adds standalone Android and macOS builds, gesture scenarios,
+recorded control outputs and project diagnostics. Keep your old recordings:
+Studio can replay their pixels. Record again to check control outputs.
+Functions taking a stage use versioned link names;
 use the same headers in every object and relink. Region IDs and button
 labels can use up to `FCM_STAGE_ID_MAX` (255) bytes plus the terminator.
 Longer names set `overflow` and receive no events. When upgrading from

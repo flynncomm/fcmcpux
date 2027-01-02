@@ -125,7 +125,7 @@ def test(work):
     (work / "fcmcpux-starter").rename(app)
     sdk = app / "fcmcpux"
     info = json.loads((sdk / "manifest.json").read_text())
-    assert info["version"] == "0.4.0" and "recompile all stage users" in (app / "README.md").read_text()
+    assert info["version"] == "0.5.0" and "recompile all stage users" in (app / "README.md").read_text()
     assert info["schema"] == 1 and info["project_license"] == "MIT"
     assert info["platform"] == "macOS" and info["minimum_macos"] and info["architectures"]
     assert info["canvas"] == {"pixels_per_unit": 1}

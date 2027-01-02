@@ -2,7 +2,7 @@ CC ?= cc
 CFLAGS ?= -O2
 BUILD ?= build
 APP ?= $(BUILD)/my-console
-SDK_VERSION := 0.4.0
+SDK_VERSION := 0.5.0
 .DELETE_ON_ERROR:
 
 # Fetch exact revisions into a project-local checkout. No system installation.
